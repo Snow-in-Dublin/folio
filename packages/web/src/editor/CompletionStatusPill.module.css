@@ -1,0 +1,322 @@
+/* Markdown editor Tab completion status pill and popover (Folio Design System v2 tokens only) */
+
+.wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: var(--control-height-xs);
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-sunken);
+  color: var(--text-muted);
+  font-size: var(--fs-label);
+  font-weight: var(--fw-medium);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
+}
+
+.pill:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.pill[data-active='true'] {
+  background: var(--accent-soft);
+  border-color: var(--accent-default);
+  color: var(--accent-link);
+}
+
+.pill[data-unavailable='true'] {
+  opacity: 0.72;
+}
+
+.popover {
+  position: fixed;
+  z-index: var(--z-popover);
+  width: 320px;
+  max-height: calc(100vh - 24px);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border-radius: var(--radius-card);
+  border: 1px solid var(--border-default);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-popover);
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.headTitle {
+  font-size: var(--fs-small);
+  font-weight: var(--fw-semibold);
+  color: var(--text-primary);
+}
+
+.notice {
+  margin: 0;
+  padding: var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--surface-attention);
+  color: var(--status-warning);
+  font-size: var(--fs-label);
+  line-height: var(--lh-label);
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+}
+
+.sectionHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.sectionLabel {
+  font-size: var(--fs-label);
+  font-weight: var(--fw-medium);
+  color: var(--text-muted);
+}
+
+.segFull {
+  width: 100%;
+}
+
+.segFull > button {
+  flex: 1;
+}
+
+.scopeList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+}
+
+.scopeItem {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  padding: var(--space-2) var(--space-2-5);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-app);
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
+}
+
+.scopeItem:hover {
+  background: var(--bg-hover-soft);
+}
+
+.scopeItem[data-active='true'] {
+  background: var(--accent-soft);
+  border-color: var(--accent-default);
+}
+
+.scopeName {
+  font-size: var(--fs-small);
+  font-weight: var(--fw-medium);
+  line-height: var(--lh-small);
+  color: var(--text-primary);
+}
+
+.scopeItem[data-active='true'] .scopeName {
+  color: var(--accent-link);
+}
+
+.scopeDesc {
+  font-size: var(--fs-label);
+  line-height: var(--lh-label);
+  color: var(--text-muted);
+}
+
+.addFilesBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-0-5) var(--space-1-5);
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--accent-link);
+  font-size: var(--fs-label);
+  font-weight: var(--fw-medium);
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
+}
+
+.addFilesBtn:hover {
+  background: var(--bg-hover);
+}
+
+.addFilesBtn[data-active='true'] {
+  background: var(--accent-soft);
+  border-color: var(--accent-default);
+}
+
+.filePicker {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  padding: var(--space-2);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-sunken);
+}
+
+.fileList {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 160px;
+  overflow-y: auto;
+}
+
+.fileRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  padding: var(--space-1) var(--space-1-5);
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+  font-size: var(--fs-label);
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-out);
+}
+
+.fileRow:hover {
+  background: var(--bg-hover);
+}
+
+.fileRowIcon {
+  flex: none;
+  color: var(--text-muted);
+}
+
+.fileRowText {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-1-5);
+  min-width: 0;
+  flex: 1;
+}
+
+.fileRowName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+}
+
+.fileRowDir {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-size: var(--fs-2xs);
+}
+
+.fileEmpty {
+  padding: var(--space-2);
+  text-align: center;
+  font-size: var(--fs-label);
+  color: var(--text-muted);
+}
+
+.sources {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.sourceChip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  max-width: 100%;
+  height: var(--control-height-xs);
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-sunken);
+  color: var(--text-secondary);
+  font-size: var(--fs-label);
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), opacity var(--dur-fast) var(--ease-out);
+}
+
+.sourceChip:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.sourceChip[data-pinned='true'] {
+  background: var(--accent-soft);
+  border-color: var(--accent-default);
+  color: var(--accent-link);
+}
+
+.sourceChip[data-excluded='true'] {
+  opacity: 0.55;
+  border-style: dashed;
+  background: var(--bg-app);
+  color: var(--text-muted);
+}
+
+.sourceChipLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sourceChipIcon {
+  flex: none;
+}
+
+.pauseRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--fs-small);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.linkBtn {
+  font-size: var(--fs-label);
+  font-weight: var(--fw-medium);
+  color: var(--accent-link);
+  cursor: pointer;
+}
+
+.linkBtn:hover {
+  text-decoration: underline;
+}

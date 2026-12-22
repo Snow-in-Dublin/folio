@@ -1,0 +1,41 @@
+{
+  "name": "@folio/shared",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Folio shared domain helpers: anchors, presets, subtitles, markdown links, and .folio/ paths",
+  "type": "module",
+  "engines": {
+    "node": ">=22.19"
+  },
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "@folio/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@folio/protocol": "workspace:*",
+    "yaml": "2.9.1",
+    "zod": "4.6.5"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Snow-in-Dublin/folio.git",
+    "directory": "packages/shared"
+  },
+  "homepage": "https://github.com/Snow-in-Dublin/folio#readme",
+  "bugs": {
+    "url": "https://github.com/Snow-in-Dublin/folio/issues"
+  }
+}

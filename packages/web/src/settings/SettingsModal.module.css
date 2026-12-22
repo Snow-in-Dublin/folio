@@ -1,0 +1,66 @@
+.backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-dialog);
+  background: var(--overlay);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-6);
+  animation: wb-fade-in var(--dur-fast) var(--ease-out);
+}
+
+.dialog {
+  width: min(920px, 100%);
+  height: min(680px, 88vh);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-dialog);
+  display: flex;
+  overflow: hidden;
+  position: relative;
+  animation: wb-pop-in var(--dur-base) var(--ease-out);
+}
+
+.sidebar {
+  width: 212px;
+  flex: none;
+  background: var(--bg-sidebar);
+  border-right: 1px solid var(--border-default);
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+
+.content {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding-right: var(--space-10);
+  background: var(--bg-app);
+}
+
+.closeBtn {
+  position: absolute;
+  top: var(--space-3);
+  right: var(--space-3);
+  z-index: var(--z-sticky);
+}
+
+@media (max-width: 760px) {
+  .backdrop {
+    padding: var(--space-2);
+  }
+  .dialog {
+    flex-direction: column;
+    height: 92vh;
+  }
+  .sidebar {
+    width: 100%;
+    border-right: 0;
+    border-bottom: 1px solid var(--border-default);
+    flex: none;
+  }
+}

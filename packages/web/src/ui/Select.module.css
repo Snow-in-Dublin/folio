@@ -1,0 +1,202 @@
+.root {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  position: relative;
+}
+
+.trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-input);
+  font-family: var(--control-font-family);
+  font-size: var(--control-fs);
+  line-height: var(--control-lh);
+  font-weight: var(--control-fw);
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
+.field {
+  height: var(--control-height);
+  background: var(--bg-input);
+  border: 1px solid var(--border-default);
+}
+
+.field:hover:not(:disabled) {
+  border-color: var(--text-muted);
+}
+
+.field[data-open='true'],
+.field:focus-visible {
+  border-color: var(--accent-default);
+  outline: 1px solid var(--accent-default);
+  outline-offset: 0;
+}
+
+.compact {
+  height: var(--control-height-compact);
+  padding: 0 var(--space-1-5);
+  background: transparent;
+  border: 1px solid transparent;
+  font-size: var(--fs-small);
+  line-height: var(--lh-small);
+  color: var(--text-secondary);
+}
+
+.compact:hover:not(:disabled),
+.compact[data-open='true'],
+.compact:focus-visible {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.compact:focus-visible {
+  outline: 1px solid var(--accent-default);
+  outline-offset: -1px;
+}
+
+.trigger:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.prefix {
+  flex: none;
+  color: var(--text-supporting);
+  white-space: nowrap;
+}
+
+.valueText {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.placeholder {
+  color: var(--text-supporting);
+}
+
+.chevron {
+  flex: none;
+  color: var(--text-supporting);
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+
+.trigger[data-open='true'] .chevron {
+  transform: rotate(180deg);
+}
+
+.menu {
+  position: fixed;
+  z-index: var(--z-popover);
+  box-sizing: border-box;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: var(--space-1);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-popover);
+}
+
+.groupLabel {
+  padding: var(--space-1-5) var(--space-2) 2px;
+  font-size: var(--fs-label);
+  line-height: var(--lh-label);
+  color: var(--text-supporting);
+  font-weight: var(--fw-medium);
+  user-select: none;
+}
+
+.groupLabel + .option {
+  margin-top: 1px;
+}
+
+.option {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-height: var(--control-height);
+  padding: var(--space-1-5) var(--space-2);
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+  font-family: var(--control-font-family);
+  font-size: var(--menu-item-fs);
+  line-height: var(--menu-item-lh);
+  font-weight: var(--menu-item-fw);
+  cursor: pointer;
+  user-select: none;
+}
+
+.option[data-active='true'] {
+  background: var(--bg-hover);
+}
+
+.option[aria-selected='true'] {
+  background: var(--bg-selected);
+}
+
+.option[data-active='true'][aria-selected='true'] {
+  background: var(--bg-selected);
+  outline: 1px solid var(--accent-default);
+  outline-offset: -1px;
+}
+
+.option[aria-disabled='true'] {
+  color: var(--text-muted);
+  cursor: default;
+}
+
+.option[aria-disabled='true'][data-active='true'] {
+  background: transparent;
+}
+
+.checkSlot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 14px;
+  height: var(--menu-item-lh);
+  color: var(--accent-link);
+}
+
+.optionBody {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: 1px;
+}
+
+.optionLabel {
+  overflow-wrap: anywhere;
+}
+
+.optionDesc {
+  font-size: var(--menu-hint-fs);
+  line-height: var(--menu-hint-lh);
+  color: var(--text-supporting);
+  overflow-wrap: anywhere;
+}
+
+.stateRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-2-5);
+  font-size: var(--fs-small);
+  line-height: var(--lh-small);
+  color: var(--text-supporting);
+}

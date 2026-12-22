@@ -1,0 +1,32 @@
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  /* Visual height stays 20px; the extra padding is a transparent hit area. */
+  height: 20px;
+  padding: 0 var(--space-1-5);
+  margin: 2px 1px;
+  vertical-align: middle;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  background: var(--accent-soft);
+  background-clip: padding-box;
+  color: var(--accent-link);
+  box-sizing: content-box;
+  font-family: var(--font-mono);
+  font-size: var(--fs-label);
+  line-height: var(--lh-label);
+  font-weight: var(--fw-medium);
+  cursor: pointer;
+}
+
+/* Keep the 18% fill. A brighter fill drops the 11px label under 4.5:1. */
+.chip:hover {
+  border-color: var(--accent-link);
+}
+
+.chip[aria-disabled='true'] {
+  color: var(--text-secondary);
+  background: transparent;
+  cursor: help;
+}

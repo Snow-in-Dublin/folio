@@ -1,0 +1,60 @@
+{
+  "name": "@folio/server",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Folio local server: workspace storage, media pipeline, AI backend client, and HTTP/WS gateway",
+  "type": "module",
+  "engines": {
+    "node": ">=22.19"
+  },
+  "bin": {
+    "folio-server": "./dist/bin.js"
+  },
+  "exports": {
+    ".": {
+      "@folio/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./gateway": {
+      "@folio/source": "./src/gateway.ts",
+      "types": "./dist/gateway.d.ts",
+      "default": "./dist/gateway.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@agentclientprotocol/codex-acp": "2.16.1",
+    "@agentclientprotocol/sdk": "2.15.0",
+    "@cordisjs/core": "3.18.1",
+    "@modelcontextprotocol/server": "2.2.0",
+    "@folio/agy-bridge": "workspace:*",
+    "@folio/pipeline": "workspace:*",
+    "@folio/plugin-sdk": "workspace:*",
+    "@folio/protocol": "workspace:*",
+    "@folio/shared": "workspace:*",
+    "katex": "0.19.1",
+    "ws": "8.22.0",
+    "zod": "4.6.5"
+  },
+  "devDependencies": {
+    "@types/ws": "8.18.2"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Snow-in-Dublin/folio.git",
+    "directory": "packages/server"
+  },
+  "homepage": "https://github.com/Snow-in-Dublin/folio#readme",
+  "bugs": {
+    "url": "https://github.com/Snow-in-Dublin/folio/issues"
+  }
+}

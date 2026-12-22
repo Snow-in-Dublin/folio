@@ -1,0 +1,45 @@
+.bar {
+  position: fixed;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: var(--space-3);
+  z-index: var(--z-floating);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  max-width: min(560px, calc(100vw - 320px));
+  padding: var(--space-1) var(--space-2);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-md);
+  font-size: var(--fs-label);
+  line-height: var(--lh-label);
+  color: var(--text-supporting);
+  overflow: hidden;
+  white-space: nowrap;
+  animation: wb-pop-in var(--dur-fast) var(--ease-out);
+}
+
+.item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: var(--control-height-xs);
+  padding: 0 var(--space-1-5);
+  border-radius: var(--radius-xs);
+  color: inherit;
+}
+
+button.item:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.item[data-status='crashed'] {
+  color: var(--status-danger);
+}
+
+.item[data-status='warning'] {
+  color: var(--status-warning);
+}

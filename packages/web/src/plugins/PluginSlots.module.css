@@ -1,0 +1,18 @@
+.error {
+  padding: var(--space-3);
+  color: var(--status-danger);
+  font-size: var(--fs-small);
+}
+
+.errorInline {
+  color: var(--status-danger);
+  font-size: var(--fs-small);
+}
+
+.host {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+}

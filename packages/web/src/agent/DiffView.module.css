@@ -1,0 +1,76 @@
+.diff {
+  background: var(--bg-input);
+  border-radius: var(--radius);
+  padding: var(--space-1) 0;
+  font-size: var(--fs-small);
+  line-height: var(--lh-small);
+  overflow: hidden;
+}
+
+.summary {
+  display: flex;
+  gap: var(--space-2);
+  padding: 2px var(--space-2) var(--space-1);
+  font-family: var(--font-mono);
+  font-size: var(--fs-label);
+  color: var(--text-muted);
+}
+
+.badge {
+  color: var(--status-success);
+}
+
+.added {
+  color: var(--status-success);
+}
+
+.removed {
+  color: var(--status-danger);
+}
+
+.hunk + .hunk {
+  margin-top: var(--space-1);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.hunkHeader {
+  padding: 2px var(--space-2);
+  font-family: var(--font-mono);
+  font-size: var(--fs-label);
+  color: var(--text-muted);
+}
+
+.line {
+  display: flex;
+  gap: var(--space-2);
+  padding: 2px var(--space-2);
+  color: var(--text-supporting);
+}
+
+.line.added {
+  background: var(--diff-added);
+  color: var(--text-primary);
+}
+
+.line.removed {
+  background: var(--diff-removed);
+  color: var(--text-primary);
+}
+
+.gutter {
+  flex: none;
+  width: 1ch;
+  font-family: var(--font-mono);
+}
+
+.text {
+  flex: 1;
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.note {
+  padding: 2px var(--space-2);
+  color: var(--text-muted);
+}

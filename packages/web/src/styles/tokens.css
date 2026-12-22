@@ -1,0 +1,336 @@
+/*
+ * Folio Design System v2 — Single Source of Truth
+ * Light default: Notion warm archival paper + Cobalt Ink accent.
+ * Dark mirror:   Obsidian warm graphite (`[data-theme='dark']`).
+ *
+ * Governance (enforced by test/design-system-audit.test.ts):
+ * - Zero raw hex/rgb/rgba colors outside this file.
+ * - Zero half-pixel font sizes.
+ * - Zero raw font-weight numbers or raw z-index numbers outside this file.
+ * - Zero parallel token namespaces (e.g. --vp-*).
+ * - Core text/surface and button pairs pass WCAG 2.1 AA >= 4.5:1.
+ */
+:root {
+  color-scheme: light;
+
+  /* ── Surfaces (chrome/sidebar < paper < elevated) ── */
+  --bg-app: #faf9f6;
+  --bg-sidebar: #f2f0eb;
+  --bg-chrome: #f2f0eb;
+  --bg-elevated: #ffffff;
+  --bg-surface-sunken: #ece9e2;
+  --bg-input: #ffffff;
+  --bg-hover: #eae7df;
+  --bg-hover-soft: rgba(31, 29, 26, 0.045);
+  --bg-selected: #e1ddd3;
+  --bg-media: #111110;
+  --bg-slide: #f4f1e8;
+
+  /* ── Whisper Borders ── */
+  --border-subtle: rgba(31, 29, 26, 0.08);
+  --border-default: rgba(31, 29, 26, 0.14);
+  --border-strong: rgba(31, 29, 26, 0.24);
+
+  /* ── Text Ink Scale ── */
+  --text-primary: #1f1d1a;
+  --text-reading: #252320;
+  --text-secondary: #4e4a42;
+  --text-supporting: #5d584f;
+  --text-meta: #5d584f;
+  --text-muted: #767066;
+  --text-ghost: #948d82;
+  --text-on-accent: #ffffff;
+  --text-slide: #262421;
+
+  /* ── Signature Accent: Cobalt Ink ── */
+  --accent-default: #2858a8;
+  --accent-soft: #e9eff9;
+  --accent-soft-hover: #dce6f6;
+  --accent-link: #1e4b94;
+  --accent-ring: rgba(40, 88, 168, 0.26);
+
+  /* ── Primary & Danger Buttons (>= 4.5:1 with --text-on-accent) ── */
+  --button-primary-bg: #234f96;
+  --button-primary-bg-hover: #1b3f7a;
+  --button-danger-bg: #b4342d;
+  --button-danger-bg-hover: #962923;
+
+  /* ── Semantic Tones (Sage / Ochre / Vermilion / Cobalt / Iris) ── */
+  --status-success: #236b43;
+  --status-warning: #8a560b;
+  --status-danger: #b4342d;
+  --status-info: #1e4b94;
+  --surface-success-soft: #e6f2eb;
+  --surface-attention: #f8eedc;
+  --surface-danger-soft: #f9e9e8;
+  --surface-neutral-soft: #ece9e2;
+
+  /* ── Callouts, Quotes, Citations & Diff ── */
+  --callout-fg: #5b3ba6;
+  --callout-bg: #f1ecfa;
+  --callout-border: rgba(91, 59, 166, 0.32);
+  --quote-bg: #f3f1ec;
+  --chip-bg: #e9eff9;
+  --chip-fg: #1e4b94;
+  --diff-added: rgba(35, 107, 67, 0.12);
+  --diff-removed: rgba(180, 52, 45, 0.12);
+  --tooltip-bg: #1f1d1a;
+  --tooltip-fg: #faf9f6;
+  --tooltip-kbd-bg: rgba(255, 255, 255, 0.16);
+
+  /* ── Spacing Scale (4px base grid) ── */
+  --space-0-5: 2px;
+  --space-1: 4px;
+  --space-1-5: 6px;
+  --space-2: 8px;
+  --space-2-5: 10px;
+  --space-3: 12px;
+  --space-3-5: 14px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+
+  /* ── Typography ── */
+  --font-ui: 'MiSans VF', 'Inter Variable', 'Noto Sans CJK SC', 'PingFang SC', 'Hiragino Sans GB',
+    'Microsoft YaHei UI', system-ui, sans-serif;
+  --font-serif: 'MiSans VF', 'Newsreader Variable', 'Noto Serif CJK SC', 'Source Han Serif SC', Georgia, serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Mono', 'SF Mono', Consolas, 'Noto Sans Mono CJK SC', monospace;
+
+  /* Optical weights calibrated for MiSans VF (avoids heavy CJK black-block feel) */
+  --fw-normal: 400;
+  --fw-medium: 480;
+  --fw-semibold: 540;
+  --fw-bold: 580;
+
+  /* Strict Integer Type Scale (zero half-pixel sizes) */
+  --fs-2xs: 10px;
+  --lh-2xs: 14px;
+  --fs-label: 11px;
+  --lh-label: 16px;
+  --fs-small: 12px;
+  --lh-small: 18px;
+  --fs-ui: 13px;
+  --lh-ui: 20px;
+  --fs-title: 15px;
+  --lh-title: 22px;
+  --fs-editor: 15px;
+  --lh-editor: 26px;
+  --fs-h3: 16px;
+  --lh-h3: 24px;
+  --fs-h2: 20px;
+  --lh-h2: 28px;
+  --fs-h1: 28px;
+  --lh-h1: 36px;
+  --fs-display: 32px;
+  --lh-display: 40px;
+  --fs-mono-small: 12px;
+  --lh-mono-small: 19px;
+
+  /* Tracking */
+  --tracking-display: -0.025em;
+  --tracking-heading: -0.015em;
+  --tracking-ui: -0.005em;
+  --tracking-label: 0.01em;
+
+  /* ── Concentric Radii ── */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius: 8px;
+  --radius-input: 8px;
+  --radius-md: 10px;
+  --radius-card: 12px;
+  --radius-lg: 14px;
+  --radius-pill: 9999px;
+
+  /* ── Layered Elevation ── */
+  --shadow-xs: 0 1px 2px rgba(24, 22, 18, 0.06), 0 0 0 0.5px rgba(24, 22, 18, 0.06);
+  --shadow-sm: 0 1px 3px rgba(24, 22, 18, 0.05), 0 0 0 1px var(--border-subtle);
+  --shadow-md: 0 6px 20px -6px rgba(24, 22, 18, 0.1), 0 0 0 1px var(--border-subtle);
+  --shadow-popover: 0 16px 40px -10px rgba(24, 22, 18, 0.16), 0 2px 6px rgba(24, 22, 18, 0.05),
+    0 0 0 1px var(--border-subtle);
+  --shadow-dialog: 0 24px 64px -16px rgba(24, 22, 18, 0.24), 0 4px 12px rgba(24, 22, 18, 0.06),
+    0 0 0 1px var(--border-subtle);
+  --shadow-focus: 0 0 0 2px var(--bg-app), 0 0 0 4px var(--accent-ring);
+  --shadow-focus-input: 0 0 0 3px var(--accent-ring);
+  --shadow-inset-border: inset 0 0 0 1px var(--border-default);
+  --shadow-composer-focus: 0 4px 16px var(--accent-soft), 0 0 0 1.5px var(--accent-default);
+  --overlay: rgba(24, 22, 18, 0.28);
+
+  /* ── Unified Layout & Control Metrics ── */
+  --topbar-height: 40px;
+  --titlebar-height: 40px;
+  --statusbar-height: 24px;
+  --activitybar-width: 0px;
+  --tabbar-height: 40px;
+  --panel-header-height: 40px;
+  --sidebar-width-default: 248px;
+  --agent-width-default: 360px;
+  --control-height-xs: 24px;
+  --control-height-compact: 28px;
+  --control-height: 32px;
+  --control-height-lg: 36px;
+
+  /* ── Control & Menu Typography Tokens (Input, Select, Popover, ContextMenu) ── */
+  --control-font-family: var(--font-ui);
+  --control-fs: var(--fs-ui);
+  --control-lh: var(--lh-ui);
+  --control-fw: var(--fw-normal);
+  --control-fs-compact: var(--fs-small);
+  --control-lh-compact: var(--lh-small);
+  --menu-item-fs: var(--fs-ui);
+  --menu-item-lh: var(--lh-ui);
+  --menu-item-fw: var(--fw-normal);
+  --menu-hint-fs: var(--fs-label);
+  --menu-hint-lh: var(--lh-label);
+
+  /* ── Layout & Rhythm Tokens (Page / Section / Row / Sidebar Toolbar / Container) ── */
+  --page-pad-top: 24px;
+  --page-pad-x: 32px;
+  --page-pad-bottom: 48px;
+  --section-header-gap: 4px;
+  --section-header-pb: 16px;
+  --section-header-mb: 20px;
+  --section-group-gap: 24px;
+  --row-pad-y: 12px;
+  --row-gap: 16px;
+  --sidebar-toolbar-px: 10px;
+  --sidebar-toolbar-py: 8px;
+  --sidebar-toolbar-gap: 6px;
+  --panel-pad-x: 12px;
+  --panel-pad-y: 8px;
+  --card-pad: 16px;
+  --card-pad-sm: 12px;
+  --popover-pad: 6px;
+  --dialog-pad: 20px;
+  --toolbar-height: 36px;
+  --content-max-width: 720px;
+  --settings-max-width: 768px;
+  --start-max-width: 1040px;
+
+  /* ── Motion Tokens ── */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+  --dur-fast: 100ms;
+  --dur-base: 160ms;
+  --dur-slow: 220ms;
+
+  /* ── Strict Z-Index Scale (portaled popovers/menus sit above dialogs so in-modal selects never clip behind) ── */
+  --z-base: 0;
+  --z-sticky: 10;
+  --z-splitter: 20;
+  --z-floating: 40;
+  --z-overlay: 80;
+  --z-dialog: 100;
+  --z-popover: 110;
+  --z-menu: 115;
+  --z-toast: 120;
+  --z-tooltip: 140;
+
+  /* ── Media Stage, Loop, Selection & Search ── */
+  --media-scrim: rgba(16, 16, 15, 0.68);
+  --media-scrim-strong: rgba(16, 16, 15, 0.88);
+  --media-outline: rgba(16, 16, 15, 0.52);
+  --media-fg: #f7f6f2;
+  --media-fg-muted: rgba(247, 246, 242, 0.72);
+  --media-bg: var(--bg-media);
+  --media-surface-tint: rgba(247, 246, 242, 0.12);
+  --media-surface-tint-hover: rgba(247, 246, 242, 0.22);
+  --media-track: rgba(247, 246, 242, 0.24);
+  --media-buffered: rgba(247, 246, 242, 0.42);
+  --media-accent: #6ea1f2;
+  --media-amber: #c2780a;
+  --media-amber-soft: rgba(194, 120, 10, 0.16);
+  --media-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+  --media-border: rgba(247, 246, 242, 0.14);
+  --selection-bg: #d4e2f7;
+  --search-match-bg: rgba(217, 154, 42, 0.26);
+  --search-match-active: rgba(217, 154, 42, 0.52);
+  --subtitle-size: var(--fs-ui);
+  --subtitle-opacity: 1;
+  --epub-font-size: var(--fs-editor);
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+
+  --bg-app: #1c1c1b;
+  --bg-sidebar: #151514;
+  --bg-chrome: #151514;
+  --bg-elevated: #242422;
+  --bg-surface-sunken: #111110;
+  --bg-input: #171716;
+  --bg-hover: #2c2c29;
+  --bg-hover-soft: rgba(245, 243, 238, 0.055);
+  --bg-selected: #343430;
+  --bg-media: #0b0b0a;
+  --bg-slide: #f0ede4;
+
+  --border-subtle: rgba(245, 243, 238, 0.08);
+  --border-default: rgba(245, 243, 238, 0.14);
+  --border-strong: rgba(245, 243, 238, 0.24);
+
+  --text-primary: #eceae4;
+  --text-reading: #e4e2dc;
+  --text-secondary: #b2aea5;
+  --text-supporting: #9e9a91;
+  --text-meta: #9e9a91;
+  --text-muted: #78746c;
+  --text-ghost: #6a6760;
+  --text-on-accent: #ffffff;
+
+  --accent-default: #7aa6ee;
+  --accent-soft: rgba(122, 166, 238, 0.15);
+  --accent-soft-hover: rgba(122, 166, 238, 0.22);
+  --accent-link: #9bc0f5;
+  --accent-ring: rgba(122, 166, 238, 0.36);
+
+  --button-primary-bg: #2b5dad;
+  --button-primary-bg-hover: #224e94;
+  --button-danger-bg: #b83730;
+  --button-danger-bg-hover: #9d2d27;
+
+  --status-success: #6ac48b;
+  --status-warning: #e6b86e;
+  --status-danger: #f0716a;
+  --status-info: #9bc0f5;
+  --surface-success-soft: rgba(106, 196, 139, 0.14);
+  --surface-attention: rgba(230, 184, 110, 0.14);
+  --surface-danger-soft: rgba(240, 113, 106, 0.14);
+  --surface-neutral-soft: rgba(245, 243, 238, 0.08);
+
+  --callout-fg: #bca4f8;
+  --callout-bg: rgba(154, 122, 236, 0.15);
+  --callout-border: rgba(188, 164, 248, 0.34);
+  --quote-bg: #222220;
+  --chip-bg: rgba(122, 166, 238, 0.15);
+  --chip-fg: #9bc0f5;
+  --diff-added: rgba(106, 196, 139, 0.18);
+  --diff-removed: rgba(240, 113, 106, 0.18);
+  --tooltip-bg: #eceae4;
+  --tooltip-fg: #1a1917;
+  --tooltip-kbd-bg: rgba(0, 0, 0, 0.14);
+
+  --fw-normal: 360;
+  --fw-medium: 440;
+  --fw-semibold: 500;
+  --fw-bold: 540;
+
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.32), 0 0 0 1px var(--border-subtle);
+  --shadow-md: 0 8px 24px -6px rgba(0, 0, 0, 0.48), 0 0 0 1px var(--border-default);
+  --shadow-popover: 0 16px 42px -10px rgba(0, 0, 0, 0.62), 0 0 0 1px var(--border-default),
+    inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  --shadow-dialog: 0 28px 68px -16px rgba(0, 0, 0, 0.72), 0 0 0 1px var(--border-default),
+    inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  --shadow-composer-focus: 0 4px 18px var(--media-outline), 0 0 0 1.5px var(--accent-default);
+  --overlay: rgba(0, 0, 0, 0.56);
+
+  --media-amber: #e8a848;
+  --media-amber-soft: rgba(232, 168, 72, 0.2);
+  --selection-bg: #2c466e;
+  --search-match-bg: rgba(230, 184, 110, 0.24);
+  --search-match-active: rgba(230, 184, 110, 0.48);
+}

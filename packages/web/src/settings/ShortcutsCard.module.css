@@ -1,0 +1,67 @@
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-small);
+}
+
+.headRow {
+  border-bottom: 1px solid var(--border-default);
+  color: var(--text-supporting);
+  text-align: left;
+}
+
+.th {
+  padding: var(--space-2) var(--space-2);
+  font-weight: var(--fw-medium);
+}
+
+.th:first-child {
+  padding-left: 0;
+}
+
+.thRight {
+  padding: var(--space-2) 0 var(--space-2) var(--space-2);
+  font-weight: var(--fw-medium);
+  text-align: right;
+}
+
+.row {
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.labelCell {
+  padding: var(--space-2-5) var(--space-2) var(--space-2-5) 0;
+  color: var(--text-primary);
+}
+
+.scopeCell {
+  padding: var(--space-2-5) var(--space-2);
+  color: var(--text-supporting);
+}
+
+.keysCell {
+  padding: var(--space-2-5) 0 var(--space-2-5) var(--space-2);
+  text-align: right;
+}
+
+.kbd {
+  font-family: var(--font-mono);
+  font-size: var(--fs-label);
+  padding: var(--space-0-5) var(--space-1-5);
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-default);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
+.emptyCell {
+  padding: var(--space-4);
+  text-align: center;
+  color: var(--text-supporting);
+}

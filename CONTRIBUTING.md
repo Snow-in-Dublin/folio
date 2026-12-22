@@ -1,0 +1,48 @@
+# Contributing to Folio
+
+## Prerequisites
+
+- Node.js 22.19 or newer
+- pnpm 12
+- `ffmpeg` and `ffprobe` on `PATH` for real media preprocessing
+
+## Development setup
+
+1. Install dependencies:
+
+```bash
+pnpm install
+```
+
+2. Start the local web build watcher and server (uses the driver in Settings, defaulting to `codex`):
+
+```bash
+pnpm dev
+```
+
+3. Open the local URL printed in the terminal.
+
+## Verification before opening a pull request
+
+Run all three checks and confirm they pass:
+
+```bash
+pnpm typecheck
+pnpm test
+pnpm build
+```
+
+For end-to-end browser tests:
+
+```bash
+pnpm e2e
+```
+
+## Code and commit guidelines
+
+- For larger feature changes, open an issue first to discuss the design and scope before implementing.
+- Keep pull requests focused on one change.
+- Write commit messages in clear English using imperative mood, for example `feat(web): add keyboard shortcut for bookmark creation`. You may use translation tools to translate commit messages into English.
+- Keep business logic in pure functions and validate external inputs at package or transport boundaries.
+- Test observable behavior through public interfaces instead of internal implementation details.
+- Update `docs/` when changing public architecture, CLI flags, or plugin APIs.

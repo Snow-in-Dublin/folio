@@ -1,0 +1,40 @@
+.app {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-width: 0;
+}
+
+.body {
+  display: flex;
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+.main {
+  display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+/* The search field and the AI status pill share one row; let the field shrink first. */
+.app[data-narrow='true'] .body {
+  min-width: 0;
+}
+
+.workbenchBody {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+@media (max-width: 640px) {
+  .body {
+    flex-direction: column;
+  }
+
+  .workbenchBody {
+    order: 1;
+  }
+}

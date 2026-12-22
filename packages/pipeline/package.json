@@ -1,0 +1,41 @@
+{
+  "name": "@folio/pipeline",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Non-AI preprocessing: ffprobe, subtitles, frames, chunking. AI steps are injected.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.19"
+  },
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "@folio/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@folio/protocol": "workspace:*",
+    "@folio/shared": "workspace:*",
+    "zod": "4.6.5"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Snow-in-Dublin/folio.git",
+    "directory": "packages/pipeline"
+  },
+  "homepage": "https://github.com/Snow-in-Dublin/folio#readme",
+  "bugs": {
+    "url": "https://github.com/Snow-in-Dublin/folio/issues"
+  }
+}

@@ -1,0 +1,156 @@
+/**
+ * Line diff and unified-diff hunks, for the permission card (ACP `diff` content:
+ * `{ path, oldText, newText }`). Small LCS implementation: notes are small files, and
+ * for pathological sizes the changed middle falls back to "all removed, all added".
+ */
+
+export type DiffLineKind = 'context' | 'added' | 'removed'
+
+export interface DiffLine {
+  kind: DiffLineKind
+  text: string
+  /** 1-based line number in the old text, `null` for added lines. */
+  oldNo: number | null
+  /** 1-based line number in the new text, `null` for removed lines. */
+  newNo: number | null
+}
+
+export interface DiffHunk {
+  oldStart: number
+  oldCount: number
+  newStart: number
+  newCount: number
+  lines: DiffLine[]
+}
+
+export interface UnifiedDiff {
+  hunks: DiffHunk[]
+  added: number
+  removed: number
+  /** Old and new text have the same lines. */
+  identical: boolean
+  /** There was no old text (a file that is being created). */
+  isNewFile: boolean
+}
+
+/** Largest middle section (old lines x new lines) that gets the exact LCS treatment. */
+const MAX_LCS_CELLS = 4_000_000
+
+/** Splits into lines; `\r\n` counts as one break and a final line break does not add an empty line. */
+export function splitLines(text: string): string[] {
+  if (text === '') return []
+  const lines = text.replace(/\r\n?/g, '\n').split('\n')
+  if (lines[lines.length - 1] === '') lines.pop()
+  return lines
+}
+
+/** Full line-by-line diff of two line arrays (no context trimming). */
+export function diffLines(a: readonly string[], b: readonly string[]): DiffLine[] {
+  let prefix = 0
+  while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) prefix++
+  let suffix = 0
+  while (suffix < a.length - prefix && suffix < b.length - prefix && a[a.length - 1 - suffix] === b[b.length - 1 - suffix]) suffix++
+
+  const ops: { kind: DiffLineKind; text: string }[] = []
+  for (let i = 0; i < prefix; i++) ops.push({ kind: 'context', text: a[i] as string })
+
+  const n = a.length - prefix - suffix
+  const m = b.length - prefix - suffix
+  if (n * m > MAX_LCS_CELLS) {
+    for (let i = 0; i < n; i++) ops.push({ kind: 'removed', text: a[prefix + i] as string })
+    for (let j = 0; j < m; j++) ops.push({ kind: 'added', text: b[prefix + j] as string })
+  } else if (n === 0 || m === 0) {
+    for (let i = 0; i < n; i++) ops.push({ kind: 'removed', text: a[prefix + i] as string })
+    for (let j = 0; j < m; j++) ops.push({ kind: 'added', text: b[prefix + j] as string })
+  } else {
+    // lcs[i][j]: length of the longest common subsequence of a[prefix+i..] and b[prefix+j..]
+    const width = m + 1
+    const lcs = new Uint32Array((n + 1) * width)
+    for (let i = n - 1; i >= 0; i--) {
+      for (let j = m - 1; j >= 0; j--) {
+        lcs[i * width + j] =
+          a[prefix + i] === b[prefix + j]
+            ? (lcs[(i + 1) * width + j + 1] as number) + 1
+            : Math.max(lcs[(i + 1) * width + j] as number, lcs[i * width + j + 1] as number)
+      }
+    }
+    let i = 0
+    let j = 0
+    while (i < n && j < m) {
+      if (a[prefix + i] === b[prefix + j]) {
+        ops.push({ kind: 'context', text: a[prefix + i] as string })
+        i++
+        j++
+      } else if ((lcs[(i + 1) * width + j] as number) >= (lcs[i * width + j + 1] as number)) {
+        ops.push({ kind: 'removed', text: a[prefix + i] as string })
+        i++
+      } else {
+        ops.push({ kind: 'added', text: b[prefix + j] as string })
+        j++
+      }
+    }
+    for (; i < n; i++) ops.push({ kind: 'removed', text: a[prefix + i] as string })
+    for (; j < m; j++) ops.push({ kind: 'added', text: b[prefix + j] as string })
+  }
+
+  for (let i = a.length - suffix; i < a.length; i++) ops.push({ kind: 'context', text: a[i] as string })
+
+  let oldNo = 0
+  let newNo = 0
+  return ops.map(op => {
+    if (op.kind !== 'added') oldNo++
+    if (op.kind !== 'removed') newNo++
+    return { kind: op.kind, text: op.text, oldNo: op.kind === 'added' ? null : oldNo, newNo: op.kind === 'removed' ? null : newNo }
+  })
+}
+
+/** Groups a full diff into hunks with `context` unchanged lines around each change. */
+export function buildUnifiedDiff(oldText: string | null | undefined, newText: string, context = 3): UnifiedDiff {
+  const isNewFile = oldText === null || oldText === undefined
+  const all = diffLines(splitLines(oldText ?? ''), splitLines(newText))
+  const added = all.filter(l => l.kind === 'added').length
+  const removed = all.filter(l => l.kind === 'removed').length
+  if (added === 0 && removed === 0) return { hunks: [], added, removed, identical: true, isNewFile }
+
+  // Index ranges [from, to) of the lines each hunk shows.
+  const ranges: [number, number][] = []
+  for (let i = 0; i < all.length; i++) {
+    if ((all[i] as DiffLine).kind === 'context') continue
+    const from = Math.max(0, i - context)
+    const to = Math.min(all.length, i + context + 1)
+    const last = ranges[ranges.length - 1]
+    if (last !== undefined && from <= last[1]) last[1] = Math.max(last[1], to)
+    else ranges.push([from, to])
+  }
+
+  const hunks: DiffHunk[] = ranges.map(([from, to]) => {
+    const lines = all.slice(from, to)
+    const before = all.slice(0, from)
+    const oldBefore = before.filter(l => l.kind !== 'added').length
+    const newBefore = before.filter(l => l.kind !== 'removed').length
+    const oldCount = lines.filter(l => l.kind !== 'added').length
+    const newCount = lines.filter(l => l.kind !== 'removed').length
+    // Unified diff convention: an empty side points at the line before the hunk.
+    return {
+      oldStart: oldCount === 0 ? oldBefore : oldBefore + 1,
+      oldCount,
+      newStart: newCount === 0 ? newBefore : newBefore + 1,
+      newCount,
+      lines,
+    }
+  })
+  return { hunks, added, removed, identical: false, isNewFile }
+}
+
+const PREFIX: Record<DiffLineKind, string> = { context: ' ', added: '+', removed: '-' }
+
+/** Plain `git diff` style text, for "copy diff". */
+export function formatUnifiedDiff(path: string, diff: UnifiedDiff): string {
+  if (diff.identical) return ''
+  const out = [`--- ${diff.isNewFile ? '/dev/null' : `a/${path}`}`, `+++ b/${path}`]
+  for (const hunk of diff.hunks) {
+    out.push(`@@ -${hunk.oldStart},${hunk.oldCount} +${hunk.newStart},${hunk.newCount} @@`)
+    for (const line of hunk.lines) out.push(`${PREFIX[line.kind]}${line.text}`)
+  }
+  return `${out.join('\n')}\n`
+}

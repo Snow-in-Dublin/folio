@@ -1,0 +1,182 @@
+.dropOverlay {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-overlay);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--bg-app) 72%, transparent);
+  pointer-events: none;
+}
+
+.dropCard {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2-5);
+  padding: var(--space-3-5) var(--space-5);
+  background: var(--bg-elevated);
+  border: 1.5px dashed var(--accent-default);
+  border-radius: var(--radius-md);
+  color: var(--text-primary);
+  font-size: var(--fs-ui);
+  box-shadow: var(--shadow-popover);
+}
+
+.modalBackdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-overlay);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--media-outline);
+}
+
+.modal {
+  width: min(440px, calc(100vw - 32px));
+  margin: auto;
+  padding: var(--space-4);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-popover);
+}
+
+.modal::backdrop {
+  background: var(--media-outline);
+}
+
+.modalHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: var(--space-2-5);
+}
+
+.modalHeader h3 {
+  font-size: var(--fs-title);
+  font-weight: var(--fw-medium);
+}
+
+.modalBody {
+  font-size: var(--fs-small);
+  line-height: 1.5;
+  color: var(--text-secondary);
+  margin-bottom: var(--space-2);
+}
+
+.conflictList {
+  margin: 0 0 var(--space-3-5);
+  padding: var(--space-2);
+  max-height: 180px;
+  overflow: auto;
+  list-style: none;
+  background: var(--bg-sidebar);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.conflictItem {
+  font-size: var(--fs-label);
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.closeBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+}
+
+.closeBtn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.progressCard {
+  position: fixed;
+  right: 16px;
+  bottom: 36px;
+  z-index: var(--z-overlay);
+  width: min(320px, calc(100vw - 32px));
+  padding: var(--space-2-5) var(--space-3);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-popover);
+}
+
+.progressHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: var(--fs-small);
+  font-weight: var(--fw-medium);
+  margin-bottom: var(--space-2);
+}
+
+.progressList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  max-height: 160px;
+  overflow: auto;
+}
+
+.progressItem {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.progressRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 72px 44px;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--fs-label);
+}
+
+.progressError {
+  margin: 0;
+  font-size: var(--fs-label);
+  color: var(--status-danger);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.progressFooter {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: var(--space-2);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.progressName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+}
+
+.bar {
+  width: 100%;
+  height: 6px;
+  accent-color: var(--accent-default);
+}
+
+.progressMeta {
+  text-align: right;
+  color: var(--text-supporting);
+}

@@ -1,0 +1,50 @@
+{
+  "name": "@folio/plugin-sdk",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Folio plugin SDK: manifest schema, permission capabilities, and server/web plugin contracts",
+  "type": "module",
+  "engines": {
+    "node": ">=22.19"
+  },
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "@folio/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./server": {
+      "@folio/source": "./src/server.ts",
+      "types": "./dist/server.d.ts",
+      "default": "./dist/server.js"
+    },
+    "./web": {
+      "@folio/source": "./src/web.ts",
+      "types": "./dist/web.d.ts",
+      "default": "./dist/web.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "zod": "4.6.5"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Snow-in-Dublin/folio.git",
+    "directory": "packages/plugin-sdk"
+  },
+  "homepage": "https://github.com/Snow-in-Dublin/folio#readme",
+  "bugs": {
+    "url": "https://github.com/Snow-in-Dublin/folio/issues"
+  }
+}

@@ -1,0 +1,30 @@
+node_modules/
+dist/
+dist-e2e/
+*.tsbuildinfo
+coverage/
+test-results/
+playwright-report/
+.env
+.env.*
+!.env.example
+*.log
+*.tgz
+*.pem
+*.key
+.DS_Store
+Thumbs.db
+
+# Local development workspace and caches
+/dev-workspace/
+/.cache/
+/.folio/
+/release/
+/tmp/
+
+# Local IDE and editor state
+.vscode/
+.idea/
+*.swp
+*.swo
+*~

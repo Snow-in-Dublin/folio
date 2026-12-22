@@ -1,0 +1,214 @@
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  padding: var(--space-1-5) var(--space-2) var(--space-2);
+  background: var(--bg-elevated);
+  border-top: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: var(--fs-small);
+  line-height: var(--lh-small);
+}
+
+.head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1-5) var(--space-2);
+  min-width: 0;
+}
+
+.toggle {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+  min-height: var(--control-height-compact);
+  overflow: hidden;
+  white-space: nowrap;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.chevron {
+  flex: none;
+  width: 0;
+  height: 0;
+  border-top: 4px solid transparent;
+  border-bottom: 4px solid transparent;
+  border-left: 5px solid var(--text-muted);
+}
+
+.chevron[data-open='true'] {
+  transform: rotate(90deg);
+}
+
+.readableSummary {
+  flex: none;
+  color: var(--status-success);
+  font-weight: var(--fw-medium);
+}
+
+.phase {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-supporting);
+}
+
+.percent {
+  color: var(--accent-link);
+  font-variant-numeric: tabular-nums;
+}
+
+.directLink {
+  flex: none;
+  padding: 2px var(--space-1-5);
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--accent-link);
+  cursor: pointer;
+}
+
+.directLink:hover {
+  background: var(--bg-hover);
+}
+
+.action {
+  flex: none;
+  padding: 2px var(--space-2);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-xs);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.action[data-kind='cancel'],
+.action[data-kind='restart'] {
+  color: var(--status-warning);
+}
+
+.action:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+}
+
+.detail,
+.rawErrorDetail {
+  margin-top: 2px;
+  color: var(--text-supporting);
+}
+
+.detail > summary,
+.rawErrorDetail > summary {
+  cursor: pointer;
+  user-select: none;
+}
+
+.steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+  margin: var(--space-1-5) 0 var(--space-1);
+  padding: 0;
+  list-style: none;
+}
+
+.intro {
+  margin: 0;
+  color: var(--text-supporting);
+  line-height: var(--lh-small);
+}
+
+.steps li {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--text-supporting);
+  white-space: nowrap;
+}
+
+.steps li[data-status='done'] {
+  color: var(--status-success);
+}
+
+.steps li[data-status='running'] {
+  color: var(--accent-link);
+}
+
+.steps li[data-status='failed'] {
+  color: var(--status-danger);
+}
+
+.steps li[data-status='skipped'] {
+  color: var(--text-ghost);
+}
+
+.dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.stepStatus {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+}
+
+.bar {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--bg-input);
+  overflow: hidden;
+}
+
+.bar > span {
+  display: block;
+  height: 100%;
+  background: var(--accent-default);
+}
+
+.meta,
+.note {
+  margin: 0;
+  color: var(--text-supporting);
+}
+
+.note {
+  color: var(--status-warning);
+}
+
+.preset {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+
+.preset select {
+  background: var(--bg-input);
+  color: var(--text-primary);
+  border: 1px solid var(--border-default);
+}
+
+.error {
+  margin: var(--space-1) 0 0;
+  white-space: pre-wrap;
+  color: var(--status-danger);
+}

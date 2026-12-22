@@ -1,0 +1,27 @@
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  min-width: var(--control-height-compact);
+  height: var(--control-height-compact);
+  padding: 0 var(--space-0-5);
+  border-radius: var(--radius);
+  color: var(--text-secondary);
+}
+
+.button:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.button:disabled,
+.button[aria-disabled='true'] {
+  color: var(--text-muted);
+  opacity: 0.6;
+}
+
+/* Pressed state: brighter, not purple (the design keeps these icons grey); aria-pressed carries the meaning. */
+.active {
+  color: var(--text-primary);
+}

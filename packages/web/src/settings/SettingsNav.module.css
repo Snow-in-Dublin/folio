@@ -1,0 +1,116 @@
+.nav {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  padding: var(--space-2) var(--space-1);
+  min-height: 0;
+  overflow: auto;
+}
+
+.label {
+  padding: var(--space-2) var(--space-2-5) var(--space-1-5);
+  font-size: var(--fs-h3);
+  line-height: var(--lh-h3);
+  font-weight: var(--fw-semibold);
+  color: var(--text-primary);
+  letter-spacing: var(--tracking-heading);
+}
+
+.scope {
+  display: flex;
+  gap: var(--space-1);
+  padding: 0 var(--space-1) var(--space-1-5);
+}
+
+.scopeStatic {
+  display: inline-block;
+  flex: none;
+  padding: 2px var(--space-2);
+  border-radius: var(--radius);
+  background: var(--bg-selected);
+  font-size: var(--fs-small);
+  line-height: var(--lh-small);
+  color: var(--text-secondary);
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  height: var(--control-height-compact);
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+  font-size: var(--fs-ui);
+  text-align: left;
+  cursor: pointer;
+}
+
+.itemMuted {
+  color: var(--text-supporting);
+}
+
+.item:hover {
+  background: var(--bg-hover);
+}
+
+.selected,
+.selected:hover {
+  background: var(--bg-selected);
+}
+
+.moreGroup {
+  margin-top: var(--space-1-5);
+  padding-top: var(--space-1-5);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.moreSummary {
+  padding: 2px var(--space-2) var(--space-1);
+  font-size: var(--fs-label);
+  color: var(--text-supporting);
+  cursor: pointer;
+  user-select: none;
+}
+
+/* Narrow window: compact "设置 › 章节" selector instead of crowded multi-item horizontal nav. */
+.nav[data-layout='bar'] {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-1-5) var(--space-2-5);
+  overflow: hidden;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.barSelector {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+  flex: 1;
+}
+
+.barPrefix {
+  flex: none;
+  font-size: var(--fs-small);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.sectionSelectWrap {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 240px;
+}

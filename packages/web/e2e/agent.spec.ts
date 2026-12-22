@@ -1,0 +1,238 @@
+import { mkdir } from 'node:fs/promises'
+import { join } from 'node:path'
+import { expect, test } from './fixtures.ts'
+import type { Page } from '@playwright/test'
+
+async function ask(page: Page, text: string) {
+  const agent = page.getByRole('complementary', { name: 'Agent' })
+  const composer = agent.getByRole('textbox', { name: '给 Agent 的消息' })
+  await expect(composer).toBeEnabled()
+  await composer.fill(text)
+  await composer.press('Enter')
+  return { agent, composer }
+}
+
+/** Clicks the send button. Enter after `fill` is swallowed by the IME composition guard. */
+async function send(page: Page, text: string) {
+  const agent = page.getByRole('complementary', { name: 'Agent' })
+  const composer = agent.getByRole('textbox', { name: '给 Agent 的消息' })
+  await expect(composer).toBeEnabled()
+  await composer.fill(text)
+  await agent.getByRole('button', { name: '发送' }).click()
+  return { agent, composer }
+}
+
+test.describe('agent panel', () => {
+  test('a second window switches folders during approval and unsent questions stay in their own folder', async ({ app: page, context, server, problems }) => {
+    const { agent, composer } = await send(page, 'edit in folder A')
+    const card = agent.getByRole('group', { name: '修改 mock-note.md' })
+    await expect(card.getByText('等待你的决定')).toBeVisible()
+    await composer.fill('A 未发出的问题')
+    const other = await context.newPage()
+    await other.goto(server.origin)
+    async function switchFolder(path: string, marker: string) {
+      await mkdir(join(path, marker))
+      await other.getByRole('button', { name: '切换文件夹' }).click()
+      await other.getByRole('menuitem', { name: '打开文件夹…' }).click()
+      const dialog = other.getByRole('dialog', { name: '打开文件夹' })
+      await dialog.getByLabel('当前路径').fill(path)
+      await dialog.getByLabel('当前路径').press('Enter')
+      await expect(dialog.getByRole('option', { name: marker })).toBeVisible()
+      await dialog.getByRole('button', { name: /^打开〈/ }).click()
+      await expect(page.getByRole('treeitem', { name: marker })).toBeVisible()
+    }
+    await switchFolder(server.other, 'folder-b')
+    await expect(card).toHaveCount(0)
+    await expect(composer).toHaveValue('')
+    await expect(agent).not.toContainText('edit in folder A')
+    await other.getByRole('button', { name: '暂不信任，仅浏览和编辑' }).click()
+    await page.getByRole('button', { name: '信任此文件夹并启用 AI' }).click()
+    await send(page, 'hello from B')
+    await expect(agent.getByRole('log')).toContainText('Mock answer')
+    await expect(composer).toHaveValue('')
+    await composer.fill('B 未发出的问题')
+    await switchFolder(server.dir, 'folder-a')
+    await expect(composer).toHaveValue('A 未发出的问题')
+    await expect(agent).not.toContainText('hello from B')
+    await expect(card).toHaveCount(0)
+    expect(problems).toEqual([])
+  })
+
+  test('Enter sends, Shift+Enter adds a line, and the answer streams in with anchor chips', async ({ app: page }) => {
+    const agent = page.getByRole('complementary', { name: 'Agent' })
+    const composer = agent.getByRole('textbox', { name: '给 Agent 的消息' })
+    await expect(composer).toBeEnabled()
+    await composer.fill('第一行')
+    await composer.press('Shift+Enter')
+    await composer.pressSequentially('第二行')
+    await expect(composer).toHaveValue('第一行\n第二行')
+    await composer.press('Enter')
+    await expect(composer).toHaveValue('')
+    await expect(agent.getByRole('log')).toContainText('第一行')
+    await expect(agent.getByRole('log')).toContainText('第二行')
+    await expect(agent.locator('button[data-anchor-kind="time"]')).toHaveText('12:30')
+    await expect(agent.locator('button[data-anchor-kind="page"]')).toHaveText('第 42 页')
+    // No edit was requested: no permission card.
+    await expect(agent.getByText('等待你的决定')).toHaveCount(0)
+  })
+
+  test('does not send while an IME composition is confirmed with Enter', async ({ app: page }) => {
+    const agent = page.getByRole('complementary', { name: 'Agent' })
+    const composer = agent.getByRole('textbox', { name: '给 Agent 的消息' })
+    await expect(composer).toBeEnabled()
+    await composer.fill('nihao')
+    await composer.evaluate(element => {
+      element.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 229, isComposing: true, bubbles: true, cancelable: true }))
+    })
+    await expect(composer).toHaveValue('nihao')
+    await expect(agent.getByRole('log').getByText('nihao')).toHaveCount(0)
+  })
+
+  test('switches the preset through session/set_config_option', async ({ app: page }) => {
+    const agent = page.getByRole('complementary', { name: 'Agent' })
+    const preset = agent.getByRole('combobox', { name: '学习预设' })
+    await expect(preset).toContainText('Tutor')
+    await preset.click()
+    await page.getByRole('listbox', { name: '学习预设' }).getByRole('option', { name: /Concise/ }).click()
+    await expect(preset).toContainText('Concise')
+    await ask(page, 'hi')
+    await expect(agent.getByRole('log')).toContainText('Mock answer')
+    await expect(agent.getByRole('log')).not.toContainText('[Concise · Mock Large]')
+  })
+
+  test('the reader toggle drops the position block from the next prompt', async ({ app: page }) => {
+    await page.getByRole('treeitem', { name: 'welcome.md' }).click()
+    const agent = page.getByRole('complementary', { name: 'Agent' })
+    await agent.getByRole('button', { name: '不附带位置' }).click()
+    await send(page, 'where am I')
+    await expect(agent.getByRole('log')).toContainText('Mock answer')
+    const reader = await page.evaluate(() => (window as unknown as { __wbLastPrompt?: unknown }).__wbLastPrompt)
+    expect(reader).toBeUndefined()
+    await expect(agent.getByRole('log').locator('[class*="contextChip"]')).toHaveCount(0)
+  })
+
+  test('keeps each answer signed with the preset and model that produced it', async ({ app: page }) => {
+    const { agent } = await send(page, 'first question')
+    const log = agent.getByRole('log')
+    await expect(log.getByText('Mock answer')).toBeVisible()
+    const signatures = log.locator('[class*="_signature_"]')
+    await expect(signatures).toHaveText(['Tutor · Mock Large'])
+
+    await agent.getByRole('combobox', { name: '学习预设' }).click()
+    await page.getByRole('listbox', { name: '学习预设' }).getByRole('option', { name: /Concise/ }).click()
+    await expect(signatures).toHaveText(['Tutor · Mock Large'])
+
+    await send(page, 'second question')
+    await expect(log.getByText('Mock answer')).toHaveCount(2)
+    await expect(log).not.toContainText('[Concise · Mock Large]')
+    await expect(signatures).toHaveText(['Tutor · Mock Large', 'Concise · Mock Large'])
+
+    await agent.getByRole('combobox', { name: '模型' }).click()
+    await page.getByRole('listbox', { name: '模型' }).getByRole('option', { name: /Mock Small/ }).click()
+    await send(page, 'third question')
+    await expect(signatures).toHaveText(['Tutor · Mock Large', 'Concise · Mock Large', 'Concise · Mock Small'])
+  })
+
+  test('edits a chat preset and restores the built-in prompt', async ({ app: page, server }) => {
+    await page.getByRole('button', { name: '预设', exact: true }).click()
+    await page.getByRole('button', { name: /学习答疑/ }).click()
+    const editor = page.getByTestId('preset-editor')
+    const area = editor.getByRole('textbox', { name: '系统提示' })
+    await expect(area).toBeVisible()
+    await area.fill('每句话都以喵结尾。')
+    await editor.getByRole('button', { name: '保存' }).click()
+    await expect(editor.getByText('已被本工作区修改').first()).toBeVisible()
+    const saved = await server.read('.folio/presets/chat/wb-tutor.md')
+    expect(saved).toContain('每句话都以喵结尾。')
+    expect(saved).toContain('kind: chat')
+    await editor.getByRole('button', { name: '恢复默认' }).click()
+    await expect(editor.getByText('已恢复默认。新建对话时生效，当前会话不受影响。')).toBeVisible()
+    await expect(server.read('.folio/presets/chat/wb-tutor.md')).rejects.toThrow()
+  })
+
+  test('cancels a running answer', async ({ app: page }) => {
+    const { agent, composer } = await ask(page, 'slow answer please')
+    await expect(composer).toHaveValue('')
+    await composer.fill('下一问')
+    const stop = agent.getByRole('button', { name: '停止' })
+    await expect(stop).toBeVisible()
+    await stop.click()
+    await expect(agent.getByText('已取消')).toBeVisible()
+    await expect(composer).toHaveValue('下一问')
+    await expect(agent.getByRole('button', { name: '发送' })).toBeVisible()
+  })
+
+  test('drops an abandoned message', async ({ app: page }) => {
+    const { agent } = await ask(page, 'please retry')
+    await expect(agent.locator('button[data-anchor-kind="time"]')).toBeVisible()
+    await expect(agent.getByRole('log')).not.toContainText('Let me think about this')
+    await expect(agent.getByRole('log')).toContainText('Mock answer')
+  })
+
+  test('reader context: the active file shows in the bar and is mentioned by the agent', async ({ app: page }) => {
+    const agent = page.getByRole('complementary', { name: 'Agent' })
+    await expect(agent.getByTestId('reader-summary')).toHaveCount(0)
+    await page.getByRole('treeitem', { name: 'welcome.md' }).click()
+    await expect(agent.getByTestId('reader-summary')).toContainText('welcome.md')
+    await ask(page, 'where am I')
+    await expect(agent.getByRole('log')).toContainText('You have welcome.md open.')
+  })
+
+  test('keeps the conversation when the panel is hidden and shown again', async ({ app: page }) => {
+    const { agent } = await ask(page, 'remember me')
+    await expect(agent.getByRole('log')).toContainText('remember me')
+    const toggle = page.getByRole('button', { name: '显示或隐藏 Agent 面板' })
+    await toggle.click()
+    await expect(agent).toBeHidden()
+    await toggle.click()
+    await expect(agent.getByRole('log')).toContainText('remember me')
+  })
+
+  test('starts a new session on request and when the backend restarts', async ({ app: page }) => {
+    const { agent } = await ask(page, 'old question')
+    await expect(agent.getByRole('log')).toContainText('old question')
+    await agent.getByRole('button', { name: '新建会话' }).click()
+    await expect(agent.getByText('向 Agent 提问')).toBeVisible()
+    await expect(agent.getByText('old question')).toHaveCount(0)
+
+    await ask(page, 'second')
+    await expect(agent.getByRole('log')).toContainText('second')
+    await page.getByRole('navigation', { name: '活动栏' }).getByRole('button', { name: '设置' }).click()
+    await page.getByRole('button', { name: '重启', exact: true }).click()
+    await page.getByText('连接与诊断信息').click()
+    await expect(page.getByText('已启动 2 次')).toBeVisible()
+    // The old session is gone with the old process; a new one is created, the transcript says so.
+    await expect(agent.getByText('AI 后端已断开，当前会话已结束')).toBeVisible()
+    await expect(agent.getByRole('textbox', { name: '给 Agent 的消息' })).toBeEnabled()
+    await ask(page, 'third')
+    await expect(agent.getByRole('log')).toContainText('third')
+  })
+
+  test('marks a running answer interrupted when the connection drops', async ({ app: page, context }) => {
+    const { agent, composer } = await send(page, '请 slow 一点')
+    await expect(agent.getByText('正在回答…')).toBeVisible()
+    await context.setOffline(true)
+    await page.evaluate(() => {
+      const client = (window as unknown as { __wbClient?: { dispose(): void } }).__wbClient
+      client?.dispose()
+    })
+    await expect(agent.getByText('连接已断开，回答没有完成，可以重新发送')).toBeVisible()
+    await expect(composer).toBeEnabled()
+    await context.setOffline(false)
+  })
+})
+
+test('streaming does not poll backend info', async ({ app: page }) => {
+  await expect(page.getByRole('textbox', { name: '给 Agent 的消息' })).toBeEnabled()
+  await page.evaluate(() => {
+    const client = (window as unknown as { __wbClient: { request(method: string, params: unknown): Promise<unknown> } }).__wbClient
+    const request = client.request.bind(client)
+    client.request = (method, params) => {
+      if (method === 'ai/backend/info') document.body.dataset.extraInfo = 'yes'
+      return request(method, params)
+    }
+  })
+  const { agent } = await ask(page, 'please retry')
+  await expect(agent.locator('button[data-anchor-kind="time"]')).toBeVisible()
+  expect(await page.locator('body').getAttribute('data-extra-info')).toBeNull()
+})

@@ -1,0 +1,488 @@
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { afterEach, describe, expect, it } from 'vitest'
+import { DEFAULT_TOOL_POLICY } from '@folio/protocol'
+import {
+  AiBackend,
+  IsolatedAcpV2LearningRunner,
+  LearningService,
+  TaskError,
+  buildBwrapLaunch,
+  createWorkbenchServer,
+} from '../src/index.ts'
+import { openBrowserSession, TestClient } from './helpers.ts'
+
+/** Writes a minimal strict ACP v2 agent script (no `_wb` extension) supporting configurable behavior. */
+async function writeFakeV2Agent(dir: string, filename: string): Promise<string> {
+  const scriptPath = join(dir, filename)
+  const sdkPath = fileURLToPath(new URL('../node_modules/@agentclientprotocol/sdk/dist/v2/stable/acp.js', import.meta.url))
+  const source = `
+import { appendFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { Readable, Writable } from 'node:stream'
+import { agent as createV2Agent, methods, ndJsonStream, PROTOCOL_VERSION, RequestError } from ${JSON.stringify(sdkPath)}
+
+const mode = process.env.FAKE_V2_MODE || 'clean'
+const defaultModel = process.env.FAKE_V2_DEFAULT_MODEL || 'model-a'
+const mcpPath = process.env.FAKE_V2_MCP_CALL || ''
+const logFile = process.env.FAKE_V2_LOG || ''
+const log = (entry) => { if (logFile) appendFileSync(logFile, JSON.stringify(entry) + '\\n') }
+
+const sessions = new Map()
+let seq = 0
+
+function makeConfig(s) {
+  const efforts = s.model === 'model-b'
+    ? [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }]
+    : [{ value: 'low', name: 'Low' }, { value: 'medium', name: 'Medium' }]
+  return [
+    {
+      configId: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      currentValue: s.model,
+      options: [
+        { value: 'model-a', name: 'Model A' },
+        { value: 'model-b', name: 'Model B' },
+      ],
+    },
+    {
+      configId: 'thought_level',
+      name: 'Reasoning',
+      category: 'thought_level',
+      type: 'select',
+      currentValue: s.effort,
+      options: efforts,
+    },
+  ]
+}
+
+const app = createV2Agent({ name: 'fake-strict-v2' })
+  .onRequest(methods.agent.initialize, () => ({
+    protocolVersion: PROTOCOL_VERSION,
+    info: { name: 'fake-strict-v2', title: 'Fake V2', version: '1.0.0' },
+    capabilities: {
+      session: {
+        prompt: { embeddedContext: {}, ...(mode === 'clean-image' ? { image: {} } : {}) },
+        mcp: { http: {} },
+        systemPrompt: {},
+      },
+    },
+  }))
+  .onRequest(methods.agent.session.new, ({ params }) => {
+    const sessionId = 'fv2-' + (++seq)
+    const state = { model: defaultModel, effort: 'low', mcpServers: params?.mcpServers || [] }
+    sessions.set(sessionId, state)
+    log({ event: 'session/new', sessionId, mcpCount: state.mcpServers.length })
+    return { sessionId, configOptions: makeConfig(state) }
+  })
+  .onRequest(methods.agent.session.setConfigOption, ({ params }) => {
+    const s = sessions.get(params.sessionId)
+    if (!s) throw RequestError.invalidParams(undefined, 'unknown session')
+    if (params.configId === 'model') {
+      if (params.value !== 'model-a' && params.value !== 'model-b') {
+        throw RequestError.invalidParams(undefined, 'invalid model: ' + params.value)
+      }
+      s.model = params.value
+      s.effort = 'low'
+    } else if (params.configId === 'thought_level') {
+      s.effort = params.value
+    }
+    log({ event: 'set_config_option', sessionId: params.sessionId, configId: params.configId, value: params.value })
+    return { configOptions: makeConfig(s) }
+  })
+  .onRequest(methods.agent.session.prompt, async ({ params, client }) => {
+    const s = sessions.get(params.sessionId)
+    const userMessageId = 'u-' + randomUUID()
+    const agentMessageId = 'a-' + randomUUID()
+    log({ event: 'prompt', sessionId: params.sessionId, model: s?.model, effort: s?.effort })
+    if (mode === 'auth-fail') {
+      throw new RequestError(-32000, 'Authentication required')
+    }
+    await client.notify(methods.client.session.update, {
+      sessionId: params.sessionId,
+      update: { sessionUpdate: 'state_update', state: 'running' },
+    })
+    if (mode === 'emit-tool') {
+      await client.notify(methods.client.session.update, {
+        sessionId: params.sessionId,
+        update: { sessionUpdate: 'tool_call', toolCallId: 'tc-1', title: 'read_file', status: 'in_progress' },
+      })
+      await new Promise(r => setTimeout(r, 80))
+    }
+    if (mode === 'ask-permission') {
+      await client.request(methods.client.session.requestPermission, {
+        sessionId: params.sessionId,
+        title: 'Run bash',
+        subject: { type: 'command', command: 'echo test', cwd: '/tmp' },
+        options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }],
+      }).catch((err) => { log({ event: 'perm-err', err: String(err) }) })
+      await new Promise(r => setTimeout(r, 80))
+    }
+    if (mcpPath && s?.mcpServers?.length > 0) {
+      const mcp = s.mcpServers[0]
+      const headers = Object.fromEntries((mcp.headers || []).map(h => [h.name, h.value]))
+      const callTool = async (name, args) => {
+        const res = await fetch(mcp.url, {
+          method: 'POST',
+          headers: { ...headers, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: Math.floor(Math.random() * 1e6), method: 'tools/call', params: { name, arguments: args } }),
+        })
+        return { status: res.status, text: await res.text() }
+      }
+      const r1 = await callTool('folio_note_read', { path: mcpPath })
+      const r2 = await callTool('folio_propose_note_edit', { path: mcpPath, newText: 'proposed content\\n' })
+      log({ event: 'mcp', read: r1, propose: r2 })
+    }
+    await client.notify(methods.client.session.update, {
+      sessionId: params.sessionId,
+      update: { sessionUpdate: 'agent_message', messageId: agentMessageId, content: [{ type: 'text', text: 'OK' }] },
+    })
+    await client.notify(methods.client.session.update, {
+      sessionId: params.sessionId,
+      update: { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' },
+    })
+    return { messageId: userMessageId, stopReason: 'end_turn' }
+  })
+  .onRequest(methods.agent.session.close, () => ({}))
+
+const stream = ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin))
+app.connect(stream).closed.then(() => process.exit(0), () => process.exit(1))
+`
+  await writeFile(scriptPath, source, 'utf8')
+  return scriptPath
+}
+
+describe('ACP v2 blocker fixes', () => {
+  const dirs: string[] = []
+  afterEach(async () => {
+    for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true })
+  })
+
+  async function makeDir(prefix: string): Promise<string> {
+    const dir = await mkdtemp(join(tmpdir(), prefix))
+    dirs.push(dir)
+    return dir
+  }
+
+  it('allows folio_note_read and folio_propose_note_edit in default MCP scope, blocks when denied, and leaves note untouched', async () => {
+    expect(DEFAULT_TOOL_POLICY['folio_note_read']).toBe('allow')
+    expect(DEFAULT_TOOL_POLICY['folio_propose_note_edit']).toBe('allow')
+
+    const dir = await makeDir('folio-v2-mcp-')
+    await writeFile(join(dir, 'notes.md'), 'original note\n', 'utf8')
+    const agent = await writeFakeV2Agent(dir, 'agent.mjs')
+    const logFile = join(dir, 'agent.log')
+
+    const server = await createWorkbenchServer(
+      {
+        workspaceRoot: dir,
+        port: 0,
+        driverId: 'custom',
+        backend: {
+          command: process.execPath,
+          args: [agent],
+          env: { FAKE_V2_MCP_CALL: 'notes.md', FAKE_V2_LOG: logFile },
+        },
+      },
+      {
+        userSettingsFile: join(dir, '.user.yml'),
+        workspacesFile: join(dir, '.workspaces.json'),
+        workspaceStateDir: join(dir, '.ws-state'),
+      },
+    )
+    const running = await server.start()
+    try {
+      const cookie = await openBrowserSession(running)
+      const client = await TestClient.connect(running, { cookie })
+      try {
+        await client.waitFor(m => m.type === 'hello')
+        await client.waitForBackend('running')
+
+        // Session 1: default policy allows folio_note_read + folio_propose_note_edit without writing disk.
+        const s1 = await client.call('session/new', {})
+        await client.call('session/prompt', { sessionId: s1.sessionId, prompt: [{ type: 'text', text: 'check mcp' }] })
+        expect(await readFile(join(dir, 'notes.md'), 'utf8')).toBe('original note\n')
+
+        const proposals = await client.call('review/list', { sessionId: s1.sessionId })
+        expect(proposals.proposals.length).toBe(1)
+        expect(proposals.proposals[0]?.path).toBe('notes.md')
+        expect(proposals.proposals[0]?.status).toBe('pending')
+
+        // Session 2: explicit deny blocks both tools.
+        await client.call('settings/set', {
+          scope: 'user',
+          patch: { toolPolicy: { folio_note_read: 'deny', folio_propose_note_edit: 'deny' } },
+        })
+        const s2 = await client.call('session/new', {})
+        await client.call('session/prompt', { sessionId: s2.sessionId, prompt: [{ type: 'text', text: 'check deny' }] })
+        expect(await readFile(join(dir, 'notes.md'), 'utf8')).toBe('original note\n')
+
+        const logLines = (await readFile(logFile, 'utf8')).trim().split('\n').map(l => JSON.parse(l) as Record<string, unknown>)
+        const mcpEvents = logLines.filter(e => e['event'] === 'mcp')
+        expect(mcpEvents).toHaveLength(2)
+        expect(JSON.stringify(mcpEvents[0]?.['read'])).toContain('original note')
+        expect(JSON.stringify(mcpEvents[0]?.['propose'])).toContain('pending')
+        expect(JSON.stringify(mcpEvents[1]?.['read'])).toMatch(/unauthorized|not permitted/i)
+        expect(JSON.stringify(mcpEvents[1]?.['propose'])).toMatch(/unauthorized|not permitted/i)
+      } finally {
+        await client.close()
+      }
+    } finally {
+      await server.stop()
+    }
+  }, 20_000)
+
+  it('persists driverRoles, records sessionModels, and auto-applies default model on second session/new', async () => {
+    const dir = await makeDir('folio-v2-role-')
+    const agent = await writeFakeV2Agent(dir, 'agent.mjs')
+    const logFile = join(dir, 'agent.log')
+
+    const server = await createWorkbenchServer(
+      {
+        workspaceRoot: dir,
+        port: 0,
+        driverId: 'custom',
+        backend: { command: process.execPath, args: [agent], env: { FAKE_V2_LOG: logFile } },
+      },
+      {
+        userSettingsFile: join(dir, '.user.yml'),
+        workspacesFile: join(dir, '.workspaces.json'),
+        workspaceStateDir: join(dir, '.ws-state'),
+      },
+    )
+    const running = await server.start()
+    try {
+      const cookie = await openBrowserSession(running)
+      const client = await TestClient.connect(running, { cookie })
+      try {
+        await client.waitFor(m => m.type === 'hello')
+        await client.waitForBackend('running')
+
+        // Once the backend is running, isolated tool-free background tasks are available without a pre-probe gate.
+        const initialStatus = await client.call('backend/status', {})
+        expect(initialStatus.singleTurnNoToolsVerified).toBe(true)
+        expect(initialStatus.learningTaskKinds).toEqual(['summarize', 'context-pack', 'note', 'subtitle-correction'])
+        expect(initialStatus.taskAvailability?.['summarize']?.available).toBe(true)
+
+        const s1 = await client.call('session/new', {})
+        expect(s1.sessionId).toBe('fv2-1')
+
+        const models = await client.call('ai/session_models', {})
+        expect(models.source).toBe('session')
+        expect(models.models.map(m => m.value)).toEqual(['model-a', 'model-b'])
+        expect(models.currentModel).toBe('model-a')
+
+        await client.call('settings/set', {
+          scope: 'user',
+          patch: { driverRoles: { custom: { agent: 'model-b' } } },
+        })
+
+        const s2 = await client.call('session/new', {})
+        const modelOpt = s2.configOptions.find(o => o.category === 'model') as { currentValue?: string } | undefined
+        expect(modelOpt?.currentValue).toBe('model-b')
+
+        const updatedModels = await client.call('ai/session_models', {})
+        expect(updatedModels.currentModel).toBe('model-b')
+      } finally {
+        await client.close()
+      }
+    } finally {
+      await server.stop()
+    }
+  }, 20_000)
+
+  it('applies model first then refreshed reasoningEffort in IsolatedAcpV2LearningRunner, and enforces strict error on invalid model', async () => {
+    const dir = await makeDir('folio-v2-runner-')
+    const agent = await writeFakeV2Agent(dir, 'agent.mjs')
+    const logFile = join(dir, 'runner.log')
+
+    const backend = new AiBackend({
+      command: process.execPath,
+      args: [agent],
+      cwd: dir,
+      driverId: 'custom',
+      protocolVersion: 2,
+      hooks: {
+        sessionUpdate: () => undefined,
+        requestPermission: async () => ({ outcome: { outcome: 'cancelled' } }),
+        completeDelta: () => undefined,
+        taskProgress: () => undefined,
+        messageAbandoned: () => undefined,
+      },
+    })
+    await backend.start()
+    try {
+      const runner = new IsolatedAcpV2LearningRunner({
+        backend,
+        resolveLaunch: async () => ({
+          driverId: 'custom',
+          launch: {
+            driverId: 'custom',
+            command: process.execPath,
+            args: [agent],
+            env: { FAKE_V2_LOG: logFile },
+            preferredProtocol: 2,
+            strictV2: true,
+          },
+        }),
+      })
+      const ac = new AbortController()
+      const res = await runner.runPrompt(
+        {
+          purpose: 'task',
+          systemPrompt: 'say ok',
+          content: [{ type: 'text', text: 'hi' }],
+          model: 'model-b',
+          reasoningEffort: 'high',
+          disableTools: true,
+        },
+        ac.signal,
+      )
+      expect(res.text).toBe('OK')
+
+      const events = (await readFile(logFile, 'utf8')).trim().split('\n').map(l => JSON.parse(l) as Record<string, unknown>)
+      expect(events[0]?.['mcpCount']).toBe(0)
+      expect(events[1]).toMatchObject({ event: 'set_config_option', configId: 'model', value: 'model-b' })
+      expect(events[2]).toMatchObject({ event: 'set_config_option', configId: 'thought_level', value: 'high' })
+      expect(events[3]).toMatchObject({ event: 'prompt', model: 'model-b', effort: 'high' })
+
+      await expect(
+        runner.runPrompt(
+          {
+            purpose: 'task',
+            systemPrompt: 'bad model',
+            content: [{ type: 'text', text: 'hi' }],
+            model: 'nonexistent-model',
+            disableTools: true,
+          },
+          ac.signal,
+        ),
+      ).rejects.toThrow(TaskError)
+    } finally {
+      await backend.stop()
+    }
+  }, 20_000)
+
+  it('verifies tool-free execution honestly: passes clean agent, fails on tool_call, permission prompt, or -32000 auth error', async () => {
+    const dir = await makeDir('folio-v2-verify-')
+    const agent = await writeFakeV2Agent(dir, 'agent.mjs')
+
+    const makeBackend = () =>
+      new AiBackend({
+        command: process.execPath,
+        args: [agent],
+        cwd: dir,
+        driverId: 'custom',
+        protocolVersion: 2,
+        hooks: {
+          sessionUpdate: () => undefined,
+          requestPermission: async () => ({ outcome: { outcome: 'cancelled' } }),
+          completeDelta: () => undefined,
+          taskProgress: () => undefined,
+          messageAbandoned: () => undefined,
+        },
+      })
+
+    const backend = makeBackend()
+    await backend.start()
+    try {
+      const makeRunner = (mode: string) =>
+        new IsolatedAcpV2LearningRunner({
+          backend,
+          turnTimeoutMs: 5000,
+          resolveLaunch: async () => ({
+            driverId: 'custom',
+            launch: {
+              driverId: 'custom',
+              command: process.execPath,
+              args: [agent],
+              env: { FAKE_V2_MODE: mode },
+              preferredProtocol: 2,
+              strictV2: true,
+            },
+          }),
+        })
+
+      // 1. Clean tool-free agent is ready while backend is running and passes explicit probe
+      const clean = makeRunner('clean')
+      expect(clean.singleTurnNoToolsVerified).toBe(true)
+      const okRes = await clean.verifySingleTurnNoTools()
+      expect(okRes.verified).toBe(true)
+      expect(clean.singleTurnNoToolsVerified).toBe(true)
+
+      const service = new LearningService({ getRunner: () => clean })
+      expect(service.availableTaskKinds()).toEqual(['summarize', 'context-pack', 'note', 'subtitle-correction'])
+      expect(service.taskAvailability()['chunk-understanding']?.available).toBe(false)
+
+      // 2. tool_call fails closed
+      const toolRunner = makeRunner('emit-tool')
+      const toolRes = await toolRunner.verifySingleTurnNoTools()
+      expect(toolRes.verified).toBe(false)
+      expect(toolRunner.singleTurnNoToolsVerified).toBe(false)
+      expect(toolRes.reason).toMatch(/工具|权限/)
+
+      // 3. permission prompt fails closed
+      const permLog = join(dir, 'perm.log')
+      const permRunner = new IsolatedAcpV2LearningRunner({
+        backend,
+        turnTimeoutMs: 5000,
+        resolveLaunch: async () => ({
+          driverId: 'custom',
+          launch: {
+            driverId: 'custom',
+            command: process.execPath,
+            args: [agent],
+            env: { FAKE_V2_MODE: 'ask-permission', FAKE_V2_LOG: permLog },
+            preferredProtocol: 2,
+            strictV2: true,
+          },
+        }),
+      })
+      const permRes = await permRunner.verifySingleTurnNoTools()
+      const permLogText = await readFile(permLog, 'utf8').catch(() => '(no log)')
+      expect(permRes.verified, `permRes=${JSON.stringify(permRes)} log=${permLogText}`).toBe(false)
+      expect(permRunner.singleTurnNoToolsVerified).toBe(false)
+
+      // 4. -32000 auth error fails honestly with login hint
+      const authRunner = makeRunner('auth-fail')
+      const authRes = await authRunner.verifySingleTurnNoTools()
+      expect(authRes.verified).toBe(false)
+      expect(authRes.reason).toMatch(/登录/)
+    } finally {
+      await backend.stop()
+    }
+  }, 20_000)
+
+  it('builds bwrap task launch with zero workspace mount and chat launch with read-only workspace after writable dirs', async () => {
+    const dir = await makeDir('folio-v2-bwrap-')
+    await mkdir(join(dir, 'ws'), { recursive: true })
+    await mkdir(join(dir, 'home'), { recursive: true })
+
+    const taskPlan = buildBwrapLaunch({
+      command: process.execPath,
+      args: ['task.js'],
+      writableHomeDir: join(dir, 'home'),
+      env: { HOME: join(dir, 'home'), PATH: '/usr/bin' },
+      cwd: dir,
+    })
+    expect(taskPlan.isolated).toBe(true)
+    expect(taskPlan.args.join(' ')).not.toContain(join(dir, 'ws'))
+
+    const chatPlan = buildBwrapLaunch({
+      command: process.execPath,
+      args: ['chat.js'],
+      workspaceRoot: join(dir, 'ws'),
+      writableHomeDir: join(dir, 'home'),
+      env: { HOME: join(dir, 'home'), PATH: '/usr/bin' },
+      cwd: join(dir, 'ws'),
+    })
+    const bindIdx = chatPlan.args.indexOf('--bind')
+    const roWsIdx = chatPlan.args.findIndex((a, i) => a === '--ro-bind' && chatPlan.args[i + 1] === join(dir, 'ws'))
+    expect(bindIdx).toBeGreaterThan(-1)
+    expect(roWsIdx).toBeGreaterThan(bindIdx)
+  })
+})

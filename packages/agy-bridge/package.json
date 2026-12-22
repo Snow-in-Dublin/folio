@@ -1,0 +1,46 @@
+{
+  "name": "@folio/agy-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Standalone ACP v2 (upstream) to official agy acp ACP v1 (downstream) stdio bridge",
+  "type": "module",
+  "engines": {
+    "node": ">=22.19"
+  },
+  "bin": {
+    "folio-agy-bridge": "./dist/bin.js"
+  },
+  "exports": {
+    ".": {
+      "@folio/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./bin": {
+      "@folio/source": "./src/bin.ts",
+      "default": "./dist/bin.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@agentclientprotocol/sdk": "2.15.0",
+    "zod": "4.6.5"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Snow-in-Dublin/folio.git",
+    "directory": "packages/agy-bridge"
+  },
+  "homepage": "https://github.com/Snow-in-Dublin/folio#readme",
+  "bugs": {
+    "url": "https://github.com/Snow-in-Dublin/folio/issues"
+  }
+}

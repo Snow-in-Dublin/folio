@@ -1,0 +1,20 @@
+packages:
+  - packages/*
+
+# pnpm 12 reads its settings from this file.
+# Every dependency (direct and transitive) must have been published at least
+# two weeks ago (20160 minutes).
+allowBuilds:
+  '@google/genai': true
+  koffi: true
+  node-pty: true
+  protobufjs: true
+minimumReleaseAge: 20160
+minimumReleaseAgeExclude:
+  - '@agentclientprotocol/sdk'
+  - '@agentclientprotocol/codex-acp'
+  - '@openai/codex'
+  - '@openai/codex-*'
+
+# `pnpm add` writes exact versions.
+savePrefix: ''

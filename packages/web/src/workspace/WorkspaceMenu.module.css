@@ -1,0 +1,105 @@
+.menu {
+  position: fixed;
+  z-index: var(--z-popover);
+  width: min(340px, calc(100vw - 16px));
+  min-width: min(280px, calc(100vw - 16px));
+  max-height: min(360px, calc(100vh - 64px));
+  overflow: auto;
+  padding: var(--space-2);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-popover);
+}
+
+.list {
+  margin: var(--space-1) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.label,
+.empty,
+.error {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-label);
+  overflow-wrap: anywhere;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  padding: 2px 0;
+}
+
+.row[data-active='true'] .open {
+  background: var(--bg-selected);
+  border-radius: var(--radius);
+}
+
+.open {
+  flex: 1;
+  min-width: 0;
+  padding: var(--space-1);
+  text-align: start;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  cursor: pointer;
+}
+
+.open:hover {
+  background: var(--bg-hover);
+  border-radius: var(--radius);
+}
+
+.name,
+.path {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.path,
+.mark {
+  color: var(--text-supporting);
+  font-size: var(--fs-label);
+}
+
+.metaActions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+
+.action,
+.forget,
+.browse {
+  background: transparent;
+  border: 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-label);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.action:hover,
+.forget:hover,
+.browse:hover {
+  color: var(--text-primary);
+  text-decoration: underline;
+}
+
+.browse {
+  display: block;
+  width: 100%;
+  margin-top: var(--space-2);
+  padding: var(--space-1);
+  text-align: start;
+  font-weight: var(--fw-medium);
+  color: var(--text-primary);
+}

@@ -1,0 +1,79 @@
+.wrap {
+  flex: none;
+  min-width: 0;
+  width: 100%;
+  height: var(--control-height);
+  padding: 0 var(--space-2-5);
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  background: var(--bg-input);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-input);
+  transition: border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out);
+}
+
+.wrap:hover:not(:focus-within) {
+  border-color: var(--border-strong);
+}
+
+.compact {
+  height: var(--control-height-compact);
+  padding: 0 var(--space-2);
+}
+
+.wrap:focus-within {
+  border-color: var(--accent-default);
+  box-shadow: var(--shadow-focus-input);
+}
+
+.icon {
+  flex: none;
+  color: var(--text-muted);
+}
+
+.input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  outline: none;
+  box-shadow: none;
+  background: transparent;
+  font-family: var(--control-font-family);
+  font-size: var(--control-fs);
+  line-height: var(--control-lh);
+  font-weight: var(--control-fw);
+  color: var(--text-primary);
+}
+
+.compact .input {
+  font-size: var(--control-fs-compact);
+  line-height: var(--control-lh-compact);
+}
+
+.input:focus-visible {
+  outline: none;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.input::placeholder {
+  color: var(--text-muted);
+}
+
+.clearBtn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: var(--radius-xs);
+  color: var(--text-muted);
+}
+
+.clearBtn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}

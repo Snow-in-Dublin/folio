@@ -1,0 +1,94 @@
+.markdown {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.markdown > :first-child {
+  margin-top: 0;
+}
+
+.markdown > :last-child {
+  margin-bottom: 0;
+}
+
+.markdown p {
+  margin: 0 0 var(--space-2);
+}
+
+.markdown h1,
+.markdown h2,
+.markdown h3,
+.markdown h4 {
+  margin: var(--space-3) 0 var(--space-1-5);
+  font-size: var(--fs-title);
+  line-height: var(--lh-title);
+  font-weight: var(--fw-bold);
+}
+
+.markdown ul,
+.markdown ol {
+  margin: 0 0 var(--space-2);
+  padding-left: var(--space-5);
+  list-style: revert;
+}
+
+.markdown li {
+  margin: 2px 0;
+}
+
+.markdown a {
+  color: var(--accent-link);
+}
+
+.markdown code {
+  padding: 1px var(--space-1);
+  background: var(--bg-input);
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-mono-small);
+}
+
+.markdown pre {
+  margin: 0 0 var(--space-2);
+  padding: var(--space-2) var(--space-2-5);
+  overflow-x: auto;
+  background: var(--bg-input);
+  border-radius: var(--radius);
+  font-size: var(--fs-mono-small);
+  line-height: var(--lh-mono-small);
+}
+
+.markdown pre code {
+  padding: 0;
+  background: none;
+}
+
+.markdown blockquote {
+  margin: 0 0 var(--space-2);
+  padding: 2px var(--space-2-5);
+  border-left: 3px solid var(--accent-default);
+  color: var(--text-secondary);
+}
+
+.markdown table {
+  display: block;
+  max-width: 100%;
+  margin: 0 0 var(--space-2);
+  overflow-x: auto;
+  border-collapse: collapse;
+  font-size: var(--fs-small);
+}
+
+.markdown th,
+.markdown td {
+  padding: var(--space-0-5) var(--space-2);
+  border: 1px solid var(--border-default);
+}
+
+.markdown hr {
+  border: 0;
+  border-top: 1px solid var(--border-default);
+}
+
+.image {
+  color: var(--text-muted);
+}
