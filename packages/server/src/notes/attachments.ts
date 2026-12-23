@@ -1,8 +1,10 @@
-import { randomBytes } from 'node:crypto'
 import * as fs from 'node:fs/promises'
 import path from 'node:path'
 import { FOLIO_DIR, frameFile, sha256Hex } from '@folio/shared'
 import { captureFrame as extractFramePng } from '@folio/pipeline'
+import { tempPathIn } from '../fs/atomic-write.ts'
+import { assertNoSymlinkInside, prepareFileInside } from '../fs/containment.ts'
+import { isErrno } from '../fs/errno.ts'
 import type { MaterialStore } from '../media/materials.ts'
 import { assertNotInsideRealFolio, isFolioInternalPath } from '../workspace/guard.ts'
 import { WorkspaceError, parseRelativePath } from '../workspace/workspace.ts'
@@ -12,11 +14,7 @@ const STAGING_DIR_REL = `${FOLIO_DIR}/notes/jobs/staging`
 const DIGEST_RE = /^[0-9a-f]{64}$/
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 const MAX_ATTACHMENT_BYTES = 32 * 1024 * 1024
-const TEMP_PREFIX = '.folio-tmp-'
-
-function isErrno(error: unknown, ...codes: string[]): boolean {
-  return error instanceof Error && 'code' in error && codes.includes(String((error as NodeJS.ErrnoException).code))
-}
+const ATTACHMENT_MESSAGES = { symlink: 'symlink is not allowed for note attachments', outside: 'note attachment path leaves workspace' }
 
 function assertDigest(digest: string): string {
   if (!DIGEST_RE.test(digest)) {
@@ -38,43 +36,8 @@ function pngDimensions(bytes: Buffer): { width?: number; height?: number } {
   return { width, height }
 }
 
-function isInsideRoot(root: string, candidate: string): boolean {
-  const rel = path.relative(root, candidate)
-  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
-}
-
-async function assertNoSymlinkInside(root: string, relPath: string): Promise<string> {
-  const segments = relPath.split('/').filter(s => s.length > 0)
-  let current = root
-  for (const segment of segments) {
-    current = path.join(current, segment)
-    const stat = await fs.lstat(current).catch((error: unknown) => {
-      if (isErrno(error, 'ENOENT')) return undefined
-      throw error
-    })
-    if (stat?.isSymbolicLink()) {
-      throw new WorkspaceError('outside_workspace', `symlink is not allowed for note attachments: ${relPath}`)
-    }
-  }
-  const parent = path.dirname(current)
-  const realParent = await fs.realpath(parent).catch((error: unknown) => {
-    if (isErrno(error, 'ENOENT')) return undefined
-    throw error
-  })
-  if (realParent !== undefined && !isInsideRoot(root, realParent)) {
-    throw new WorkspaceError('outside_workspace', `note attachment path leaves workspace: ${relPath}`)
-  }
-  return current
-}
-
 async function writeDigestExclusive(root: string, relPath: string, digest: string, bytes: Buffer): Promise<'published' | 'reused'> {
-  const target = await assertNoSymlinkInside(root, relPath)
-  const dir = path.dirname(target)
-  await fs.mkdir(dir, { recursive: true })
-  const realDir = await fs.realpath(dir)
-  if (!isInsideRoot(root, realDir)) {
-    throw new WorkspaceError('outside_workspace', `note attachment path leaves workspace: ${relPath}`)
-  }
+  const { target, realDir } = await prepareFileInside(root, relPath, ATTACHMENT_MESSAGES)
 
   const verifyExisting = async (): Promise<'reused'> => {
     const stat = await fs.lstat(target)
@@ -97,7 +60,7 @@ async function writeDigestExclusive(root: string, relPath: string, digest: strin
     return verifyExisting()
   }
 
-  const temp = path.join(realDir, `${TEMP_PREFIX}${randomBytes(12).toString('hex')}`)
+  const temp = tempPathIn(realDir)
   let ownsTemp = false
   try {
     const handle = await fs.open(temp, 'wx', 0o600)
@@ -179,7 +142,7 @@ export class NoteAttachmentStore {
     } catch {
       return undefined
     }
-    const target = await assertNoSymlinkInside(this.#workspace.root, rel).catch(() => undefined)
+    const target = await assertNoSymlinkInside(this.#workspace.root, rel, ATTACHMENT_MESSAGES).catch(() => undefined)
     if (target === undefined) return undefined
     const bytes = await fs.readFile(target).catch(() => undefined)
     if (bytes === undefined || !isPng(bytes)) return undefined
@@ -262,7 +225,7 @@ export class NoteAttachmentStore {
   async readStaged(digest: string): Promise<Buffer | undefined> {
     assertDigest(digest)
     const rel = this.#stagingRel(digest)
-    const target = await assertNoSymlinkInside(this.#workspace.root, rel)
+    const target = await assertNoSymlinkInside(this.#workspace.root, rel, ATTACHMENT_MESSAGES)
     const stat = await fs.lstat(target).catch((error: unknown) => {
       if (isErrno(error, 'ENOENT')) return undefined
       throw error
@@ -307,7 +270,7 @@ export class NoteAttachmentStore {
       const destRel = `${assetsDirRel}/${digest}.png`
       const markdownRel = `assets/${digest}.png`
 
-      const destTarget = await assertNoSymlinkInside(this.#workspace.root, destRel)
+      const destTarget = await assertNoSymlinkInside(this.#workspace.root, destRel, ATTACHMENT_MESSAGES)
       const destStat = await fs.lstat(destTarget).catch((error: unknown) => {
         if (isErrno(error, 'ENOENT')) return undefined
         throw error
@@ -341,7 +304,7 @@ export class NoteAttachmentStore {
   }
 
   async pruneUnreferencedStaging(keepDigests: ReadonlySet<string>): Promise<number> {
-    const dir = await assertNoSymlinkInside(this.#workspace.root, STAGING_DIR_REL)
+    const dir = await assertNoSymlinkInside(this.#workspace.root, STAGING_DIR_REL, ATTACHMENT_MESSAGES)
     const entries = await fs.readdir(dir, { withFileTypes: true }).catch((error: unknown) => {
       if (isErrno(error, 'ENOENT')) return []
       throw error

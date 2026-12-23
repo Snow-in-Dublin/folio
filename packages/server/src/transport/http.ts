@@ -1,6 +1,10 @@
+import { createReadStream } from 'node:fs'
+import { realpath, stat } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import path from 'node:path'
 import { sessionOwnerKey, type Authenticator } from '../app/auth.ts'
 import { LISTEN_HOST } from '../app/config.ts'
+import { isStrictlyInside } from '../fs/containment.ts'
 import { MCP_PATH } from '../mcp/mcp.ts'
 import type { McpService } from '../mcp/mcp.ts'
 import { handleMedia } from '../media/media.ts'
@@ -206,21 +210,17 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
       const contentType = mimeByExt[ext]
       if (contentType === undefined) return replyJson(res, 403, { error: 'unsupported file type' })
       void (async () => {
-        const fsP = await import('node:fs/promises')
-        const nodeFs = await import('node:fs')
-        const nodePath = await import('node:path')
-        const realRoot = await fsP.realpath(deps.workspaceRoot!)
-        const realFile = await fsP.realpath(nodePath.join(realRoot, ...rel.split('/')))
-        const relative = nodePath.relative(realRoot, realFile)
-        if (relative === '' || relative === '..' || relative.startsWith(`..${nodePath.sep}`) || nodePath.isAbsolute(relative)) {
+        const realRoot = await realpath(deps.workspaceRoot!)
+        const realFile = await realpath(path.join(realRoot, ...rel.split('/')))
+        if (!isStrictlyInside(realRoot, realFile)) {
           replyJson(res, 403, { error: 'outside workspace' })
           return
         }
-        if (isFolioInternalPath(relative)) {
+        if (isFolioInternalPath(path.relative(realRoot, realFile))) {
           replyJson(res, 403, { error: 'forbidden path' })
           return
         }
-        const info = await fsP.stat(realFile)
+        const info = await stat(realFile)
         if (!info.isFile() || info.size > 256 * 1024 * 1024) {
           replyJson(res, 404, { error: 'not found' })
           return
@@ -235,7 +235,7 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
           res.end()
           return
         }
-        const stream = nodeFs.createReadStream(realFile)
+        const stream = createReadStream(realFile)
         res.on('close', () => stream.destroy())
         stream.on('error', () => res.destroy()).pipe(res)
       })().catch(() => {

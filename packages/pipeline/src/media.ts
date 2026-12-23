@@ -1,7 +1,7 @@
 import { execCommand } from './exec.ts'
 import { FrameError, captureFrameWith } from './frame.ts'
 import { probeFile } from './probe.ts'
-import type { FfprobeJson, MediaTools } from './types.ts'
+import type { MediaTools } from './types.ts'
 
 const TIMEOUT_MS = 60_000
 
@@ -54,8 +54,4 @@ export function defaultMedia(): MediaTools {
     frameSignature,
     extractEmbeddedSubtitle,
   }
-}
-
-export async function probeMedia(media: MediaTools, path: string, signal?: AbortSignal): Promise<FfprobeJson> {
-  return media.probe(path, signal)
 }

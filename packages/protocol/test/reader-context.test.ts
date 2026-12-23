@@ -6,7 +6,6 @@ import {
   isReaderContextBlock,
   parseReaderContextBlock,
   renderReaderContextText,
-  stripHiddenBlocks,
 } from '../src/index.ts'
 
 describe('reader context block', () => {
@@ -88,10 +87,5 @@ describe('reader context block', () => {
     expect(isHiddenBlock({ type: 'text', text: 'hi', _meta: { folio: { hidden: false } } })).toBe(false)
     expect(isHiddenBlock({ type: 'text', text: 'hi' })).toBe(false)
     expect(isHiddenBlock(undefined)).toBe(false)
-  })
-
-  it('stripHiddenBlocks leaves the visible prompt', () => {
-    const text = { type: 'text' as const, text: 'What is the rank?' }
-    expect(stripHiddenBlocks([text, buildReaderContextBlock(ctx)])).toEqual([text])
   })
 })

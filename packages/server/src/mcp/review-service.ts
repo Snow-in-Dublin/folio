@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { FOLIO_DIR, sha256Hex } from '@folio/shared'
+import { sha256Hex } from '@folio/shared'
 import type { ReviewProposal, ReviewProposalOwner } from '@folio/protocol'
+import { sameWorkspaceStamp } from '../gateway.ts'
 import type { FsWriteResult, WorkspaceStamp } from '../gateway.ts'
 import type { WorkspaceCoordinator } from '../host/workspace-coordinator.ts'
 import { WorkspaceError, parseRelativePath } from '../workspace/workspace.ts'
@@ -36,14 +37,6 @@ interface StoredProposal {
   readonly stamp: WorkspaceStamp
   readonly generation: number
   deciding: boolean
-}
-
-function sameStamp(a: WorkspaceStamp, b: WorkspaceStamp): boolean {
-  return (
-    a.workspaceId === b.workspaceId
-    && a.workspaceEpoch === b.workspaceEpoch
-    && a.backendInstanceId === b.backendInstanceId
-  )
 }
 
 function validateMarkdownTarget(rawPath: string): string {
@@ -243,7 +236,7 @@ export class ReviewService {
     // Synchronous single-flight lock before any await.
     entry.deciding = true
     try {
-      if (!sameStamp(entry.stamp, options.currentStamp) || !sameStamp(entry.stamp, this.#scope.stamp)) {
+      if (!sameWorkspaceStamp(entry.stamp, options.currentStamp) || !sameWorkspaceStamp(entry.stamp, this.#scope.stamp)) {
         entry.proposal = { ...entry.proposal, status: 'stale', reason: '工作区已切换，旧提议已失效' }
         this.#emit('resolved', entry.proposal)
         return { status: 'stale', proposal: { ...entry.proposal }, reason: entry.proposal.reason }

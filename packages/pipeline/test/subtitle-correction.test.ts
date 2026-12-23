@@ -110,7 +110,7 @@ describe('subtitles stage: correctSubtitles', () => {
   it('does not call the correction when the switch is off or the backend has no such task', async () => {
     const { dir, store } = await fixture()
     let called = 0
-    const off = runnerFor(dir, store, async input => {
+    const off = runnerFor(dir, store, async () => {
       called += 1
       return { segments: [] }
     })

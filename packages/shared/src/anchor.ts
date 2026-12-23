@@ -165,33 +165,3 @@ function escapeLabel(label: string): string {
 export function formatAnchorLink(anchor: Anchor, label?: string): string {
   return `[${escapeLabel(label ?? anchorLabel(anchor))}](${formatAnchor(anchor)})`
 }
-
-export interface AnchorLink {
-  /** Offset of `[` in the text. */
-  start: number
-  /** Offset just after `)`. */
-  end: number
-  label: string
-  uri: string
-  anchor: Anchor
-}
-
-const ANCHOR_LINK = /\[((?:\\.|[^\]\\])*)\]\((folio:\/\/m\/[^)\s]+)\)/g
-
-/** Finds `[label](folio://m/...)` links in Markdown. Malformed anchors are skipped. */
-export function findAnchorLinks(markdown: string): AnchorLink[] {
-  const found: AnchorLink[] = []
-  for (const match of markdown.matchAll(ANCHOR_LINK)) {
-    const uri = match[2] ?? ''
-    const anchor = parseAnchor(uri)
-    if (anchor === undefined) continue
-    found.push({
-      start: match.index,
-      end: match.index + match[0].length,
-      label: (match[1] ?? '').replace(/\\(.)/g, '$1'),
-      uri,
-      anchor,
-    })
-  }
-  return found
-}

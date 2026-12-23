@@ -1,14 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
-  CANCEL_REQUEST_METHOD,
   DEFAULT_COMPLETE_REASONING_EFFORT,
-  FOLIO_METHODS,
   FOLIO_METHOD_NAMES,
   FOLIO_NOTIFICATIONS,
   FOLIO_NOTIFICATION_NAMES,
   completeDeltaSchema,
   completeParamsSchema,
-  isStreamingMethod,
   messageAbandonedSchema,
   modelsListResultSchema,
   ocrResultSchema,
@@ -27,7 +24,6 @@ import {
 describe('method names', () => {
   it('every _folio method and notification has the leading underscore the SDK does not add', () => {
     for (const name of [...FOLIO_METHOD_NAMES, ...FOLIO_NOTIFICATION_NAMES]) expect(name).toMatch(/^_folio\/[a-z]+(\/[a-z]+)*$/)
-    expect(CANCEL_REQUEST_METHOD).toBe('$/cancel_request')
   })
 
   it('covers every _folio extension method and notification', () => {
@@ -53,10 +49,6 @@ describe('method names', () => {
       expect(wbMethodSchemas[name].params).toBeDefined()
       expect(wbMethodSchemas[name].result).toBeDefined()
     }
-  })
-
-  it('knows which methods stream', () => {
-    expect(FOLIO_METHOD_NAMES.filter(isStreamingMethod).sort()).toEqual([FOLIO_METHODS.complete, FOLIO_METHODS.task, FOLIO_METHODS.transcribe].sort())
   })
 })
 

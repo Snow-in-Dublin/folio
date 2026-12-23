@@ -3,7 +3,7 @@ import type { MaterialStore } from '../media/materials.ts'
 import type { PreprocessService } from '../media/preprocess.ts'
 import type { ReaderStateStore } from '../mcp/reader-state.ts'
 import type { Workspace } from '../workspace/workspace.ts'
-import { CommitBarrier, WorkspaceScopeHandle, workspaceScopePlugin } from './workspace-scope.ts'
+import { WorkspaceScopeHandle, workspaceScopePlugin } from './workspace-scope.ts'
 
 export { CommitBarrier, WorkspaceScopeHandle } from './workspace-scope.ts'
 
@@ -79,7 +79,8 @@ export class HostRuntime {
   mountWorkspaceScope(options: MountWorkspaceOptions): WorkspaceScopeHandle {
     let scopeCtx: Context | undefined
     let countedDispose = false
-    let handleRef: WorkspaceScopeHandle | undefined
+    // Set once the handle exists: the scope can detach while it is still being mounted.
+    let handleRef: WorkspaceScopeHandle | undefined = undefined
     this.#activeWorkspaceScopes += 1
     const fork = this.rootCtx.plugin(workspaceScopePlugin, {
       workspace: options.workspace,

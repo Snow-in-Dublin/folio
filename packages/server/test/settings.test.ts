@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
@@ -68,6 +68,60 @@ describe('settings gateway', () => {
         expect((await stat(userFile)).isFile()).toBe(true)
         expect(writeFile).toHaveBeenCalledWith(expect.stringContaining('.folio-tmp-'), expect.stringContaining('pluginInventory: true'), expect.objectContaining({ mode: 0o600, flag: 'wx' }))
       } else expect((await stat(userFile)).mode & 0o777).toBe(0o600)
+      await client.close()
+    } finally {
+      await t.stop()
+    }
+  })
+
+  it('keeps every change of parallel settings/set calls, in both scopes', async () => {
+    const t = await startTestServer({ files: { '.folio/settings.yml': 'theme: dark\n' } })
+    try {
+      const client = await t.connect()
+      const tools = Array.from({ length: 8 }, (_v, n) => `tool${n}`)
+      await Promise.all(tools.flatMap(tool => [
+        client.call('settings/set', { scope: 'user', patch: { toolPolicy: { [tool]: 'ask' } } }),
+        client.call('settings/set', { scope: 'workspace', patch: { toolPolicy: { [tool]: 'deny' } } }),
+      ]))
+      const view = await client.call('settings/get', {})
+      expect(Object.keys(view.user.toolPolicy ?? {}).sort()).toEqual(tools)
+      expect(Object.keys(view.workspace.toolPolicy ?? {}).sort()).toEqual(tools)
+      await client.close()
+    } finally {
+      await t.stop()
+    }
+  })
+
+  it('keeps an unusable settings file aside instead of overwriting it', async () => {
+    const broken = 'asr:\n  apiKey: "sk-test\n'
+    const t = await startTestServer({ files: { '.folio/settings.yml': broken } })
+    try {
+      await writeFile(join(t.dir, '..', 'user-settings.yml'), broken)
+      const client = await t.connect()
+      for (const [scope, dir, name] of [['user', join(t.dir, '..'), 'user-settings.yml'], ['workspace', join(t.dir, '.folio'), 'settings.yml']] as const) {
+        await client.call('settings/set', { scope, patch: { privacy: { pluginInventory: false } } })
+        expect(await readFile(join(dir, name), 'utf8'), scope).toContain('pluginInventory: false')
+        const aside = (await readdir(dir)).filter(entry => entry.startsWith(`${name}.corrupt-`))
+        expect(aside, scope).toHaveLength(1)
+        expect(await readFile(join(dir, aside[0] as string), 'utf8'), scope).toBe(broken)
+      }
+      expect((await client.call('settings/get', {})).errors).toEqual([])
+      await client.close()
+    } finally {
+      await t.stop()
+    }
+  })
+
+  it('keeps the keys of an untrusted workspace file when it is changed', async () => {
+    const t = await startTestServer({ trustInitialWorkspace: false, files: { '.folio/settings.yml': 'theme: dark\ntoolPolicy:\n  edit: deny\n' } })
+    try {
+      const client = await t.connect()
+      const view = await client.call('settings/set', { scope: 'workspace', patch: { toolPolicy: { write: 'deny' } } })
+      expect(view.workspace).toEqual({})
+      const text = await readFile(join(t.dir, '.folio', 'settings.yml'), 'utf8')
+      expect(text).toContain('theme: dark')
+      expect(text).toContain('edit: deny')
+      expect(text).toContain('write: deny')
       await client.close()
     } finally {
       await t.stop()

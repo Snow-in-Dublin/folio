@@ -231,7 +231,7 @@ describe('GET /media', () => {
     await writeFile(join(t.dir, 'media', 'real.srt'), '1\n00:00:01,000 --> 00:00:02,000\nbeside the real file\n')
     const client = await t.connect()
     const linked = (await client.call('materials/register', { path: 'linked.mp4' })).material.id
-    const real = (await client.call('materials/register', { path: 'media/real.mp4' })).material.id
+    await client.call('materials/register', { path: 'media/real.mp4' })
     await rm(join(t.dir, 'linked.mp4'))
     if (windows) await linkDirectory(join(t.dir, '.folio'), join(t.dir, 'linked.mp4'))
     else await symlink(join(t.dir, '.folio', 'settings.yml'), join(t.dir, 'linked.mp4'))

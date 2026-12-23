@@ -95,6 +95,14 @@ describe('file lock', () => {
     expect(await readFile(join(root, 'counter'), 'utf8')).toBe(String(writersCount * increments))
   }, 60_000)
 
+  it('reclaims a lock left from before the last boot although its pid is in use again', async () => {
+    const root = await temp()
+    const lock = join(root, 'a.lock')
+    const later = mono() + 3_600_000
+    await writeFile(lock, lockBody(process.pid, { acquiredAt: later, heartbeatAt: later }))
+    expect(await withFileLock(lock, async () => 'done', { waitMs: 500 })).toBe('done')
+  })
+
   it('counts exactly under concurrent processes', async () => {
     const rounds = STRESS ? 5 : 2
     const procs = STRESS ? 21 : 6

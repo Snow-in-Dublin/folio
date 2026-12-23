@@ -2,6 +2,7 @@ import { parseDocument, stringify } from 'yaml'
 import { z } from 'zod'
 import { ALL_DRIVER_IDS, DEFAULT_TOOL_POLICY, MODEL_ROLES, resolveToolAction } from '@folio/protocol'
 import type { ModelRole, ToolAction, ToolPolicy } from '@folio/protocol'
+import { isPlainObject } from './plain-object.ts'
 
 /** What a tool may do without asking. Unknown keys are kept so a newer backend's tools still round-trip. */
 export const toolPolicyActionSchema = z.enum(['allow', 'ask', 'deny'])
@@ -150,9 +151,6 @@ export class SettingsParseError extends Error {
   override readonly name = 'SettingsParseError'
 }
 
-const isPlainObject = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value)
-
 /**
  * Deep-merges plain objects; arrays and everything else are replaced whole.
  * `over` wins. `undefined` in `over` does not erase a key (a patch omits what it does not change).
@@ -268,8 +266,8 @@ export function stringifySettings(value: Record<string, unknown>): string {
 /** Effective privacy: omitted switches are off. */
 export function effectivePrivacy(settings: Settings): PrivacySettings {
   return {
-    sessionLog: settings.privacy?.sessionLog === true,
-    pluginInventory: settings.privacy?.pluginInventory === true,
+    sessionLog: settings.privacy?.sessionLog ?? DEFAULT_PRIVACY.sessionLog,
+    pluginInventory: settings.privacy?.pluginInventory ?? DEFAULT_PRIVACY.pluginInventory,
   }
 }
 

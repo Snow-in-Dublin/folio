@@ -1,4 +1,4 @@
-import { randomUUID, timingSafeEqual } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { constants as fsConstants, createWriteStream } from 'node:fs'
 import type { WriteStream } from 'node:fs'
 import * as fs from 'node:fs/promises'
@@ -16,6 +16,10 @@ import type {
   UploadStatus,
 } from '@folio/protocol'
 import { FOLIO_DIR, materialFingerprint } from '@folio/shared'
+import { safeEqual } from '../app/auth.ts'
+import { isSameOrInside } from '../fs/containment.ts'
+import { isErrno } from '../fs/errno.ts'
+import { sameWorkspaceStamp } from '../gateway.ts'
 import type { WorkspaceStamp } from '../gateway.ts'
 import type { CommitBarrier } from '../host/index.ts'
 import { isFolioInternalSegment } from '../workspace/guard.ts'
@@ -139,28 +143,6 @@ interface ValidatedFile {
   key: string
   stem: string
   ext: string
-}
-
-function isErrno(error: unknown, ...codes: string[]): boolean {
-  return error instanceof Error && 'code' in error && codes.includes(String((error as NodeJS.ErrnoException).code))
-}
-
-function sameStamp(a: WorkspaceStamp, b: WorkspaceStamp): boolean {
-  return a.workspaceId === b.workspaceId
-    && a.workspaceEpoch === b.workspaceEpoch
-    && a.backendInstanceId === b.backendInstanceId
-}
-
-function safeEqual(a: string, b: string): boolean {
-  const bufA = Buffer.from(a, 'utf8')
-  const bufB = Buffer.from(b, 'utf8')
-  if (bufA.length !== bufB.length) return false
-  return timingSafeEqual(bufA, bufB)
-}
-
-function isInside(root: string, candidate: string): boolean {
-  const rel = path.relative(root, candidate)
-  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
 }
 
 function nameKey(name: string, platform: NodeJS.Platform): string {
@@ -641,7 +623,7 @@ export class UploadService {
       throw new UploadError('stale_workspace', 'upload service has been disposed', 409)
     }
     this.#assertActiveStamp(record.stamp)
-    if (input.stamp !== undefined && !sameStamp(input.stamp, record.stamp)) {
+    if (input.stamp !== undefined && !sameWorkspaceStamp(input.stamp, record.stamp)) {
       throw new UploadError('stale_workspace', 'workspace binding has changed', 409)
     }
     if (this.#expireIfNeeded(record)) {
@@ -791,7 +773,7 @@ export class UploadService {
 
     if (record.state === 'published') {
       input.assertStamp(input.stamp)
-      if (!sameStamp(input.stamp, record.stamp)) {
+      if (!sameWorkspaceStamp(input.stamp, record.stamp)) {
         throw new UploadError('stale_workspace', 'workspace binding has changed', 409)
       }
       return toSnapshot(record)
@@ -799,7 +781,7 @@ export class UploadService {
 
     if (record.finishPromise !== undefined) {
       input.assertStamp(input.stamp)
-      if (!sameStamp(input.stamp, record.stamp)) {
+      if (!sameWorkspaceStamp(input.stamp, record.stamp)) {
         throw new UploadError('stale_workspace', 'workspace binding has changed', 409)
       }
       return record.finishPromise
@@ -809,7 +791,7 @@ export class UploadService {
       throw new UploadError('stale_workspace', 'upload service has been disposed', 409)
     }
     input.assertStamp(input.stamp)
-    if (!sameStamp(input.stamp, record.stamp)) {
+    if (!sameWorkspaceStamp(input.stamp, record.stamp)) {
       throw new UploadError('stale_workspace', 'workspace binding has changed', 409)
     }
     this.#assertActiveStamp(input.stamp)
@@ -852,7 +834,7 @@ export class UploadService {
           throw new UploadError('stale_workspace', 'upload service has been disposed', 409)
         }
         input.assertStamp(input.stamp)
-        if (!sameStamp(input.stamp, record.stamp)) {
+        if (!sameWorkspaceStamp(input.stamp, record.stamp)) {
           throw new UploadError('stale_workspace', 'workspace binding has changed', 409)
         }
         this.#assertActiveStamp(input.stamp)
@@ -1030,7 +1012,7 @@ export class UploadService {
 
   #assertActiveStamp(stamp: WorkspaceStamp): void {
     const active = this.#getActiveStamp?.() ?? this.#staticStamp
-    if (active !== undefined && !sameStamp(stamp, active)) {
+    if (active !== undefined && !sameWorkspaceStamp(stamp, active)) {
       throw new UploadError('stale_workspace', 'workspace binding has changed', 409)
     }
   }
@@ -1242,13 +1224,13 @@ export class UploadService {
       }
       throw error
     })
-    if (!isInside(root, realDir)) {
+    if (!isSameOrInside(root, realDir)) {
       throw new UploadError('forbidden', 'target directory escapes workspace', 403)
     }
 
     const workbenchDir = path.join(root, FOLIO_DIR)
     const realWorkbench = await fs.realpath(workbenchDir).catch(() => workbenchDir)
-    if (isInside(realWorkbench, realDir)) {
+    if (isSameOrInside(realWorkbench, realDir)) {
       throw new UploadError('forbidden', 'cannot upload into .folio', 403)
     }
 
@@ -1277,7 +1259,7 @@ export class UploadService {
     }
 
     const realStaging = await fs.realpath(stagingPath)
-    if (!isInside(root, realStaging)) {
+    if (!isSameOrInside(root, realStaging)) {
       throw new UploadError('forbidden', 'upload staging directory escapes workspace', 403)
     }
     return realStaging
@@ -1314,7 +1296,7 @@ export class UploadService {
     }
 
     const realStaging = await fs.realpath(stagingPath)
-    if (!isInside(root, realStaging)) {
+    if (!isSameOrInside(root, realStaging)) {
       throw new UploadError('forbidden', 'upload staging directory escapes workspace', 403)
     }
     return realStaging

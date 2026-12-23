@@ -262,6 +262,7 @@ describe('frame resume', () => {
       listDir: async () => [], readSubtitleFile: async () => '', frameDir: async () => store.frameDirectory, media, heartbeatIntervalMs: 60_000,
     })
     const failed = await first.start('clip', preset)
+    expect(failed.outcome).toBe('failed')
 
     const used = grabs
     expect(store.frames.size).toBeGreaterThan(0)

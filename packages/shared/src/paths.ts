@@ -9,18 +9,16 @@ import { frameFileNameSchema } from './material.ts'
  *   ├─ settings.yml
  *   ├─ presets/{chat,completion,preprocess,note}/*.md
  *   ├─ materials.json
- *   ├─ materials/<id>/
- *   │  ├─ manifest.json  transcript.json  frames.json  outline.json  summary.md  index.json
- *   │  ├─ frames/   pages/
- *   │  └─ chunks/<n>.json
- *   └─ cache/packs/<doc>.<preset>.md
+ *   └─ materials/<id>/
+ *      ├─ manifest.json  transcript.json  frames.json  outline.json  summary.md  index.json
+ *      ├─ frames/   pages/
+ *      └─ chunks/<n>.json
  */
 export const FOLIO_DIR = '.folio'
 export const SETTINGS_FILE = `${FOLIO_DIR}/settings.yml`
 export const PRESETS_DIR = `${FOLIO_DIR}/presets`
 export const MATERIALS_REGISTRY_FILE = `${FOLIO_DIR}/materials.json`
 export const MATERIALS_DIR = `${FOLIO_DIR}/materials`
-export const PACKS_DIR = `${FOLIO_DIR}/cache/packs`
 
 /** Preset kinds that have a directory in the workspace (§7). `chat` overrides the backend's agent presets. */
 export const WORKSPACE_PRESET_KINDS = ['chat', 'completion', 'preprocess', 'note'] as const
@@ -79,23 +77,6 @@ export function chunkFile(materialId: string, n: number): string {
 export function frameFile(materialId: string, name: string): string {
   if (!frameFileNameSchema.safeParse(name).success) throw new RangeError(`invalid frame file: ${JSON.stringify(name)}`)
   return `${materialPath(materialId, 'frames')}/${name}`
-}
-
-/**
- * Turns a workspace-relative document path into one file-name segment,
- * reversibly: characters that are illegal in file names (and `%`) become `%XX`.
- * `笔记/线代.md` -> `笔记%2F线代.md`
- */
-export function flattenDocPath(doc: string): string {
-  const normalized = doc.replaceAll('\\', '/').replace(/^(?:\.\/)+/, '').replace(/^\/+/, '')
-  if (normalized === '') throw new RangeError('empty document path')
-  return normalized.replace(/[/\\:*?"<>|%\0]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')}`)
-}
-
-/** `.folio/cache/packs/<doc>.<preset>.md` */
-export function packFile(doc: string, presetId: string): string {
-  assertSegment('preset id', presetId)
-  return `${PACKS_DIR}/${flattenDocPath(doc)}.${presetId}.md`
 }
 
 /** True if a workspace-relative path is `.folio` or inside it. */

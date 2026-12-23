@@ -21,7 +21,7 @@ import { decideRerun, stagesFrom } from './decide.ts'
 import { execCommand } from './exec.ts'
 import { frameName, parseShowinfoTimes, sampleTimes, selectChunkFrames } from './frames-plan.ts'
 import { isDuplicate } from './media.ts'
-import { defaultMedia, frameSignature } from './media.ts'
+import { defaultMedia } from './media.ts'
 import { normalizeProbe, probeDurationByPackets } from './probe.ts'
 import { PipelinePresetError, fillPrompt, presetHash, resolvedParams, stagePresetOf } from './preset.ts'
 import { resolveSubtitles, windowText } from './subtitles.ts'
@@ -286,7 +286,7 @@ export class PipelineRunner {
     if (decision.kind === 'conflict' && job.force !== true) {
       throw new PipelineConflictError(`material ${materialId} is already running in another process`)
     }
-    let startAt: PipelineStage = job.force === true
+    const startAt: PipelineStage = job.force === true
       ? (job.fromStage ?? 'probe')
       : decision.kind === 'reset-all'
         ? 'probe'
@@ -331,7 +331,6 @@ export class PipelineRunner {
       }
     })
     const order = stagesFrom(startAt)
-    let heart: ReturnType<typeof setInterval> | undefined
     const beat = (): void => {
       const stage = this.#stage.get(materialId)
       if (stage === undefined) return
@@ -340,7 +339,7 @@ export class PipelineRunner {
         if (state !== undefined && state.status === 'running') state.heartbeatAt = this.#at()
       }).catch(() => undefined)
     }
-    heart = setInterval(beat, this.#heartbeatMs())
+    const heart = setInterval(beat, this.#heartbeatMs())
     this.#heartbeats.set(materialId, heart)
     try {
       for (const stage of order) {
@@ -376,7 +375,7 @@ export class PipelineRunner {
       this.#emit({ type: 'done', materialId, at: this.#at(), runId: job.runId })
       return { materialId, runId: job.runId, outcome: 'done' }
     } finally {
-      if (heart !== undefined) clearInterval(heart)
+      clearInterval(heart)
       this.#heartbeats.delete(materialId)
       if (this.#abandoned.has(job.runId)) {
         // close() already wrote cancelled and resolved the job.
@@ -698,7 +697,6 @@ export class PipelineRunner {
     const params = resolvedParams(this.#preset(job))
     const concurrency = params.understandingConcurrency
     const maxAttempts = params.maxAttempts
-    const manifest = await this.#read(job.materialId)
     if (job.retryExhausted === true) {
       await this.#mutate(job.materialId, current => {
         for (const chunk of current.chunks) {

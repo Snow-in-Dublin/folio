@@ -130,8 +130,3 @@ export function parseReaderContextBlock(block: unknown): ReaderContext | undefin
   const parsed = readerContextSchema.safeParse(structured)
   return parsed.success ? parsed.data : {}
 }
-
-/** Drops hidden blocks (reader position) before showing or replaying content. */
-export function stripHiddenBlocks<T>(blocks: readonly T[]): T[] {
-  return blocks.filter(b => !isHiddenBlock(b))
-}

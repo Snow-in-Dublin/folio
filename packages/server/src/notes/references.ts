@@ -1,20 +1,22 @@
-import { randomBytes } from 'node:crypto'
 import * as fs from 'node:fs/promises'
 import path from 'node:path'
 import type { NoteBacklinkHit, NoteSourceHit } from '@folio/protocol'
-import { FOLIO_DIR, anchorMatchesTimeQuery, scanMarkdownCitations } from '@folio/shared'
+import { FOLIO_DIR, anchorMatchesTimeQuery, isPlainObject, lineStartsOf, scanMarkdownCitations } from '@folio/shared'
 import type { Anchor, ScannedMarkdownLink, TranscriptSegment } from '@folio/shared'
+import { assertNoSymlinkInside, writeJsonInside } from '../fs/containment.ts'
+import { isErrno } from '../fs/errno.ts'
 import type { MaterialStore, RegisteredMaterial } from '../media/materials.ts'
-import { WorkspaceError, parseRelativePath } from '../workspace/workspace.ts'
+import { WorkspaceError } from '../workspace/workspace.ts'
 import type { Workspace } from '../workspace/workspace.ts'
 import type { NoteCatalogStore } from './catalog.ts'
+import { normalizeNotePath, noteTitleOf } from './note-path.ts'
 
 const INDEX_REL = `${FOLIO_DIR}/cache/note-refs/index.json`
 const INDEX_SCHEMA_VERSION = 1
 const MAX_SNIPPET_CHARS = 180
 const DEFAULT_POSSIBLE_LIMIT = 10
 const MAX_POSSIBLE_LIMIT = 50
-const TEMP_PREFIX = '.folio-tmp-'
+const INDEX_MESSAGES = { symlink: 'symlink is not allowed for note reference index', outside: 'note reference index leaves workspace' }
 
 interface StoredLink {
   kind: 'anchor' | 'relative_doc'
@@ -44,28 +46,6 @@ interface RefIndexFile {
   files: Record<string, StoredFileRef>
 }
 
-function isErrno(error: unknown, ...codes: string[]): boolean {
-  return error instanceof Error && 'code' in error && codes.includes(String((error as NodeJS.ErrnoException).code))
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function normalizeRel(relPath: string): string {
-  const segments = parseRelativePath(relPath)
-  if (segments.length === 0) {
-    throw new WorkspaceError('invalid_path', 'note path cannot be empty')
-  }
-  return segments.join('/')
-}
-
-function titleOf(relPath: string): string {
-  const base = path.posix.basename(relPath)
-  const stripped = base.replace(/\.(?:md|markdown)$/i, '')
-  return stripped.length > 0 ? stripped : base
-}
-
 function resolveRelativeTarget(sourceRel: string, relTarget: string): string | undefined {
   const normalizedTarget = relTarget.replaceAll('\\', '/')
   if (normalizedTarget.startsWith('/')) return undefined
@@ -76,7 +56,7 @@ function resolveRelativeTarget(sourceRel: string, relTarget: string): string | u
     return undefined
   }
   try {
-    return normalizeRel(resolved)
+    return normalizeNotePath(resolved)
   } catch {
     return undefined
   }
@@ -89,14 +69,6 @@ function snippetForLine(text: string, lineStarts: readonly number[], line: numbe
   const trimmed = raw.replace(/\r$/, '').trim()
   if (trimmed.length <= MAX_SNIPPET_CHARS) return trimmed
   return `${trimmed.slice(0, MAX_SNIPPET_CHARS - 1)}…`
-}
-
-function lineStartsOf(text: string): number[] {
-  const starts = [0]
-  for (let i = 0; i < text.length; i++) {
-    if (text.charCodeAt(i) === 10) starts.push(i + 1)
-  }
-  return starts
 }
 
 function toStoredLinks(text: string, scanned: readonly ScannedMarkdownLink[]): StoredLink[] {
@@ -113,61 +85,6 @@ function toStoredLinks(text: string, scanned: readonly ScannedMarkdownLink[]): S
     ...(link.docFragment !== undefined ? { docFragment: link.docFragment } : {}),
     snippet: snippetForLine(text, starts, link.line),
   }))
-}
-
-function isInsideRoot(root: string, candidate: string): boolean {
-  const rel = path.relative(root, candidate)
-  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
-}
-
-async function assertNoSymlinkInside(root: string, relPath: string): Promise<string> {
-  const segments = relPath.split('/').filter(s => s.length > 0)
-  let current = root
-  for (const segment of segments) {
-    current = path.join(current, segment)
-    const stat = await fs.lstat(current).catch((error: unknown) => {
-      if (isErrno(error, 'ENOENT')) return undefined
-      throw error
-    })
-    if (stat?.isSymbolicLink()) {
-      throw new WorkspaceError('outside_workspace', `symlink is not allowed for note reference index: ${relPath}`)
-    }
-  }
-  const parent = path.dirname(current)
-  const realParent = await fs.realpath(parent).catch((error: unknown) => {
-    if (isErrno(error, 'ENOENT')) return undefined
-    throw error
-  })
-  if (realParent !== undefined && !isInsideRoot(root, realParent)) {
-    throw new WorkspaceError('outside_workspace', `note reference index leaves workspace: ${relPath}`)
-  }
-  return current
-}
-
-async function atomicWriteJson(root: string, relPath: string, payload: unknown): Promise<void> {
-  const target = await assertNoSymlinkInside(root, relPath)
-  const dir = path.dirname(target)
-  await fs.mkdir(dir, { recursive: true })
-  const realDir = await fs.realpath(dir)
-  if (!isInsideRoot(root, realDir)) {
-    throw new WorkspaceError('outside_workspace', `note reference index leaves workspace: ${relPath}`)
-  }
-  const temp = path.join(realDir, `${TEMP_PREFIX}${randomBytes(12).toString('hex')}`)
-  let ownsTemp = false
-  try {
-    const handle = await fs.open(temp, 'wx', 0o600)
-    ownsTemp = true
-    try {
-      await handle.writeFile(Buffer.from(`${JSON.stringify(payload, null, 2)}\n`, 'utf8'))
-      await handle.chmod(0o600)
-    } finally {
-      await handle.close()
-    }
-    await fs.rename(temp, target)
-    ownsTemp = false
-  } finally {
-    if (ownsTemp) await fs.rm(temp, { force: true }).catch(() => undefined)
-  }
 }
 
 function emptyIndex(): RefIndexFile {
@@ -211,7 +128,7 @@ function parseRefIndex(raw: unknown): RefIndexFile | undefined {
     if (!isPlainObject(value) || typeof value.path !== 'string' || !Array.isArray(value.links)) continue
     let normPath: string
     try {
-      normPath = normalizeRel(value.path)
+      normPath = normalizeNotePath(value.path)
     } catch {
       continue
     }
@@ -351,7 +268,7 @@ export class NoteReferenceIndex {
   async #ensureLoaded(): Promise<void> {
     if (this.#loaded) return
     this.#loaded = true
-    const target = await assertNoSymlinkInside(this.#workspace.root, INDEX_REL).catch(() => undefined)
+    const target = await assertNoSymlinkInside(this.#workspace.root, INDEX_REL, INDEX_MESSAGES).catch(() => undefined)
     if (target === undefined) return
     const text = await fs.readFile(target, 'utf8').catch((error: unknown) => {
       if (isErrno(error, 'ENOENT')) return undefined
@@ -461,7 +378,7 @@ export class NoteReferenceIndex {
           truncated,
           files,
         }
-        await atomicWriteJson(this.#workspace.root, INDEX_REL, next)
+        await writeJsonInside(this.#workspace.root, INDEX_REL, next, INDEX_MESSAGES)
         this.#state = next
         this.#loaded = true
         this.#ready = true
@@ -474,7 +391,7 @@ export class NoteReferenceIndex {
   }
 
   async updateFile(relPath: string, content: string): Promise<void> {
-    const normPath = normalizeRel(relPath)
+    const normPath = normalizeNotePath(relPath)
     return this.#run(async () => {
       await this.#ensureLoaded()
       const scannedLinks = scanMarkdownCitations(content)
@@ -496,14 +413,14 @@ export class NoteReferenceIndex {
         truncated: this.#state.truncated,
         files,
       }
-      await atomicWriteJson(this.#workspace.root, INDEX_REL, next)
+      await writeJsonInside(this.#workspace.root, INDEX_REL, next, INDEX_MESSAGES)
       this.#state = next
       this.#ready = true
     })
   }
 
   async removeFile(relPath: string): Promise<void> {
-    const normPath = normalizeRel(relPath)
+    const normPath = normalizeNotePath(relPath)
     const prefix = `${normPath}/`
     return this.#run(async () => {
       await this.#ensureLoaded()
@@ -522,7 +439,7 @@ export class NoteReferenceIndex {
         truncated: this.#state.truncated,
         files,
       }
-      await atomicWriteJson(this.#workspace.root, INDEX_REL, next)
+      await writeJsonInside(this.#workspace.root, INDEX_REL, next, INDEX_MESSAGES)
       this.#state = next
     })
   }
@@ -544,7 +461,7 @@ export class NoteReferenceIndex {
     heading?: string
     overlayText?: string
   }): Promise<NoteSourceHit[]> {
-    const normPath = normalizeRel(params.path)
+    const normPath = normalizeNotePath(params.path)
     await this.#run(() => this.#ensureLoaded())
 
     let links: StoredLink[]
@@ -633,7 +550,7 @@ export class NoteReferenceIndex {
           hits.push({
             kind: 'doc',
             targetId: link.relTarget,
-            title: titleOf(link.relTarget),
+            title: noteTitleOf(link.relTarget),
             ...(link.docFragment !== undefined ? { heading: link.docFragment } : link.heading !== undefined ? { heading: link.heading } : {}),
             line: link.line,
             rawLink: link.raw,
@@ -649,7 +566,7 @@ export class NoteReferenceIndex {
         hits.push({
           kind: 'doc',
           targetId: doc?.docId ?? resolved,
-          title: doc?.title ?? titleOf(resolved),
+          title: doc?.title ?? noteTitleOf(resolved),
           path: resolved,
           ...(heading !== undefined ? { heading } : {}),
           line: link.line,
@@ -673,8 +590,8 @@ export class NoteReferenceIndex {
     overlay?: { path: string; text: string }
   }): Promise<NoteBacklinkHit[]> {
     await this.#run(() => this.#ensureLoaded())
-    const overlayNormPath = params.overlay !== undefined ? normalizeRel(params.overlay.path) : undefined
-    const targetDocNorm = params.docPath !== undefined ? normalizeRel(params.docPath) : undefined
+    const overlayNormPath = params.overlay !== undefined ? normalizeNotePath(params.overlay.path) : undefined
+    const targetDocNorm = params.docPath !== undefined ? normalizeNotePath(params.docPath) : undefined
     const timeQuery = {
       ...(params.tSec !== undefined ? { tSec: params.tSec } : {}),
       ...(params.fromSec !== undefined ? { fromSec: params.fromSec } : {}),
@@ -714,7 +631,7 @@ export class NoteReferenceIndex {
             hit: {
               noteId: docMeta?.docId ?? candidate.filePath,
               path: candidate.filePath,
-              title: docMeta?.title ?? titleOf(candidate.filePath),
+              title: docMeta?.title ?? noteTitleOf(candidate.filePath),
               ...(link.heading !== undefined ? { heading: link.heading } : {}),
               line: link.line,
               snippet: link.snippet,
@@ -737,7 +654,7 @@ export class NoteReferenceIndex {
           hit: {
             noteId: docMeta?.docId ?? candidate.filePath,
             path: candidate.filePath,
-            title: docMeta?.title ?? titleOf(candidate.filePath),
+            title: docMeta?.title ?? noteTitleOf(candidate.filePath),
             ...(link.heading !== undefined ? { heading: link.heading } : {}),
             line: link.line,
             ...(link.anchor.kind === 'time'

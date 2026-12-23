@@ -1,5 +1,6 @@
 import { parseReaderContextBlock } from '@folio/protocol'
 import type { ReaderContext } from '@folio/protocol'
+import { sameWorkspaceStamp } from '../gateway.ts'
 
 /** Request header that tells the MCP endpoint which ACP session a backend's MCP client belongs to. */
 export const MCP_SESSION_HEADER = 'x-folio-session'
@@ -205,11 +206,7 @@ export class ReaderStateStore {
     }
     if (binding.scope !== undefined) {
       if (expected !== undefined) {
-        if (
-          binding.scope.workspaceId !== expected.workspaceId
-          || binding.scope.workspaceEpoch !== expected.workspaceEpoch
-          || binding.scope.backendInstanceId !== expected.backendInstanceId
-        ) {
+        if (!sameWorkspaceStamp(binding.scope, expected)) {
           return { ok: false, reason: 'MCP authorization does not match the active workspace' }
         }
         if (expected.generation !== undefined && binding.scope.generation !== expected.generation) {

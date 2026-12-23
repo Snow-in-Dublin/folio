@@ -105,7 +105,7 @@ describe('OS isolation policy', () => {
 })
 
 describe('ReviewService & MCP authorization guards', () => {
-  let cleanup: Array<() => Promise<void>> = []
+  const cleanup: Array<() => Promise<void>> = []
   afterEach(async () => {
     for (const fn of cleanup.splice(0)) await fn()
   })

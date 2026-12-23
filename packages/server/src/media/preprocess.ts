@@ -23,6 +23,7 @@ import {
   documentsFrom,
 } from '@folio/pipeline'
 import type { AiTasks, ChunkUnderstandingInput, PipelineEvent, PipelinePreset, PipelineStatus, SummarizeInput } from '@folio/pipeline'
+import { isStrictlyInside } from '../fs/containment.ts'
 import type { AiBackend } from '../agent/ai-backend.ts'
 import type { LearningPort } from '../learning/index.ts'
 import { MaterialStore, MaterialStoreError, readSubtitleFile } from './materials.ts'
@@ -382,8 +383,7 @@ async function taskBody(input: ChunkUnderstandingInput, workspace: () => Workspa
       log(`skipping frame outside the workspace: ${frame.path}`)
       continue
     }
-    const relative = path.relative(root, real)
-    if (relative.startsWith('..') || path.isAbsolute(relative) || path.dirname(relative) !== '.') {
+    if (!isStrictlyInside(root, real) || path.dirname(path.relative(root, real)) !== '.') {
       log(`skipping frame outside ${input.materialId}/frames: ${frame.path}`)
       continue
     }

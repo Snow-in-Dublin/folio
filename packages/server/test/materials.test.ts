@@ -1,11 +1,11 @@
 import { execFile } from 'node:child_process'
-import { chmod, mkdir, mkdtemp, open, readFile, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { chmod, mkdir, open, readFile, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { emptyManifest, emptyMaterialsRegistry, materialFingerprint, pendingStage } from '@folio/shared'
 import { MaterialStore, MaterialStoreError, readSubtitleFile } from '../src/media/materials.ts'
 import { Workspace } from '../src/workspace/workspace.ts'
+import { realTempDir } from './fs-fixtures.ts'
 import { BROKEN_BACKEND, isType, startTestServer } from './helpers.ts'
 import type { TestClient, TestServer } from './helpers.ts'
 
@@ -22,7 +22,7 @@ describe('MaterialStore', () => {
   let video: string
 
   beforeAll(async () => {
-    base = await mkdtemp(join(tmpdir(), 'wb-mat-'))
+    base = await realTempDir('wb-mat-')
     ws = await Workspace.open(base)
     store = new MaterialStore(ws)
     video = join(base, 'clip.mp4')

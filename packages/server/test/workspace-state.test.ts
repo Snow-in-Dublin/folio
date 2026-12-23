@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { WorkspaceStateStore } from '../src/workspace/workspace-state.ts'
+import { realTempDir } from './fs-fixtures.ts'
 import { isType, startTestServer } from './helpers.ts'
 import type { TestServer } from './helpers.ts'
 
@@ -86,7 +87,7 @@ describe('WorkspaceStateStore', () => {
 
 describe('workspace state & trust RPC', () => {
   it('persists workspace recovery state across server restarts and rejects stale stamps', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'wb-ws-rpc-'))
+    const root = await realTempDir('wb-ws-rpc-')
     dirs.push(root)
     const wsDir = join(root, 'notes')
     const workspacesFile = join(root, 'workspaces.json')

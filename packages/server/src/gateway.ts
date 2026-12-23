@@ -164,6 +164,10 @@ export interface WorkspaceStamp {
   backendInstanceId: string
 }
 
+export function sameWorkspaceStamp(a: WorkspaceStamp, b: WorkspaceStamp): boolean {
+  return a.workspaceId === b.workspaceId && a.workspaceEpoch === b.workspaceEpoch && a.backendInstanceId === b.backendInstanceId
+}
+
 export type StaleWorkspaceData = { current: WorkspaceStamp }
 export type FsWriteResult = { size: number; mtimeMs: number }
 export type FsConflictData = {
@@ -763,7 +767,6 @@ export const gatewayRequestSchemas = {
 } as const
 
 export type GatewayMethod = keyof typeof gatewayRequestSchemas
-export const GATEWAY_METHODS = Object.keys(gatewayRequestSchemas) as GatewayMethod[]
 export type GatewayParams<M extends GatewayMethod> = z.infer<(typeof gatewayRequestSchemas)[M]>
 export type FsCreateParams = GatewayParams<'fs/create'>
 export type FsWriteParams = GatewayParams<'fs/write'>
@@ -1097,7 +1100,7 @@ export interface PermissionRequestMessage {
   type: 'permission/request'
   requestId: string
   sessionId: string
-  /** Carries `content: [{ type: 'diff', path, oldText, newText }]` for edits. */
+  /** For edits, `content` carries `diff` blocks as the agent sent them. ACP v1 and v2 shape them differently. */
   toolCall: ToolCallUpdate
   options: PermissionOption[]
 }

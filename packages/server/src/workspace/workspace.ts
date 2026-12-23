@@ -1,39 +1,21 @@
-import { randomBytes } from 'node:crypto'
 import { constants, watch as fsWatch } from 'node:fs'
 import type { FSWatcher, Stats } from 'node:fs'
 import * as fs from 'node:fs/promises'
 import path from 'node:path'
 import { FOLIO_DIR, isVideoPath } from '@folio/shared'
 import type { FsChange, FsConflictData, FsEntry, FsFile, FsWatchStatusMessage, FsWriteResult } from '../gateway.ts'
+import { TEMP_PREFIX, renameReplacing, tempPathIn } from '../fs/atomic-write.ts'
+import { isSameOrInside } from '../fs/containment.ts'
+import { isErrno } from '../fs/errno.ts'
+import { sameFileStamp } from '../fs/file-stamp.ts'
+import { KeyedQueue } from '../fs/keyed-queue.ts'
+import { WorkspaceError } from './workspace-error.ts'
 import { finishTrashRestore, listTrashEntries, readTrashEntry, removeTrashEntries, softDeleteToTrash } from './trash.ts'
 import type { TrashEntry } from './trash.ts'
 
 export type { TrashEntry }
-
-export type WorkspaceErrorCode =
-  | 'invalid_path'
-  | 'outside_workspace'
-  | 'not_found'
-  | 'exists'
-  | 'not_a_file'
-  | 'not_a_directory'
-  | 'not_empty'
-  | 'too_large'
-  | 'conflict'
-  | 'read_only'
-  | 'unsupported'
-  | 'stale_workspace'
-
-export class WorkspaceError extends Error {
-  override readonly name = 'WorkspaceError'
-  readonly code: WorkspaceErrorCode
-  readonly data?: unknown
-  constructor(code: WorkspaceErrorCode, message: string, data?: unknown) {
-    super(message)
-    this.code = code
-    this.data = data
-  }
-}
+export { WorkspaceError } from './workspace-error.ts'
+export type { WorkspaceErrorCode } from './workspace-error.ts'
 
 export interface WorkspaceLimits {
   /** Largest file `read` returns. Default 8 MiB. */
@@ -52,7 +34,6 @@ export const DEFAULT_WORKSPACE_LIMITS: WorkspaceLimits = {
 
 const MAX_PATH_LENGTH = 4096
 const MAX_SEGMENT_LENGTH = 255
-const TEMP_PREFIX = '.folio-tmp-'
 /** Never reported by the watcher: git internals and our own atomic-write temp files. */
 const IGNORED_WATCH_PATH = /(^|\/)(\.git(\/|$)|\.folio-tmp-)/
 /** Pipeline output. `.folio/presets` and `settings.yml` are still reported. */
@@ -97,32 +78,6 @@ export function parseRelativePath(input: string, platform: NodeJS.Platform = pro
   return segments
 }
 
-const isErrno = (error: unknown, ...codes: string[]): boolean =>
-  error instanceof Error && 'code' in error && codes.includes(String((error as NodeJS.ErrnoException).code))
-
-/**
- * On Windows, replacing an existing file via `fs.rename` right after `handle.close()` can fail
- * transiently with `EPERM`/`EACCES`/`EBUSY` while antivirus or directory watchers briefly inspect
- * the newly closed file. Retry a few short times before surfacing the underlying error.
- */
-async function renameReplacing(from: string, to: string): Promise<void> {
-  if (process.platform !== 'win32') {
-    await fs.rename(from, to)
-    return
-  }
-  const delays = [15, 30, 60, 120]
-  for (let attempt = 0; ; attempt++) {
-    try {
-      await fs.rename(from, to)
-      return
-    } catch (error) {
-      const delayMs = delays[attempt]
-      if (delayMs === undefined || !isErrno(error, 'EPERM', 'EACCES', 'EBUSY')) throw error
-      await new Promise(resolve => setTimeout(resolve, delayMs))
-    }
-  }
-}
-
 /** Gateway hooks are optional for in-process callers. Commit admission is synchronous. */
 export interface WorkspaceMutation {
   check(): void
@@ -146,18 +101,7 @@ type WatchStatus = Pick<Extract<FsWatchStatusMessage, { watching: true }>, 'watc
 
 // Folding conservatively also serializes distinct case variants on sensitive volumes.
 const writeKey = (target: string): string => target.normalize('NFC').toUpperCase()
-const writeTails = new Map<string, Promise<void>>()
-
-async function enqueueWrite<T>(key: string, fn: () => Promise<T>): Promise<T> {
-  const run = (writeTails.get(key) ?? Promise.resolve()).then(fn)
-  const tail = run.then(() => undefined, () => undefined)
-  writeTails.set(key, tail)
-  try {
-    return await run
-  } finally {
-    if (writeTails.get(key) === tail) writeTails.delete(key)
-  }
-}
+const writes = new KeyedQueue()
 
 const commit = <T>(mutation: WorkspaceMutation | undefined, fn: () => Promise<T>): Promise<T> =>
   mutation === undefined ? fn() : mutation.commit(fn)
@@ -166,11 +110,6 @@ const statIfPresent = (target: string): Promise<Stats | undefined> => fs.stat(ta
   if (isErrno(error, 'ENOENT')) return undefined
   throw error
 })
-
-function sameVersion(a: Stats | undefined, b: Stats | undefined): boolean {
-  if (a === undefined || b === undefined) return a === b
-  return a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs
-}
 
 /** The file or directory a path resolves to, with every symlink on the way resolved. */
 interface Resolved {
@@ -232,13 +171,8 @@ export class Workspace {
 
   // ───────────────────────── path resolution ─────────────────────────
 
-  #inside(real: string): boolean {
-    const relative = path.relative(this.root, real)
-    return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))
-  }
-
   #assertInside(real: string, rel: string): void {
-    if (!this.#inside(real)) throw new WorkspaceError('outside_workspace', `path leaves the workspace: ${rel || '.'}`)
+    if (!isSameOrInside(this.root, real)) throw new WorkspaceError('outside_workspace', `path leaves the workspace: ${rel || '.'}`)
   }
 
   /** Resolves following all symlinks. The result (or the deepest existing ancestor) is checked to be inside. */
@@ -444,7 +378,7 @@ export class Workspace {
       }
       const after = await handle.stat()
       const metadata = { state: 'file' as const, size: after.size, mtimeMs: after.mtimeMs }
-      if (offset !== buffer.length || !sameVersion(before, after)) {
+      if (offset !== buffer.length || !sameFileStamp(before, after)) {
         if (conflict) return metadata
         const data: FsConflictData = { kind: 'file_version', path: rel, latest: metadata }
         throw new WorkspaceError('conflict', `file changed while reading: ${rel}`, data)
@@ -487,7 +421,7 @@ export class Workspace {
     await options.mutation?.authorize()
     let key = writeKey((await this.#resolve(segments)).target)
     for (;;) {
-      const result = await enqueueWrite(key, async () => {
+      const result = await writes.run(key, async () => {
         options.mutation?.check()
         await options.mutation?.authorize()
         const file = await this.#resolve(segments)
@@ -516,7 +450,7 @@ export class Workspace {
     const rel = segments.join('/')
     const { mutation, expectedMtimeMs, encoding = 'utf8' } = options
     const parent = path.dirname(target)
-    const temp = path.join(parent, `${TEMP_PREFIX}${randomBytes(12).toString('hex')}`)
+    const temp = tempPathIn(parent)
     let ownsTemp = false
     const cleanup = async (): Promise<void> => {
       if (!ownsTemp) return
@@ -570,7 +504,7 @@ export class Workspace {
         } else {
           const current = await this.#resolve(segments)
           const observed = await statIfPresent(current.target)
-          if (current.target !== target || !sameVersion(baseline, observed)) {
+          if (current.target !== target || !sameFileStamp(baseline, observed)) {
             return this.#versionConflict(segments, encoding, observed)
           }
           await renameReplacing(temp, target)
@@ -633,8 +567,7 @@ export class Workspace {
     const dest = await this.#resolveEntry(to)
     if (dest.exists) throw new WorkspaceError('exists', `already exists: ${toRel}`)
     if (source.stat?.isDirectory() === true) {
-      const into = path.relative(source.target, dest.target)
-      if (into === '' || (!into.startsWith('..') && !path.isAbsolute(into))) {
+      if (isSameOrInside(source.target, dest.target)) {
         throw new WorkspaceError('invalid_path', `cannot move a folder into itself: ${fromRel}`)
       }
     }
@@ -654,7 +587,7 @@ export class Workspace {
       await options.mutation?.authorize()
       let key = writeKey((await this.#resolveEntry(segments)).target)
       for (;;) {
-        const result = await enqueueWrite(key, async () => {
+        const result = await writes.run(key, async () => {
           options.mutation?.check()
           await options.mutation?.authorize()
           const current = await this.#resolveEntry(segments)
@@ -673,7 +606,7 @@ export class Workspace {
             })
             if (observed === undefined) throw new WorkspaceError('not_found', `no such file or folder: ${rel}`)
             if (observed.isDirectory()) throw new WorkspaceError('not_a_file', `not a file: ${rel}`)
-            if (!sameVersion(current.stat, observed) || observed.mtimeMs !== expectedMtimeMs) {
+            if (!sameFileStamp(current.stat, observed) || observed.mtimeMs !== expectedMtimeMs) {
               await this.#versionConflict(segments, 'utf8', observed)
             }
             await softDelete(current.target, rel, observed)

@@ -21,6 +21,8 @@ import {
   DEFAULT_NOTE_PRESET_ID,
   formatAnchor,
   frameFile,
+  lineOfOffset,
+  lineStartsOf,
   sha256Hex,
   textHash,
 } from '@folio/shared'
@@ -141,25 +143,6 @@ function formatMsRange(range: readonly [number, number]): string {
   const s = (range[0] / 1000).toFixed(1).replace(/\.0$/, '')
   const e = (range[1] / 1000).toFixed(1).replace(/\.0$/, '')
   return `${s}s–${e}s`
-}
-
-function lineStartsOf(text: string): number[] {
-  const starts = [0]
-  for (let i = 0; i < text.length; i++) {
-    if (text.charCodeAt(i) === 10) starts.push(i + 1)
-  }
-  return starts
-}
-
-function lineOfOffset(starts: readonly number[], offset: number): number {
-  let lo = 0
-  let hi = starts.length - 1
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1
-    if ((starts[mid] ?? 0) <= offset) lo = mid + 1
-    else hi = mid - 1
-  }
-  return hi + 1
 }
 
 function splitParagraphSpans(text: string, baseOffset: number): { from: number; to: number; text: string }[] {

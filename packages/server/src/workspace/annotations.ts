@@ -1,8 +1,11 @@
 import { randomBytes } from 'node:crypto'
 import * as fs from 'node:fs/promises'
-import path from 'node:path'
 import { z } from 'zod'
 import { FOLIO_DIR, sha256Hex } from '@folio/shared'
+import { assertNoSymlinkInside, writeJsonInside } from '../fs/containment.ts'
+import { setCorruptFileAside } from '../fs/corrupt-file.ts'
+import { isErrno } from '../fs/errno.ts'
+import { KeyedQueue } from '../fs/keyed-queue.ts'
 import { isFolioInternalPath } from './guard.ts'
 import { WorkspaceError, parseRelativePath } from './workspace.ts'
 
@@ -26,65 +29,42 @@ const annotationFileSchema = z.object({
   annotations: z.array(bookAnnotationSchema),
 })
 
-function isErrno(error: unknown, code: string): boolean {
-  return error instanceof Error && 'code' in error && (error as NodeJS.ErrnoException).code === code
-}
-
-async function writeJsonAtomic(filePath: string, payload: unknown): Promise<void> {
-  const dir = path.dirname(filePath)
-  await fs.mkdir(dir, { recursive: true })
-  const tempPath = path.join(dir, `.folio-tmp-${randomBytes(6).toString('hex')}`)
-  try {
-    await fs.writeFile(tempPath, `${JSON.stringify(payload, null, 2)}\n`, { encoding: 'utf8', flag: 'wx', mode: 0o600 })
-    await fs.rename(tempPath, filePath)
-  } catch (error) {
-    await fs.rm(tempPath, { force: true }).catch(() => undefined)
-    throw error
-  }
-}
+const MESSAGES = { symlink: 'symlink is not allowed for annotations', outside: 'annotations leave the workspace' }
 
 export class AnnotationStore {
   readonly #root: string
-  readonly #queues = new Map<string, Promise<unknown>>()
+  readonly #queue = new KeyedQueue()
 
   constructor(workspaceRoot: string) {
     this.#root = workspaceRoot
   }
 
-  #fileFor(relPath: string): { normPath: string; filePath: string } {
+  /** `file` is relative to the workspace. */
+  #fileFor(relPath: string): { normPath: string; file: string } {
     const segments = parseRelativePath(relPath)
     if (segments.length === 0) throw new WorkspaceError('invalid_path', 'annotation path cannot be empty')
     const normPath = segments.join('/')
     if (isFolioInternalPath(normPath)) throw new WorkspaceError('invalid_path', 'annotations cannot target .folio/')
     const key = sha256Hex(Buffer.from(normPath, 'utf8')).slice(0, 24)
-    return { normPath, filePath: path.join(this.#root, FOLIO_DIR, 'annotations', `${key}.json`) }
+    return { normPath, file: `${FOLIO_DIR}/annotations/${key}.json` }
   }
 
-  #enqueue<T>(key: string, op: () => Promise<T>): Promise<T> {
-    const prev = this.#queues.get(key) ?? Promise.resolve()
-    const run = prev.then(op, op)
-    const tail = run.then(() => undefined, () => undefined)
-    this.#queues.set(key, tail)
-    void tail.then(() => {
-      if (this.#queues.get(key) === tail) this.#queues.delete(key)
-    })
-    return run
-  }
-
-  async #read(filePath: string): Promise<BookAnnotation[]> {
+  /** `corrupt` when the file exists but is not usable. It then reads as empty. */
+  async #read(file: string): Promise<{ rows: BookAnnotation[]; corrupt: boolean }> {
+    const target = await assertNoSymlinkInside(this.#root, file, MESSAGES)
     try {
-      const parsed = annotationFileSchema.safeParse(JSON.parse(await fs.readFile(filePath, 'utf8')))
-      return parsed.success ? parsed.data.annotations : []
+      const parsed = annotationFileSchema.safeParse(JSON.parse(await fs.readFile(target, 'utf8')))
+      return parsed.success ? { rows: parsed.data.annotations, corrupt: false } : { rows: [], corrupt: true }
     } catch (error) {
-      if (isErrno(error, 'ENOENT')) return []
-      if (error instanceof SyntaxError) return []
+      if (isErrno(error, 'ENOENT')) return { rows: [], corrupt: false }
+      if (error instanceof SyntaxError) return { rows: [], corrupt: true }
       throw error
     }
   }
 
   async list(relPath: string): Promise<BookAnnotation[]> {
-    const { filePath } = this.#fileFor(relPath)
-    return this.#read(filePath)
+    const { file } = this.#fileFor(relPath)
+    return (await this.#read(file)).rows
   }
 
   async add(input: {
@@ -96,9 +76,10 @@ export class AnnotationStore {
     note?: string
     color?: 'yellow' | 'blue' | 'green'
   }): Promise<BookAnnotation> {
-    const { normPath, filePath } = this.#fileFor(input.path)
-    return this.#enqueue(filePath, async () => {
-      const existing = await this.#read(filePath)
+    const { normPath, file } = this.#fileFor(input.path)
+    return this.#queue.run(file, async () => {
+      const { rows: existing, corrupt } = await this.#read(file)
+      if (corrupt) await setCorruptFileAside(await assertNoSymlinkInside(this.#root, file, MESSAGES))
       const entry: BookAnnotation = {
         id: `ann-${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`,
         path: normPath,
@@ -110,26 +91,26 @@ export class AnnotationStore {
         color: input.color ?? 'yellow',
         createdAt: Date.now(),
       }
-      await writeJsonAtomic(filePath, {
+      await writeJsonInside(this.#root, file, {
         version: 1,
         path: normPath,
         annotations: [...existing, entry],
-      })
+      }, MESSAGES)
       return entry
     })
   }
 
   async remove(relPath: string, id: string): Promise<{ removed: boolean }> {
-    const { normPath, filePath } = this.#fileFor(relPath)
-    return this.#enqueue(filePath, async () => {
-      const existing = await this.#read(filePath)
+    const { normPath, file } = this.#fileFor(relPath)
+    return this.#queue.run(file, async () => {
+      const { rows: existing } = await this.#read(file)
       const filtered = existing.filter(a => a.id !== id)
       if (filtered.length === existing.length) return { removed: false }
-      await writeJsonAtomic(filePath, {
+      await writeJsonInside(this.#root, file, {
         version: 1,
         path: normPath,
         annotations: filtered,
-      })
+      }, MESSAGES)
       return { removed: true }
     })
   }

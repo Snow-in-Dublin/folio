@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto'
 import { FOLIO_METHODS } from '@folio/protocol'
 import type { TaskKind } from '@folio/protocol'
 import { subtitleCorrectionOutputSchema } from '@folio/protocol'
-import { SUBTITLE_CORRECTION_MAX_CHARS, SUBTITLE_CORRECTION_MAX_LINES } from '@folio/shared'
 import type { SubtitleCorrectionLine } from '@folio/shared'
 import type { TranscriptSegment } from '@folio/protocol'
 import type { AiBackend } from '../agent/ai-backend.ts'
@@ -112,14 +111,4 @@ export async function correctSegments(
     offset += batch.length
   }
   return changed
-}
-
-/** Applies `changed` to a copy of `segments`. */
-export function withCorrections(segments: readonly TranscriptSegment[], changed: readonly CorrectedLine[]): TranscriptSegment[] {
-  const out = segments.map(segment => ({ ...segment }))
-  for (const row of changed) {
-    const target = out[row.n]
-    if (target !== undefined) target.text = row.text
-  }
-  return out
 }

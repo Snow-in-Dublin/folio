@@ -1,8 +1,10 @@
 import { randomBytes } from 'node:crypto'
 import * as fs from 'node:fs/promises'
-import path from 'node:path'
 import { z } from 'zod'
 import { FOLIO_DIR } from '@folio/shared'
+import { assertNoSymlinkInside, writeJsonInside } from '../fs/containment.ts'
+import { setCorruptFileAside } from '../fs/corrupt-file.ts'
+import { isErrno } from '../fs/errno.ts'
 import { isFolioInternalPath } from './guard.ts'
 import { WorkspaceError, parseRelativePath } from './workspace.ts'
 
@@ -21,29 +23,15 @@ const collectionsFileSchema = z.object({
   collections: z.array(workspaceCollectionSchema),
 })
 
-function isErrno(error: unknown, code: string): boolean {
-  return error instanceof Error && 'code' in error && (error as NodeJS.ErrnoException).code === code
-}
-
-async function writeJsonAtomic(filePath: string, payload: unknown): Promise<void> {
-  const dir = path.dirname(filePath)
-  await fs.mkdir(dir, { recursive: true })
-  const tempPath = path.join(dir, `.folio-tmp-${randomBytes(6).toString('hex')}`)
-  try {
-    await fs.writeFile(tempPath, `${JSON.stringify(payload, null, 2)}\n`, { encoding: 'utf8', flag: 'wx', mode: 0o600 })
-    await fs.rename(tempPath, filePath)
-  } catch (error) {
-    await fs.rm(tempPath, { force: true }).catch(() => undefined)
-    throw error
-  }
-}
+const COLLECTIONS_FILE = `${FOLIO_DIR}/collections.json`
+const MESSAGES = { symlink: 'symlink is not allowed for collections', outside: 'collections leave the workspace' }
 
 export class CollectionStore {
-  readonly #filePath: string
+  readonly #root: string
   #queue: Promise<unknown> = Promise.resolve()
 
   constructor(workspaceRoot: string) {
-    this.#filePath = path.join(workspaceRoot, FOLIO_DIR, 'collections.json')
+    this.#root = workspaceRoot
   }
 
   #enqueue<T>(op: () => Promise<T>): Promise<T> {
@@ -52,19 +40,29 @@ export class CollectionStore {
     return run
   }
 
-  async #read(): Promise<WorkspaceCollection[]> {
+  /** `corrupt` when the file exists but is not usable. It then reads as empty. */
+  async #read(): Promise<{ rows: WorkspaceCollection[]; corrupt: boolean }> {
+    const target = await this.#target()
     try {
-      const parsed = collectionsFileSchema.safeParse(JSON.parse(await fs.readFile(this.#filePath, 'utf8')))
-      return parsed.success ? parsed.data.collections : []
+      const parsed = collectionsFileSchema.safeParse(JSON.parse(await fs.readFile(target, 'utf8')))
+      return parsed.success ? { rows: parsed.data.collections, corrupt: false } : { rows: [], corrupt: true }
     } catch (error) {
-      if (isErrno(error, 'ENOENT')) return []
-      if (error instanceof SyntaxError) return []
+      if (isErrno(error, 'ENOENT')) return { rows: [], corrupt: false }
+      if (error instanceof SyntaxError) return { rows: [], corrupt: true }
       throw error
     }
   }
 
+  #target(): Promise<string> {
+    return assertNoSymlinkInside(this.#root, COLLECTIONS_FILE, MESSAGES)
+  }
+
+  #write(collections: readonly WorkspaceCollection[]): Promise<string> {
+    return writeJsonInside(this.#root, COLLECTIONS_FILE, { version: 1, collections }, MESSAGES)
+  }
+
   async list(): Promise<WorkspaceCollection[]> {
-    return this.#read()
+    return (await this.#read()).rows
   }
 
   async save(input: { id?: string; name: string; paths: readonly string[] }): Promise<WorkspaceCollection> {
@@ -78,7 +76,8 @@ export class CollectionStore {
       ),
     ].slice(0, 200)
     return this.#enqueue(async () => {
-      const existing = await this.#read()
+      const { rows: existing, corrupt } = await this.#read()
+      if (corrupt) await setCorruptFileAside(await this.#target())
       const now = Date.now()
       if (input.id !== undefined) {
         const idx = existing.findIndex(c => c.id === input.id)
@@ -91,7 +90,7 @@ export class CollectionStore {
           }
           const next = existing.slice()
           next[idx] = updated
-          await writeJsonAtomic(this.#filePath, { version: 1, collections: next })
+          await this.#write(next)
           return updated
         }
       }
@@ -102,17 +101,17 @@ export class CollectionStore {
         createdAt: now,
         updatedAt: now,
       }
-      await writeJsonAtomic(this.#filePath, { version: 1, collections: [created, ...existing] })
+      await this.#write([created, ...existing])
       return created
     })
   }
 
   async remove(id: string): Promise<{ removed: boolean }> {
     return this.#enqueue(async () => {
-      const existing = await this.#read()
+      const { rows: existing } = await this.#read()
       const filtered = existing.filter(c => c.id !== id)
       if (filtered.length === existing.length) return { removed: false }
-      await writeJsonAtomic(this.#filePath, { version: 1, collections: filtered })
+      await this.#write(filtered)
       return { removed: true }
     })
   }

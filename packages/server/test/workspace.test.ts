@@ -316,6 +316,7 @@ describe('mkdir / rename / delete', () => {
     await ws.mkdir('a/b')
     await expectCode(ws.rename('a', 'a/b/a'), 'invalid_path')
     await expectCode(ws.rename('a', 'a/x'), 'invalid_path')
+    await expectCode(ws.rename('a', 'a/..x'), 'invalid_path')
   })
 
   it('deletes files, empty folders, and non-empty folders only when recursive', async () => {
@@ -465,13 +466,18 @@ describe('preset files', () => {
 })
 
 describe('watching', () => {
-  async function collect(count: number, act: () => Promise<void>): Promise<FsChange[]> {
+  /**
+   * Changes seen until there are `until` of them, or until `until` itself is a changed path. Wait for a path when
+   * the first event may be another one: FSEvents on macOS still delivers what happened just before the watch began,
+   * including the creation of the root, which it names after the root itself.
+   */
+  async function collect(until: number | string, act: () => Promise<void>): Promise<FsChange[]> {
     const seen: FsChange[] = []
     const done = new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error(`timed out; saw ${JSON.stringify(seen)}`)), 5000)
       const off = ws.onChange(changes => {
         seen.push(...changes)
-        if (seen.length >= count) {
+        if (typeof until === 'number' ? seen.length >= until : seen.some(change => change.path === until)) {
           clearTimeout(timer)
           off()
           resolve()
@@ -485,22 +491,22 @@ describe('watching', () => {
   }
 
   it('reports external creations, modifications, deletions and folders', async () => {
-    const created = await collect(1, () => writeFile(join(root, 'ext.md'), 'x'))
+    const created = await collect('ext.md', () => writeFile(join(root, 'ext.md'), 'x'))
     expect(created).toContainEqual({ kind: 'change', path: 'ext.md', isDir: false })
 
-    const removed = await collect(1, () => rm(join(root, 'ext.md')))
+    const removed = await collect('ext.md', () => rm(join(root, 'ext.md')))
     expect(removed).toContainEqual({ kind: 'unlink', path: 'ext.md' })
 
-    const dir = await collect(1, () => mkdir(join(root, 'newdir')))
+    const dir = await collect('newdir', () => mkdir(join(root, 'newdir')))
     expect(dir).toContainEqual({ kind: 'change', path: 'newdir', isDir: true })
 
-    const nested = await collect(1, () => writeFile(join(root, 'newdir', 'n.md'), 'n'))
+    const nested = await collect('newdir/n.md', () => writeFile(join(root, 'newdir', 'n.md'), 'n'))
     expect(nested).toContainEqual({ kind: 'change', path: 'newdir/n.md', isDir: false })
   })
 
   it('reports its own writes but never the atomic-write temp files or .git', async () => {
     await mkdir(join(root, '.git'))
-    const seen = await collect(1, async () => {
+    const seen = await collect('own.md', async () => {
       await writeFile(join(root, '.git', 'HEAD'), 'ref')
       await ws.write('own.md', 'x')
     })
@@ -511,7 +517,7 @@ describe('watching', () => {
 
   it('survives a symlink loop inside the workspace', async () => {
     await linkDirectory('.', join(root, 'loop'))
-    const seen = await collect(1, () => writeFile(join(root, 'after-loop.md'), 'x'))
+    const seen = await collect('after-loop.md', () => writeFile(join(root, 'after-loop.md'), 'x'))
     expect(seen.map(c => c.path)).toContain('after-loop.md')
   })
 

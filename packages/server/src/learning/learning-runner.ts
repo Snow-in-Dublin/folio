@@ -144,8 +144,8 @@ export class IsolatedAcpV2LearningRunner implements LearningSessionRunner {
   ): Promise<LearningPromptResponse> {
     if (signal.aborted) throw new TaskError('cancelled', 'task cancelled before start', { retryable: false })
     const started = performance.now()
-    const tempDir = await mkdtemp(path.join(tmpdir(), 'folio-task-'))
     const { launch, driverId } = await this.#options.resolveLaunch()
+    const tempDir = await mkdtemp(path.join(tmpdir(), 'folio-task-'))
 
     const env: Record<string, string | undefined> = { ...launch.env }
     if (driverId === 'codex') {

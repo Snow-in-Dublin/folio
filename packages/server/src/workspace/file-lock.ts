@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto'
 import * as fs from 'node:fs/promises'
 import * as os from 'node:os'
 import path from 'node:path'
+import { errnoOf } from '../fs/errno.ts'
 
 export class MaterialStoreError extends Error {
   override readonly name = 'MaterialStoreError'
@@ -31,6 +32,7 @@ const DEFAULT_STALE_MS = 20_000
 const HEARTBEAT_MS = 2_000
 /** An unreadable lock body younger than this is not stale (half-written files should not exist). */
 const UNPARSEABLE_GRACE_MS = 5_000
+const FUTURE_TOLERANCE_MS = 1_000
 
 export interface FileLockOptions {
   /** How long to wait for the lock. Default 10 seconds. */
@@ -56,16 +58,9 @@ const held = new Map<string, number>()
 
 const sleep = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms))
 
-/**
- * Milliseconds since an arbitrary point, immune to a wall clock that jumps backwards or sits far
- * ahead. `Date.now()` in this environment is past 1.7e12, where subtracting two timestamps overflows.
- */
+/** Milliseconds on the system-wide monotonic clock, which starts again at every boot and ignores wall clock changes. */
 const mono = (): number => Number(process.hrtime.bigint() / 1_000_000n)
 const jitter = (): number => RETRY_MIN_MS + Math.floor(Math.random() * (RETRY_MAX_MS - RETRY_MIN_MS + 1))
-
-function errnoOf(error: unknown): string | undefined {
-  return error instanceof Error && 'code' in error ? String((error as NodeJS.ErrnoException).code) : undefined
-}
 
 function parseLock(text: string): LockBody | undefined {
   let data: unknown
@@ -140,19 +135,17 @@ async function isStale(lockPath: string, staleMs: number): Promise<boolean> {
     return ageSec > UNPARSEABLE_GRACE_MS / 1000
   }
   if (body.hostname !== '' && body.hostname !== os.hostname()) {
-
     return mono() - body.heartbeatAt > staleMs
   }
   if (!pidAlive(body.pid)) return true
   const [liveStart, liveBoot] = await Promise.all([processStartTime(body.pid), bootId()])
   if (body.startTime !== '' && liveStart !== '' && body.startTime !== liveStart) {
-
     return true
   }
   if (body.bootId !== '' && liveBoot !== '' && body.bootId !== liveBoot) return true
   const age = mono() - body.heartbeatAt
-
-  return age > staleMs
+  // A heartbeat from the future was written before the last boot. Only Linux has a boot id to tell that by.
+  return age > staleMs || age < -FUTURE_TOLERANCE_MS
 }
 
 /** Moves a stale lock aside under a unique name, then deletes that name. Two reclaimers cannot both succeed. */

@@ -1,5 +1,5 @@
 import { unlink } from 'node:fs/promises'
-import { findSidecarSubtitles, formatTimestamp, parseSubtitles } from '@folio/shared'
+import { findSidecarSubtitles, formatTimestamp, normalizeLanguageTag, parseSubtitles } from '@folio/shared'
 import type { ProbeResult, Transcript } from '@folio/shared'
 import type { TranscriptSegment } from '@folio/protocol'
 import type { AiTasks } from './types.ts'
@@ -13,10 +13,16 @@ export interface SubtitleChoice {
 
 const TEXT_CODECS = new Set(['subrip', 'ass', 'ssa', 'webvtt', 'mov_text', 'text', 'srt'])
 
+/**
+ * Position in the user's order of preference. Containers use three-letter codes (`chi`), presets
+ * two-letter ones (`zh`). Sidecar ranking in `@folio/shared` differs on purpose: it only asks hit or miss.
+ */
 function languageRank(language: string | undefined, preferred: readonly string[]): number {
   if (language === undefined) return preferred.length
   const tag = language.toLowerCase()
-  const index = preferred.findIndex(item => tag === item.toLowerCase() || tag.startsWith(`${item.toLowerCase()}-`))
+  const normalized = normalizeLanguageTag(language)
+  const index = preferred.findIndex(item =>
+    tag.startsWith(`${item.toLowerCase()}-`) || normalized === normalizeLanguageTag(item))
   return index < 0 ? preferred.length + 1 : index
 }
 

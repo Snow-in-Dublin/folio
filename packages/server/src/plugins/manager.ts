@@ -14,10 +14,10 @@ import type {
 import type {
   PluginCommandHandler,
   PluginMcpToolSpec,
-  PluginWidgetTemplateSpec,
   ServerPluginContext,
   ServerPluginModule,
 } from '@folio/plugin-sdk/server'
+import { isStrictlyInside } from '../fs/containment.ts'
 import type { HostRuntime } from '../host/index.ts'
 import type { MaterialStore } from '../media/materials.ts'
 import type { NotesService } from '../notes/service.ts'
@@ -99,6 +99,8 @@ export class PluginManager {
   readonly #active = new Map<string, ActiveServerPlugin>()
   readonly #lastErrors = new Map<string, string>()
   #loadErrors: PluginLoadError[] = []
+  /** Set while `plugins.json` exists but cannot be read. Builtin plugins still load; changes are refused. */
+  #registryError: PluginLoadError | undefined
   #registry: PluginRegistryFile = { version: 1, trustedCode: [], enabled: [], disabled: [], installs: [] }
   #workspaceDisabled = new Set<string>()
   #revision = 0
@@ -129,7 +131,13 @@ export class PluginManager {
 
   async start(): Promise<void> {
     await this.#enqueue(async () => {
-      this.#registry = await this.store.read()
+      try {
+        this.#registry = await this.store.read()
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        this.#registryError = { path: this.store.file, message }
+        this.#log(`plugin registry unreadable: ${message}`)
+      }
       await this.#refreshWorkspaceDisabled()
       await this.#rediscoverAndSync()
     })
@@ -152,6 +160,11 @@ export class PluginManager {
       }
       this.#bump()
     })
+  }
+
+  async #updateRegistry(mutate: (registry: PluginRegistryFile) => void): Promise<void> {
+    this.#registry = await this.store.update(mutate)
+    this.#registryError = undefined
   }
 
   async #refreshWorkspaceDisabled(): Promise<void> {
@@ -206,7 +219,7 @@ export class PluginManager {
     const plugins = [...this.#discovered.values()]
       .sort((a, b) => a.manifest.name.localeCompare(b.manifest.name, 'zh-CN'))
       .map(p => this.#snapshotFor(p))
-    return { plugins, errors: [...this.#loadErrors], revision: this.#revision }
+    return { plugins, errors: [...(this.#registryError === undefined ? [] : [this.#registryError]), ...this.#loadErrors], revision: this.#revision }
   }
 
   getActivePluginDir(pluginId: string): string | undefined {
@@ -475,14 +488,10 @@ export class PluginManager {
                 return data[key] as T | undefined
               },
               set: async (key: string, value: unknown) => {
-                const data = await this.store.readPluginData(plugin.id)
-                data[key] = value
-                await this.store.writePluginData(plugin.id, data)
+                await this.store.updatePluginData(plugin.id, data => { data[key] = value })
               },
               delete: async (key: string) => {
-                const data = await this.store.readPluginData(plugin.id)
-                delete data[key]
-                await this.store.writePluginData(plugin.id, data)
+                await this.store.updatePluginData(plugin.id, data => { delete data[key] })
               },
               keys: async () => {
                 const data = await this.store.readPluginData(plugin.id)
@@ -605,21 +614,18 @@ export class PluginManager {
     return this.#enqueue(async () => {
       const p = this.#discovered.get(id)
       if (p === undefined) throw new Error(`未找到插件：${id}`)
-      if (enabled && p.manifest.kind === 'code' && !this.#registry.trustedCode.includes(id)) {
-        if (options.acknowledgeLocalCode !== true) {
-          throw new Error('启用本地代码插件前需要明确确认信任（该插件与 Folio 同进程运行，无沙盒）')
+      await this.#updateRegistry(registry => {
+        if (enabled && p.manifest.kind === 'code' && !registry.trustedCode.includes(id)) {
+          if (options.acknowledgeLocalCode !== true) {
+            throw new Error('启用本地代码插件前需要明确确认信任（该插件与 Folio 同进程运行，无沙盒）')
+          }
+          registry.trustedCode.push(id)
         }
-        this.#registry.trustedCode = [...new Set([...this.#registry.trustedCode, id])]
-      }
-      if (enabled) {
-        this.#registry.disabled = this.#registry.disabled.filter(x => x !== id)
-        if (!this.#registry.enabled.includes(id)) this.#registry.enabled.push(id)
-        this.#lastErrors.delete(id)
-      } else {
-        this.#registry.enabled = this.#registry.enabled.filter(x => x !== id)
-        if (!this.#registry.disabled.includes(id)) this.#registry.disabled.push(id)
-      }
-      await this.store.write(this.#registry)
+        const [from, to] = enabled ? (['disabled', 'enabled'] as const) : (['enabled', 'disabled'] as const)
+        registry[from] = registry[from].filter(x => x !== id)
+        if (!registry[to].includes(id)) registry[to].push(id)
+      })
+      if (enabled) this.#lastErrors.delete(id)
       await this.#syncActive()
       this.#bump()
       return this.#snapshotFor(p)
@@ -639,23 +645,26 @@ export class PluginManager {
       }
       let targetDir = realDir
       if (mode === 'managed') {
+        // Fail before copying when the registry cannot be updated afterwards.
+        await this.store.read()
         targetDir = path.join(this.store.installRoot, manifest.id)
         await fs.mkdir(this.store.installRoot, { recursive: true, mode: 0o700 })
         await fs.cp(realDir, targetDir, { recursive: true, force: false })
       }
       const installedAt = new Date().toISOString()
-      this.#registry.installs = [
-        ...this.#registry.installs.filter(i => i.id !== manifest.id),
-        { id: manifest.id, path: targetDir, mode, installedAt },
-      ]
-      if (manifest.kind === 'code' && options.acknowledgeLocalCode === true) {
-        this.#registry.trustedCode = [...new Set([...this.#registry.trustedCode, manifest.id])]
-        this.#registry.disabled = this.#registry.disabled.filter(x => x !== manifest.id)
-        this.#registry.enabled = [...new Set([...this.#registry.enabled, manifest.id])]
-      } else if (manifest.kind === 'declarative') {
-        this.#registry.disabled = this.#registry.disabled.filter(x => x !== manifest.id)
-      }
-      await this.store.write(this.#registry)
+      await this.#updateRegistry(registry => {
+        registry.installs = [
+          ...registry.installs.filter(i => i.id !== manifest.id),
+          { id: manifest.id, path: targetDir, mode, installedAt },
+        ]
+        if (manifest.kind === 'code' && options.acknowledgeLocalCode === true) {
+          registry.trustedCode = [...new Set([...registry.trustedCode, manifest.id])]
+          registry.disabled = registry.disabled.filter(x => x !== manifest.id)
+          registry.enabled = [...new Set([...registry.enabled, manifest.id])]
+        } else if (manifest.kind === 'declarative') {
+          registry.disabled = registry.disabled.filter(x => x !== manifest.id)
+        }
+      })
       await this.#rediscoverAndSync()
       const discovered = this.#discovered.get(manifest.id)
       if (discovered === undefined) throw new Error(`安装后未能加载插件：${manifest.id}`)
@@ -669,20 +678,19 @@ export class PluginManager {
       if (p?.source === 'builtin') {
         throw new Error('内置示例插件不可卸载，但可以停用')
       }
-      await this.#deactivateOne(id)
       const entry = this.#registry.installs.find(i => i.id === id)
-      this.#registry.installs = this.#registry.installs.filter(i => i.id !== id)
-      this.#registry.trustedCode = this.#registry.trustedCode.filter(x => x !== id)
-      this.#registry.enabled = this.#registry.enabled.filter(x => x !== id)
-      this.#registry.disabled = this.#registry.disabled.filter(x => x !== id)
+      await this.#updateRegistry(registry => {
+        registry.installs = registry.installs.filter(i => i.id !== id)
+        registry.trustedCode = registry.trustedCode.filter(x => x !== id)
+        registry.enabled = registry.enabled.filter(x => x !== id)
+        registry.disabled = registry.disabled.filter(x => x !== id)
+      })
+      await this.#deactivateOne(id)
       this.#lastErrors.delete(id)
-      await this.store.write(this.#registry)
       if (entry?.mode === 'managed') {
         const realRoot = await fs.realpath(this.store.installRoot).catch(() => path.resolve(this.store.installRoot))
         const realTarget = await fs.realpath(entry.path).catch(() => path.resolve(entry.path))
-        const rel = path.relative(realRoot, realTarget)
-        const inside = rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)
-        if (inside) {
+        if (isStrictlyInside(realRoot, realTarget)) {
           await fs.rm(realTarget, { recursive: true, force: true }).catch(() => undefined)
         }
       }
@@ -742,9 +750,7 @@ export class PluginManager {
     if (p === undefined || !p.manifest.permissions.includes('storage')) {
       throw new PluginPermissionError(pluginId, 'storage')
     }
-    const data = await this.store.readPluginData(pluginId)
-    data[key] = value
-    await this.store.writePluginData(pluginId, data)
+    await this.store.updatePluginData(pluginId, data => { data[key] = value })
   }
 
   async dispose(): Promise<void> {

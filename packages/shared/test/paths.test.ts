@@ -4,11 +4,9 @@ import {
   SETTINGS_FILE,
   FOLIO_DIR,
   chunkFile,
-  flattenDocPath,
   isInsideWorkbenchDir,
   materialDir,
   materialPath,
-  packFile,
   presetFile,
   presetsDir,
 } from '../src/index.ts'
@@ -39,15 +37,6 @@ describe('.folio paths (§7)', () => {
     expect(() => materialDir('../x')).toThrow(RangeError)
     expect(() => materialDir('')).toThrow(RangeError)
     expect(() => chunkFile('m1', -1)).toThrow(RangeError)
-  })
-
-  it('builds pack file names from document paths', () => {
-    expect(packFile('笔记/线代.md', 'notes')).toBe('.folio/cache/packs/笔记%2F线代.md.notes.md')
-    expect(flattenDocPath('./a/b.md')).toBe('a%2Fb.md')
-    expect(flattenDocPath('a\\b.md')).toBe('a%2Fb.md')
-    expect(flattenDocPath('100%.md')).toBe('100%25.md')
-    expect(flattenDocPath('a/b.md')).not.toBe(flattenDocPath('a%2Fb.md'))
-    expect(() => flattenDocPath('')).toThrow(RangeError)
   })
 
   it('knows what is inside .folio', () => {
