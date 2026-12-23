@@ -274,7 +274,6 @@ export class AcpV2Client {
       NodeWritable.toWeb(io.stdin) as WritableStream<Uint8Array>,
       NodeReadable.toWeb(io.stdout) as ReadableStream<Uint8Array>,
     )
-    let instance!: AcpV2Client
     const guard = <A extends unknown[]>(fn: (...args: A) => void) => (...args: A): void => {
       try {
         fn(...args)
@@ -302,7 +301,7 @@ export class AcpV2Client {
         return { outcome: { outcome: 'cancelled' } }
       })
 
-    instance = new AcpV2Client(app.connect(stream))
+    const instance: AcpV2Client = new AcpV2Client(app.connect(stream))
     return instance
   }
 

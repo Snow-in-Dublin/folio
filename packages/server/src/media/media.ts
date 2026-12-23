@@ -6,6 +6,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import path from 'node:path'
 import { sniffContainer } from '@folio/pipeline'
 import { findSidecarSubtitles, frameFileNameSchema, isValidMaterialId, materialPath, parseSubtitles } from '@folio/shared'
+import { isSameOrInside } from '../fs/containment.ts'
 import type { MaterialStore } from './materials.ts'
 import { MaterialStoreError, readSubtitleFile } from './materials.ts'
 import { SECURITY_HEADERS } from '../transport/static.ts'
@@ -198,17 +199,6 @@ export function contentTypeFor(file: string, info: Stats): string {
   return videoContentType(file)
 }
 
-/**
- * True when `real` is the directory `root` or anything inside it.
- * Compared case-insensitively: a substituted `.folio` must not be reachable either way.
- */
-export function realPathInside(root: string, real: string): boolean {
-  const relative = path.relative(root, real)
-  if (relative === '') return true
-  const folded = relative.toLowerCase()
-  return folded !== '..' && !folded.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)
-}
-
 /** Real path of `.folio`, or its lexical path when the directory does not exist. */
 async function folioRoot(workspaceRoot: string): Promise<string> {
   const lexical = path.join(workspaceRoot, '.folio')
@@ -228,9 +218,9 @@ async function guardedFile(workspaceRoot: string, file: string): Promise<string 
     return undefined
   }
   const workspace = await realpath(workspaceRoot).catch(() => workspaceRoot)
-  if (!realPathInside(workspace, real)) return undefined
+  if (!isSameOrInside(workspace, real)) return undefined
   const root = await folioRoot(workspaceRoot)
-  if (realPathInside(root, real)) return undefined
+  if (isSameOrInside(root, real)) return undefined
   return real
 }
 
@@ -300,7 +290,7 @@ async function openSource(materials: MaterialStore, id: string): Promise<string 
     const target = await realpath(lexical).catch(() => undefined)
     if (target === undefined) return undefined
     const root = await folioRoot(materials.workspace.root)
-    if (realPathInside(root, target)) return undefined
+    if (isSameOrInside(root, target)) return undefined
   }
   const located = await materials.sourcePath(id)
   return guardedFile(materials.workspace.root, located)

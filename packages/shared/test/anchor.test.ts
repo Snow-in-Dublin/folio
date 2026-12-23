@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import {
   anchorLabel,
-  findAnchorLinks,
   formatAnchor,
   formatAnchorLink,
   formatTimestamp,
   parseAnchor,
   parseTimestamp,
   partitionChunkAnchors,
+  scanMarkdownCitations,
 } from '../src/index.ts'
 import type { Anchor } from '../src/index.ts'
 
@@ -63,7 +63,7 @@ describe('anchor format/parse', () => {
   it('keeps parentheses out of the URI so Markdown links stay intact', () => {
     const link = formatAnchorLink({ kind: 'cfi', materialId: 'e1', cfi: 'epubcfi(/6/4[ch1]!/4/2:10)' }, '3.2 节')
     expect(link).not.toMatch(/\(wb:[^)]*\(/)
-    const found = findAnchorLinks(link)
+    const found = scanMarkdownCitations(link)
     expect(found).toHaveLength(1)
     expect(found[0]?.anchor).toEqual({ kind: 'cfi', materialId: 'e1', cfi: 'epubcfi(/6/4[ch1]!/4/2:10)' })
   })
@@ -150,7 +150,7 @@ describe('anchor links', () => {
   it('escapes brackets in labels', () => {
     const link = formatAnchorLink({ kind: 'page', materialId: 'b', page: 3 }, 'see [3]')
     expect(link).toBe('[see \\[3\\]](folio://m/b?page=3)')
-    expect(findAnchorLinks(link)[0]?.label).toBe('see [3]')
+    expect(scanMarkdownCitations(link)).toMatchObject([{ kind: 'anchor', raw: link, anchor: { kind: 'page', materialId: 'b', page: 3 } }])
   })
 
   it('finds anchors in Markdown and skips malformed ones and ordinary links', () => {
@@ -159,10 +159,10 @@ describe('anchor links', () => {
       '见 [第 42 页](folio://m/book1?page=42) 和 [bad](folio://m/book1?page=0)。',
       '[web](https://example.com) 和 [ctx](folio://context/reader)',
     ].join('\n')
-    const links = findAnchorLinks(text)
-    expect(links.map(l => l.uri)).toEqual(['folio://m/lec4?t=750', 'folio://m/book1?page=42'])
+    const links = scanMarkdownCitations(text)
+    expect(links.map(l => l.anchor)).toEqual([{ kind: 'time', materialId: 'lec4', t: 750 }, { kind: 'page', materialId: 'book1', page: 42 }])
     const first = links[0]!
-    expect(text.slice(first.start, first.end)).toBe('[12:30](folio://m/lec4?t=750)')
-    expect(first.label).toBe('12:30')
+    expect(text.slice(first.from, first.to)).toBe('[12:30](folio://m/lec4?t=750)')
+    expect(first.line).toBe(1)
   })
 })

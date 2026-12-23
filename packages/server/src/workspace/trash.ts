@@ -4,6 +4,9 @@ import * as fs from 'node:fs/promises'
 import path from 'node:path'
 import { z } from 'zod'
 import { FOLIO_DIR } from '@folio/shared'
+import { writeJsonAtomic } from '../fs/atomic-write.ts'
+import { assertNoSymlinkInside } from '../fs/containment.ts'
+import { isErrno } from '../fs/errno.ts'
 import { isFolioInternalPath } from './guard.ts'
 
 export const trashEntrySchema = z.object({
@@ -18,12 +21,9 @@ export type TrashEntry = z.infer<typeof trashEntrySchema>
 
 const TRASH_ID_PATTERN = /^[a-zA-Z0-9_-]+$/
 
-function isErrno(error: unknown, ...codes: string[]): boolean {
-  return error instanceof Error && 'code' in error && codes.includes(String((error as NodeJS.ErrnoException).code))
-}
-
-function trashRootOf(workspaceRoot: string): string {
-  return path.join(workspaceRoot, FOLIO_DIR, 'trash')
+/** A deleted file must stay in the workspace, so `.folio` and the trash cannot be links to somewhere else. */
+function trashRootOf(workspaceRoot: string): Promise<string> {
+  return assertNoSymlinkInside(workspaceRoot, `${FOLIO_DIR}/trash`, { symlink: 'symlink is not allowed for the trash', outside: 'the trash leaves the workspace' })
 }
 
 async function moveReplacing(from: string, to: string, isDirectory: boolean): Promise<void> {
@@ -47,13 +47,11 @@ export async function softDeleteToTrash(
     else await fs.unlink(targetAbs)
     return
   }
-  const trashRoot = trashRootOf(workspaceRoot)
+  const trashRoot = await trashRootOf(workspaceRoot)
   const id = `${Date.now()}-${randomBytes(4).toString('hex')}`
   const entryDir = path.join(trashRoot, id)
   const payloadPath = path.join(entryDir, 'payload')
   const metaPath = path.join(entryDir, 'meta.json')
-  const tempMetaPath = path.join(entryDir, `.folio-tmp-${randomBytes(4).toString('hex')}`)
-  await fs.mkdir(entryDir, { recursive: true })
   const meta: TrashEntry = {
     id,
     originalPath: relPath,
@@ -61,8 +59,7 @@ export async function softDeleteToTrash(
     deletedAt: Date.now(),
     size: stat.size,
   }
-  await fs.writeFile(tempMetaPath, `${JSON.stringify(meta, null, 2)}\n`, { encoding: 'utf8', flag: 'wx', mode: 0o600 })
-  await fs.rename(tempMetaPath, metaPath)
+  await writeJsonAtomic(metaPath, meta)
   try {
     await moveReplacing(targetAbs, payloadPath, stat.isDirectory())
   } catch (error) {
@@ -72,7 +69,7 @@ export async function softDeleteToTrash(
 }
 
 export async function listTrashEntries(workspaceRoot: string): Promise<TrashEntry[]> {
-  const trashRoot = trashRootOf(workspaceRoot)
+  const trashRoot = await trashRootOf(workspaceRoot)
   const dirs = await fs.readdir(trashRoot, { withFileTypes: true }).catch((error: unknown) => {
     if (isErrno(error, 'ENOENT')) return []
     throw error
@@ -98,7 +95,7 @@ export async function readTrashEntry(
   onNotFound: (id: string) => Error,
 ): Promise<{ entryDir: string; payloadPath: string; meta: TrashEntry }> {
   if (!TRASH_ID_PATTERN.test(id)) throw onInvalidId(id)
-  const entryDir = path.join(trashRootOf(workspaceRoot), id)
+  const entryDir = path.join(await trashRootOf(workspaceRoot), id)
   const raw = await fs.readFile(path.join(entryDir, 'meta.json'), 'utf8').catch((error: unknown) => {
     if (isErrno(error, 'ENOENT')) throw onNotFound(id)
     throw error
@@ -123,7 +120,7 @@ export async function removeTrashEntries(
   id: string | undefined,
   onInvalidId: (id: string) => Error,
 ): Promise<{ removed: number }> {
-  const trashRoot = trashRootOf(workspaceRoot)
+  const trashRoot = await trashRootOf(workspaceRoot)
   if (id !== undefined) {
     if (!TRASH_ID_PATTERN.test(id)) throw onInvalidId(id)
     const entryDir = path.join(trashRoot, id)

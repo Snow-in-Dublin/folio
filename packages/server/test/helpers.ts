@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { get } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -9,6 +9,7 @@ import { GATEWAY_PATH, workspaceStampSchema } from '../src/gateway.ts'
 import type { BackendState, ClientMessage, GatewayMethod, GatewayParams, ServerMessage, TypedResponse, WorkspaceStamp } from '../src/gateway.ts'
 import { createWorkbenchServer } from '../src/app/server.ts'
 import type { RunningServer, WorkbenchServer } from '../src/app/server.ts'
+import { realTempDir } from './fs-fixtures.ts'
 
 /** A backend command that runs a TypeScript file from this repo under the source condition. */
 export function tsBackend(file: string, ...args: string[]): BackendCommand {
@@ -20,7 +21,7 @@ export const BROKEN_BACKEND: BackendCommand = { command: join(tmpdir(), 'wb-no-s
 export interface TestServer {
   server: WorkbenchServer
   running: RunningServer
-  /** The workspace folder on disk. */
+  /** Real path of the workspace folder, as the server reports it. */
   dir: string
   /** A folder next to the workspace, for "outside" fixtures. */
   outside: string
@@ -51,11 +52,12 @@ export interface StartOptions {
 
 /** Starts a real server on an ephemeral port with a temp workspace. */
 export async function startTestServer(options: StartOptions = {}): Promise<TestServer> {
-  const base = options.dir === undefined ? await mkdtemp(join(tmpdir(), 'wb-server-')) : dirname(options.dir)
-  const dir = options.dir ?? join(base, 'workspace')
+  const base = options.dir === undefined ? await realTempDir('wb-server-') : dirname(options.dir)
+  const requested = options.dir ?? join(base, 'workspace')
   const outside = join(base, 'outside')
-  await mkdir(dir, { recursive: true })
+  await mkdir(requested, { recursive: true })
   await mkdir(outside, { recursive: true })
+  const dir = await realpath(requested)
   for (const [rel, content] of Object.entries(options.files ?? {})) {
     await mkdir(dirname(join(dir, rel)), { recursive: true })
     await writeFile(join(dir, rel), content)

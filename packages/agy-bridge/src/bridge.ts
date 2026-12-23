@@ -47,7 +47,6 @@ import {
   type SessionCapabilities as V2SessionCapabilities,
   type SessionConfigOption as V2SessionConfigOption,
   type SessionConfigSelectGroup as V2SessionConfigSelectGroup,
-  type SessionConfigSelectOption as V2SessionConfigSelectOption,
   type SessionUpdate as V2SessionUpdate,
   type Stream as V2Stream,
   type SystemPrompt as V2SystemPrompt,

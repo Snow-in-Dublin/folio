@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import type { AiBackend } from '../agent/ai-backend.ts'
 import type { LearningPort } from '../learning/index.ts'
+import { sameWorkspaceStamp } from '../gateway.ts'
 import type { GatewayMethod, GatewayResult, ServerMessage, StaleWorkspaceData, WorkspaceStamp } from '../gateway.ts'
 import type { ServiceRoutes } from '../transport/service-routes.ts'
 import { userConfigDir, type SettingsStore } from '../settings/settings-store.ts'
@@ -196,7 +197,7 @@ export class WorkspaceCoordinator {
 
   assertStamp(stamp: WorkspaceStamp): void {
     const current = this.#stamp
-    if (stamp.workspaceId !== current.workspaceId || stamp.workspaceEpoch !== current.workspaceEpoch || stamp.backendInstanceId !== current.backendInstanceId) {
+    if (!sameWorkspaceStamp(stamp, current)) {
       const data: StaleWorkspaceData = { current }
       throw new WorkspaceError('stale_workspace', 'workspace binding has changed', data)
     }

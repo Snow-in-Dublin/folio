@@ -1,6 +1,7 @@
 import * as fs from 'node:fs/promises'
 import path from 'node:path'
 import { FOLIO_DIR } from '@folio/shared'
+import { deepestRealPath, isSameOrInside, isStrictlyInside } from '../fs/containment.ts'
 import { WorkspaceError, parseRelativePath } from './workspace.ts'
 
 /** Windows 8.3 short-name pattern (e.g. `FOLIO~1`, `WORKBE~1`). */
@@ -19,8 +20,6 @@ export function isFolioInternalSegment(segment: string, platform: NodeJS.Platfor
   if (folded === FOLIO_DIR) return true
   return platform === 'win32' && WIN32_SHORT_NAME.test(folded)
 }
-
-/** Alias kept for external callers migrating from the legacy name. */
 
 /**
  * Returns true if `relPath` targets `.folio` itself or anything inside a `.folio` segment.
@@ -60,7 +59,7 @@ export function assertBrowserWritable(rel: string, platform: NodeJS.Platform = p
 export async function assertRealFolioWritable(workspaceRoot: string, segments: string[]): Promise<void> {
   if (segments.length === 0 || !isFolioInternalSegment(segments[0] ?? '')) {
     const lexical = path.join(workspaceRoot, ...segments)
-    const real = await deepestReal(lexical)
+    const real = await deepestRealPath(lexical)
     if (await isInsideRealFolio(workspaceRoot, real)) {
       throw new WorkspaceError('read_only', '.folio is read-only except presets')
     }
@@ -76,33 +75,20 @@ export async function assertRealFolioWritable(workspaceRoot: string, segments: s
     if (linked.isSymbolicLink()) throw new WorkspaceError('read_only', '.folio/presets contains a symlink')
   }
   const realPresets = await fs.realpath(presets).catch(() => presets)
-  const real = await deepestReal(lexical)
-  const relative = path.relative(realPresets, real)
-  const inside = relative !== '' && !relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative)
-  if (!inside) throw new WorkspaceError('read_only', '.folio is read-only except presets')
+  const real = await deepestRealPath(lexical)
+  if (!isStrictlyInside(realPresets, real)) throw new WorkspaceError('read_only', '.folio is read-only except presets')
 }
 
 export async function isInsideRealFolio(workspaceRoot: string, realPath: string): Promise<boolean> {
   const folioDir = path.join(workspaceRoot, FOLIO_DIR)
   const realFolio = await fs.realpath(folioDir).catch(() => folioDir)
-  const relative = path.relative(realFolio, realPath)
-  return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative))
+  return isSameOrInside(realFolio, realPath)
 }
 
 export async function assertNotInsideRealFolio(workspaceRoot: string, segments: string[]): Promise<void> {
   const lexical = path.join(workspaceRoot, ...segments)
-  const real = await deepestReal(lexical)
+  const real = await deepestRealPath(lexical)
   if (await isInsideRealFolio(workspaceRoot, real)) {
     throw new WorkspaceError('read_only', 'accessing .folio/ is not allowed')
-  }
-}
-
-async function deepestReal(target: string): Promise<string> {
-  try {
-    return await fs.realpath(target)
-  } catch {
-    const parent = path.dirname(target)
-    if (parent === target) return target
-    return path.join(await deepestReal(parent), path.basename(target))
   }
 }

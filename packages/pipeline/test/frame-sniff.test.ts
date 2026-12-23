@@ -1,10 +1,9 @@
-import { execFileSync } from 'node:child_process'
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, open, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { execCommand, liveChildren } from '../src/exec.ts'
 import { FrameError, captureFrame, captureFrameWith, frameContainer, sniffContainer } from '../src/frame.ts'
 
@@ -83,7 +82,8 @@ describe('container sniff', () => {
     `
     try {
       await new Promise<void>((resolve, reject) => {
-        execFile(process.execPath, ['--experimental-strip-types', '-e', script], { timeout: 5_000 }, error => (error === null ? resolve() : reject(error)))
+        // The source condition resolves workspace packages to TypeScript, so no prior build is needed.
+        execFile(process.execPath, ['--conditions=@folio/source', '--experimental-strip-types', '-e', script], { timeout: 5_000 }, error => (error === null ? resolve() : reject(error)))
       })
     } finally {
       await rm(dir, { recursive: true, force: true })

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -23,6 +23,8 @@ describe('workspace registry', () => {
     expect(read.error).toContain('损坏')
     await registry.remember('/tmp/one', false)
     expect(JSON.parse(await readFile(file, 'utf8')).recent).toHaveLength(1)
+    const [aside = ''] = (await readdir(dir)).filter(name => name.startsWith('workspaces.json.corrupt-'))
+    expect(await readFile(join(dir, aside), 'utf8')).toBe('{')
   })
 
   it('parses a valid document and ignores odd rows', () => {

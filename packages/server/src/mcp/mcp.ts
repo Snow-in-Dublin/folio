@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { createMcpHandler, McpServer } from '@modelcontextprotocol/server'
 import { z } from 'zod'
-import { PIPELINE_STAGES, FOLIO_DIR } from '@folio/shared'
+import { PIPELINE_STAGES } from '@folio/shared'
 import type { ChunkResult, Transcript } from '@folio/shared'
 import { searchIndex, searchTranscript } from '@folio/pipeline'
 import type { SearchHit } from '@folio/pipeline'
@@ -22,13 +22,6 @@ const READ_LIMIT = 40 * 1024
 const EXCERPT_LIMIT = 300
 
 export const MCP_PATH = '/mcp'
-
-/**
- * Stateless Streamable HTTP subset: only POST is implemented.
- * GET, DELETE, HEAD and the rest answer 405; there is no SSE session to resume or delete.
- * `Origin` is deliberately not checked. Callers are MCP clients, not browsers, and authenticate
- * with this endpoint's own bearer token. The browser cookie is refused by `authorized()`.
- */
 
 /** Same ceiling the MCP SDK enforces. Reject before the body is buffered past it. */
 export const MCP_MAX_BODY_BYTES = 4 * 1024 * 1024
@@ -131,7 +124,14 @@ function toolError(message: string): { isError: true; content: [{ type: 'text'; 
   return { isError: true, content: [{ type: 'text', text: message }] }
 }
 
-/** The Folio MCP endpoint: reader state, controlled material/note reads, frame capture, and draft edit proposals. */
+/**
+ * The Folio MCP endpoint: reader state, controlled material/note reads, frame capture, and draft edit proposals.
+ *
+ * Stateless Streamable HTTP subset: only POST is implemented.
+ * GET, DELETE, HEAD and the rest answer 405; there is no SSE session to resume or delete.
+ * `Origin` is deliberately not checked. Callers are MCP clients, not browsers, and authenticate
+ * with this endpoint's own bearer token. The browser cookie is refused by `authorized()`.
+ */
 export function createMcpService(options: {
   token: string
   workspace: Workspace

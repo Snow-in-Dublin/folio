@@ -220,8 +220,7 @@ describe('pipeline integration', () => {
     const store = new MemoryStore()
     store.source = file
     const calls: number[] = []
-    let run: PipelineRunner
-    run = new PipelineRunner(store, {
+    const run: PipelineRunner = new PipelineRunner(store, {
       ai: {
         async chunkUnderstanding(input, signal) {
           calls.push(input.n)

@@ -1,6 +1,7 @@
-import { randomBytes } from 'node:crypto'
 import * as fs from 'node:fs/promises'
 import path from 'node:path'
+import { writePrivateFileAtomic } from '../fs/atomic-write.ts'
+import { KeyedQueue } from '../fs/keyed-queue.ts'
 import {
   isSafeRecoveryRelativePath,
   recoveryLayoutSchema,
@@ -26,19 +27,6 @@ function sameWorkspaceId(id: string): string {
   return id
 }
 
-async function writeAtomic(file: string, text: string): Promise<void> {
-  await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 })
-  const temp = path.join(path.dirname(file), `.wb-state-${randomBytes(6).toString('hex')}`)
-  try {
-    await fs.writeFile(temp, text, { flag: 'wx', mode: 0o600 })
-    await fs.rename(temp, file)
-  } catch (error) {
-    await fs.rm(temp, { force: true })
-    throw error
-  }
-  await fs.chmod(file, 0o600)
-}
-
 function capPlayback(
   record: Record<string, PlaybackProgressEntry> | undefined,
 ): Record<string, PlaybackProgressEntry> | undefined {
@@ -57,7 +45,7 @@ function capPlayback(
  */
 export class WorkspaceStateStore {
   readonly #dir: string
-  readonly #queues = new Map<string, Promise<unknown>>()
+  readonly #queue = new KeyedQueue()
 
   constructor(options: { dir?: string } = {}) {
     this.#dir = options.dir ?? workspaceStateDir()
@@ -73,12 +61,12 @@ export class WorkspaceStateStore {
 
   get(workspaceId: string): Promise<WorkspaceRecoveryState | null> {
     const id = sameWorkspaceId(workspaceId)
-    return this.#enqueue(id, () => this.#read(id))
+    return this.#queue.run(id, () => this.#read(id))
   }
 
   patch(workspaceId: string, delta: WorkspaceStatePatch): Promise<WorkspaceRecoveryState> {
     const id = sameWorkspaceId(workspaceId)
-    return this.#enqueue(id, async () => {
+    return this.#queue.run(id, async () => {
       const current = await this.#read(id)
       const now = Date.now()
       const stampTs = delta.clientUpdatedAt !== undefined ? Math.min(delta.clientUpdatedAt, now + 60_000) : now
@@ -138,7 +126,7 @@ export class WorkspaceStateStore {
         ...(tabs === undefined ? {} : { tabs }),
         ...(boundedPlayback === undefined ? {} : { playback: boundedPlayback }),
       }
-      await writeAtomic(this.fileFor(id), `${JSON.stringify(next, null, 2)}\n`)
+      await writePrivateFileAtomic(this.fileFor(id), `${JSON.stringify(next, null, 2)}\n`)
       return next
     })
   }
@@ -147,8 +135,7 @@ export class WorkspaceStateStore {
     let text: string
     try {
       text = await fs.readFile(this.fileFor(workspaceId), 'utf8')
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    } catch {
       return null
     }
     if (text.trim() === '') return null
@@ -158,16 +145,5 @@ export class WorkspaceStateStore {
     } catch {
       return null
     }
-  }
-
-  #enqueue<T>(workspaceId: string, task: () => Promise<T>): Promise<T> {
-    const previous = this.#queues.get(workspaceId) ?? Promise.resolve()
-    const run = previous.then(task, task)
-    const tail = run.catch(() => undefined)
-    this.#queues.set(workspaceId, tail)
-    void tail.then(() => {
-      if (this.#queues.get(workspaceId) === tail) this.#queues.delete(workspaceId)
-    })
-    return run
   }
 }

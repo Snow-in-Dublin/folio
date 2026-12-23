@@ -17,7 +17,9 @@ function ffmpeg(args: string[]): Promise<Buffer> {
   })
 }
 
-function encodeArgs(container: (typeof CONTAINERS)[number], out: string): string[] {
+type Container = (typeof CONTAINERS)[number]
+
+function encodeArgs(container: Container, out: string): string[] {
   // One solid colour per second, so a wrong seek is a different picture.
   const src = ['-y', '-v', 'error', '-f', 'lavfi', '-i', 'color=c=red:s=32x32:r=1:d=2', '-f', 'lavfi', '-i', 'color=c=green:s=32x32:r=1:d=2', '-f', 'lavfi', '-i', 'color=c=blue:s=32x32:r=1:d=2', '-filter_complex', '[0][1][2]concat=n=3:v=1:a=0']
   // Every frame is a keyframe, so a seek lands on the colour of that second.
@@ -33,6 +35,20 @@ function encodeArgs(container: (typeof CONTAINERS)[number], out: string): string
   if (container === 'flv') return [...src, '-c:v', 'flv1', '-g', '1', '-f', 'flv', out]
   return [...src, '-c:v', 'libx264', ...gop, '-pix_fmt', 'yuv420p', out]
 }
+
+function encoderOf(container: Container): string {
+  const args = encodeArgs(container, '')
+  return args[args.indexOf('-c:v') + 1] ?? ''
+}
+
+/**
+ * Builds differ in the encoders they ship: Homebrew's ffmpeg, for one, has no libtheora.
+ * `-c:v` takes an encoder name or a codec name, so both count: ` V....D flv   FLV / Sorenson Spark (codec flv1)`.
+ */
+const encoders = new Set((await ffmpeg(['-v', 'error', '-encoders'])).toString('utf8').split('\n')
+  .flatMap(line => [line.trim().split(/\s+/)[1], /\(codec (\w+)\)$/.exec(line.trim())?.[1]]))
+const [encodable, missing] = [true, false].map(has => CONTAINERS.filter(container => encoders.has(encoderOf(container)) === has)) as [Container[], Container[]]
+const casesOf = (containers: readonly Container[]) => containers.flatMap(container => [0, 2.9].map(t => [container, t, encoderOf(container)] as const))
 
 /** Average red, green, blue of a PNG, ignoring the filter bytes is unnecessary: we decode with ffmpeg. */
 async function average(png: Buffer): Promise<[number, number, number]> {
@@ -62,7 +78,7 @@ const files = new Map<string, string>()
 describe('frame matrix', () => {
   beforeAll(async () => {
     const root = await rootPromise
-    for (const container of CONTAINERS) {
+    for (const container of encodable) {
       const source = join(root, `clip.${container}`)
       await ffmpeg(encodeArgs(container, source))
       files.set(container, source)
@@ -71,7 +87,9 @@ describe('frame matrix', () => {
 
   afterAll(async () => rm(await rootPromise, { recursive: true, force: true }))
 
-  it.each(CONTAINERS.flatMap(container => [0, 2.9].map(t => [container, t] as const)))(
+  it.skip.each(casesOf(missing))('captures %s at t=%s (this ffmpeg has no %s encoder)', () => undefined)
+
+  it.each(casesOf(encodable))(
     'captures %s at t=%s and matches an exact seek', async (container, t) => {
       const file = files.get(container)
       if (file === undefined) throw new Error('not encoded')
@@ -84,7 +102,7 @@ describe('frame matrix', () => {
     }, 30_000,
   )
 
-  it('gives different pictures for the start and the middle of an mp4', async () => {
+  it.skipIf(missing.includes('mp4'))('gives different pictures for the start and the middle of an mp4', async () => {
     const file = files.get('mp4')
     if (file === undefined) throw new Error('not encoded')
     const start = await average(await captureFrame(file, 0))
@@ -92,7 +110,7 @@ describe('frame matrix', () => {
     expect(distance(start, middle)).toBeGreaterThan(40)
   }, 30_000)
 
-  it('fails when the time is past the end', async () => {
+  it.skipIf(missing.includes('mp4'))('fails when the time is past the end', async () => {
     const file = files.get('mp4')
     if (file === undefined) throw new Error('not encoded')
     await expect(captureFrame(file, 100)).rejects.toBeInstanceOf(FrameError)

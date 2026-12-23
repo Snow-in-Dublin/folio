@@ -16,8 +16,6 @@
 
 export type AcpProtocolVersion = 1 | 2
 
-export const ACP_PROTOCOL_VERSIONS = [2, 1] as const
-
 export interface AcpNegotiationResult {
   readonly accepted: boolean
   readonly version?: AcpProtocolVersion

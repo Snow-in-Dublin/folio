@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { FOLIO_METHODS, FOLIO_NOTIFICATIONS } from './constants.ts'
+import { FOLIO_METHODS } from './constants.ts'
 import type { WbMethodName } from './constants.ts'
 import {
   jsonObjectSchema,
@@ -275,22 +275,4 @@ export const wbMethodSchemas: {
   [FOLIO_METHODS.presetsGet]: { params: presetsGetParamsSchema, result: presetsGetResultSchema },
   [FOLIO_METHODS.modelsList]: { params: modelsListParamsSchema, result: modelsListResultSchema },
   [FOLIO_METHODS.rolesSet]: { params: rolesSetParamsSchema, result: rolesSetResultSchema },
-}
-
-/** Notifications that carry a `requestId` (streamed answers of a request). */
-export const wbNotificationSchemas = {
-  [FOLIO_NOTIFICATIONS.completeDelta]: completeDeltaSchema,
-  [FOLIO_NOTIFICATIONS.taskProgress]: taskProgressSchema,
-  [FOLIO_NOTIFICATIONS.messageAbandoned]: messageAbandonedSchema,
-} as const
-
-/** Methods whose params carry a `requestId` and which stream notifications. */
-export const STREAMING_METHODS: readonly WbMethodName[] = [
-  FOLIO_METHODS.complete,
-  FOLIO_METHODS.task,
-  FOLIO_METHODS.transcribe,
-]
-
-export function isStreamingMethod(method: WbMethodName): boolean {
-  return STREAMING_METHODS.includes(method)
 }

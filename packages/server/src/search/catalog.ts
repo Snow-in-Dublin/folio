@@ -3,6 +3,7 @@ import * as fs from 'node:fs/promises'
 import path from 'node:path'
 import type { FileCandidate, FileCandidateKind } from '@folio/protocol'
 import { FOLIO_DIR, isInsideWorkbenchDir, sha256Hex } from '@folio/shared'
+import { isErrno } from '../fs/errno.ts'
 import type { MaterialStore } from '../media/materials.ts'
 import { WorkspaceError, parseRelativePath } from '../workspace/workspace.ts'
 import type { Workspace } from '../workspace/workspace.ts'
@@ -118,10 +119,6 @@ export function decodeRevisionCursor(cursor: string | undefined, expectedRevisio
   if (!/^\d+$/.test(revPart) || !/^\d+$/.test(offsetPart)) return 0
   if (Number(revPart) !== expectedRevision) return 0
   return Number(offsetPart)
-}
-
-function isErrno(error: unknown, ...codes: string[]): boolean {
-  return error instanceof Error && 'code' in error && codes.includes(String((error as NodeJS.ErrnoException).code))
 }
 
 function normalizeOptionalPath(input: string): string | undefined {

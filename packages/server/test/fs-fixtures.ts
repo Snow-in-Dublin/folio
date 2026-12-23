@@ -1,7 +1,16 @@
-import { symlink } from 'node:fs/promises'
-import { dirname, resolve } from 'node:path'
+import { mkdtemp, realpath, symlink } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
 
 export const windows = process.platform === 'win32'
+
+/**
+ * A fresh temp directory by its real path. `os.tmpdir()` is behind a symlink on macOS (`/var` -> `/private/var`),
+ * and the server reports real paths.
+ */
+export async function realTempDir(prefix: string): Promise<string> {
+  return realpath(await mkdtemp(join(tmpdir(), prefix)))
+}
 
 /** Junctions do not require the Windows file-symlink privilege. */
 export function linkDirectory(target: string, link: string): Promise<void> {

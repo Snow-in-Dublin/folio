@@ -1,8 +1,11 @@
-import { randomBytes } from 'node:crypto'
 import * as fs from 'node:fs/promises'
 import path from 'node:path'
 import { MAX_GLOBAL_HISTORY_FILES } from '@folio/protocol'
 import type { FileHistoryEntry, HistoryEdit, HistoryQuery, WorkspaceHistoryEntry } from '@folio/protocol'
+import { isPlainObject } from '@folio/shared'
+import { writePrivateFileAtomic } from '../fs/atomic-write.ts'
+import { isErrno } from '../fs/errno.ts'
+import { readAfterUpdates, updateFileExclusively } from '../fs/exclusive-update.ts'
 import { samePath, type WorkspaceRegistry } from './workspace-registry.ts'
 import { workspaceIdForRoot } from './workspace-switch.ts'
 
@@ -33,17 +36,14 @@ function emptyHistory(): HistoryFileData {
   }
 }
 
-const isPlain = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value)
-
 function parseHistory(text: string): HistoryFileData {
   const json: unknown = JSON.parse(text)
-  if (!isPlain(json) || json['version'] !== 1) throw new Error('history.json 版本或格式无法识别')
+  if (!isPlainObject(json) || json['version'] !== 1) throw new Error('history.json 版本或格式无法识别')
   const workspaces: WorkspaceHistoryEntry[] = []
   if (Array.isArray(json['workspaces'])) {
     for (const row of json['workspaces']) {
       if (
-        !isPlain(row)
+        !isPlainObject(row)
         || typeof row['workspaceId'] !== 'string'
         || typeof row['canonicalPath'] !== 'string'
         || typeof row['displayName'] !== 'string'
@@ -63,7 +63,7 @@ function parseHistory(text: string): HistoryFileData {
   if (Array.isArray(json['files'])) {
     for (const row of json['files']) {
       if (
-        !isPlain(row)
+        !isPlainObject(row)
         || typeof row['workspaceId'] !== 'string'
         || typeof row['relativePath'] !== 'string'
         || (row['kind'] !== 'markdown' && row['kind'] !== 'text' && row['kind'] !== 'video')
@@ -94,19 +94,6 @@ function parseHistory(text: string): HistoryFileData {
     files,
     appliedRequestIds,
   }
-}
-
-async function writeAtomic(file: string, text: string): Promise<void> {
-  await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 })
-  const temp = path.join(path.dirname(file), `.wb-hist-${randomBytes(6).toString('hex')}`)
-  try {
-    await fs.writeFile(temp, text, { flag: 'wx', mode: 0o600 })
-    await fs.rename(temp, file)
-  } catch (error) {
-    await fs.rm(temp, { force: true })
-    throw error
-  }
-  await fs.chmod(file, 0o600).catch(() => undefined)
 }
 
 function encodeCursor(revision: number, querySig: string, offset: number): string {
@@ -161,7 +148,6 @@ export class HistoryStore {
   readonly #platform: NodeJS.Platform
   readonly #now: () => number
   readonly #maxFiles: number
-  #queue: Promise<unknown> = Promise.resolve()
 
   constructor(options: {
     file: string
@@ -177,10 +163,13 @@ export class HistoryStore {
     this.#maxFiles = options.maxFiles ?? MAX_GLOBAL_HISTORY_FILES
   }
 
-  #enqueue<T>(work: () => Promise<T>): Promise<T> {
-    const run = this.#queue.then(work, work)
-    this.#queue = run.catch(() => undefined)
-    return run
+  async #read<T>(work: () => Promise<T>): Promise<T> {
+    await this.#migrateOnce()
+    return readAfterUpdates(this.#file, work)
+  }
+
+  #change<T>(work: () => Promise<T>): Promise<T> {
+    return updateFileExclusively(this.#file, work)
   }
 
   async #load(): Promise<{ data: HistoryFileData; corrupt: boolean; error?: string }> {
@@ -188,9 +177,8 @@ export class HistoryStore {
     try {
       raw = await fs.readFile(this.#file, 'utf8')
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-        const migrated = await this.#migrateOnce()
-        return { data: migrated, corrupt: false }
+      if (isErrno(error, 'ENOENT')) {
+        return { data: await this.#fromRegistry(), corrupt: false }
       }
       return { data: emptyHistory(), corrupt: false, error: (error as Error).message }
     }
@@ -203,8 +191,17 @@ export class HistoryStore {
     }
   }
 
-  /** One-time migration from `workspaces.json.recent` (never migrates `trusted` to avoid resurrecting forgotten paths). */
-  async #migrateOnce(): Promise<HistoryFileData> {
+  /** Writes the first `history.json` right away: `workspaces.json.recent` drops its oldest rows as more folders are opened. */
+  async #migrateOnce(): Promise<void> {
+    const missing = (): Promise<boolean> => fs.access(this.#file).then(() => false, (error: unknown) => isErrno(error, 'ENOENT'))
+    if (!(await missing())) return
+    await this.#change(async () => {
+      if (await missing()) await this.#save(await this.#fromRegistry())
+    })
+  }
+
+  /** `workspaces.json.recent` as a history. Never takes over `trusted`, to avoid resurrecting forgotten paths. */
+  async #fromRegistry(): Promise<HistoryFileData> {
     const data = emptyHistory()
     data.migratedFromRegistry = true
     const legacy = await this.#registry.read()
@@ -228,16 +225,15 @@ export class HistoryStore {
       data.lastActiveId = sorted[0]?.workspaceId ?? null
     }
     data.revision = 1
-    await writeAtomic(this.#file, `${JSON.stringify(data, null, 2)}\n`)
     return data
   }
 
   async #save(data: HistoryFileData): Promise<void> {
-    await writeAtomic(this.#file, `${JSON.stringify(data, null, 2)}\n`)
+    await writePrivateFileAtomic(this.#file, `${JSON.stringify(data, null, 2)}\n`)
   }
 
   async getSnapshot(): Promise<{ revision: number; lastActiveId: string | null; workspaces: WorkspaceHistoryEntry[]; files: FileHistoryEntry[]; corrupt: boolean; error?: string }> {
-    return this.#enqueue(async () => {
+    return this.#read(async () => {
       const loaded = await this.#load()
       return {
         revision: loaded.data.revision,
@@ -251,7 +247,7 @@ export class HistoryStore {
   }
 
   async getLastActiveWorkspace(): Promise<WorkspaceHistoryEntry | undefined> {
-    return this.#enqueue(async () => {
+    return this.#read(async () => {
       const loaded = await this.#load()
       if (loaded.corrupt || loaded.data.lastActiveId === null) return undefined
       return loaded.data.workspaces.find(w => w.workspaceId === loaded.data.lastActiveId)
@@ -260,7 +256,7 @@ export class HistoryStore {
 
   /** Lists workspaces or recent files with local metadata filtering and revision-bound cursor pagination. */
   async list(query: HistoryQuery): Promise<HistoryListResult> {
-    return this.#enqueue(async () => {
+    return this.#read(async () => {
       const loaded = await this.#load()
       const data = loaded.data
       const q = (query.q ?? '').trim().replaceAll('\\', '/').toLowerCase()
@@ -341,7 +337,7 @@ export class HistoryStore {
 
   /** Records a successful explicit workspace open/bind. Does NOT alter trust permissions. */
   async recordWorkspaceOpened(canonicalRoot: string): Promise<{ revision: number; workspaceId: string }> {
-    return this.#enqueue(async () => {
+    return this.#change(async () => {
       const loaded = await this.#load()
       if (loaded.corrupt) throw new HistoryCorruptError(loaded.error ?? 'history.json 已损坏，请先执行恢复')
       const data = loaded.data
@@ -381,7 +377,7 @@ export class HistoryStore {
     time?: number
     duration?: number
   }): Promise<{ revision: number }> {
-    return this.#enqueue(async () => {
+    return this.#change(async () => {
       const loaded = await this.#load()
       if (loaded.corrupt) throw new HistoryCorruptError(loaded.error ?? 'history.json 已损坏')
       const data = loaded.data
@@ -431,7 +427,7 @@ export class HistoryStore {
     time?: number
     duration?: number
   }): Promise<void> {
-    await this.#enqueue(async () => {
+    await this.#change(async () => {
       const loaded = await this.#load()
       if (loaded.corrupt) return
       const normRel = input.relativePath.replaceAll('\\', '/')
@@ -448,7 +444,7 @@ export class HistoryStore {
 
   /** Handles successful file or parent-directory rename inside the active workspace. */
   async syncRename(workspaceId: string, fromRel: string, toRel: string): Promise<{ revision: number; changed: boolean }> {
-    return this.#enqueue(async () => {
+    return this.#change(async () => {
       const loaded = await this.#load()
       if (loaded.corrupt) return { revision: loaded.data.revision, changed: false }
       const fromNorm = fromRel.replaceAll('\\', '/').replace(/\/+$/, '')
@@ -474,7 +470,7 @@ export class HistoryStore {
 
   /** Handles explicit deletion inside the active workspace (removes matching recent file entries). */
   async syncDelete(workspaceId: string, relPath: string): Promise<{ revision: number; changed: boolean }> {
-    return this.#enqueue(async () => {
+    return this.#change(async () => {
       const loaded = await this.#load()
       if (loaded.corrupt) return { revision: loaded.data.revision, changed: false }
       const target = relPath.replaceAll('\\', '/').replace(/\/+$/, '')
@@ -494,7 +490,7 @@ export class HistoryStore {
 
   /** Applies an atomic, revision-checked user edit from the Start page. */
   async applyEdit(edit: HistoryEdit, activeWorkspaceId?: string): Promise<{ revision: number; affectedPath?: string }> {
-    return this.#enqueue(async () => {
+    return this.#change(async () => {
       const loaded = await this.#load()
       if (loaded.corrupt) throw new HistoryCorruptError(loaded.error ?? 'history.json 已损坏，请先执行恢复')
       const data = loaded.data
@@ -570,7 +566,7 @@ export class HistoryStore {
 
   /** Backs up a corrupt `history.json` verbatim and initializes a clean empty file without reviving old cache. */
   async recoverCorrupt(): Promise<{ revision: number; backupPath?: string }> {
-    return this.#enqueue(async () => {
+    return this.#change(async () => {
       let backupPath: string | undefined
       try {
         await fs.access(this.#file)

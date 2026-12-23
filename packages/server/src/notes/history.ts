@@ -3,16 +3,21 @@ import * as fs from 'node:fs/promises'
 import * as os from 'node:os'
 import path from 'node:path'
 import type { NoteHistoryVersion } from '@folio/protocol'
-import { FOLIO_DIR, sha256Hex } from '@folio/shared'
-import { WorkspaceError, parseRelativePath } from '../workspace/workspace.ts'
+import { FOLIO_DIR, isPlainObject, sha256Hex } from '@folio/shared'
+import { TEMP_PREFIX } from '../fs/atomic-write.ts'
+import { assertNoSymlinkInside, writeFileInside, writeJsonInside } from '../fs/containment.ts'
+import { isErrno } from '../fs/errno.ts'
+import { KeyedQueue } from '../fs/keyed-queue.ts'
+import { WorkspaceError } from '../workspace/workspace.ts'
 import type { Workspace } from '../workspace/workspace.ts'
+import { normalizeNotePath } from './note-path.ts'
 
 const SAFE_ID_RE = /^[a-zA-Z0-9_-]{1,80}$/
 const HISTORY_BASE_REL = `${FOLIO_DIR}/notes/history`
 const TRANSACTIONS_BASE_REL = `${FOLIO_DIR}/notes/transactions`
 const DEFAULT_MAX_VERSIONS_PER_NOTE = 50
 const DEFAULT_MAX_AUTOSAVE_VERSIONS = 20
-const TEMP_PREFIX = '.folio-tmp-'
+const HISTORY_MESSAGES = { symlink: 'symlink is not allowed', outside: 'path leaves root' }
 
 export type NoteTransactionPhase = 'prepared' | 'assets_published' | 'markdown_written' | 'completed'
 
@@ -49,80 +54,11 @@ export interface NoteHistoryOptions {
   log?: (msg: string) => void
 }
 
-function isErrno(error: unknown, ...codes: string[]): boolean {
-  return error instanceof Error && 'code' in error && codes.includes(String((error as NodeJS.ErrnoException).code))
-}
-
 function assertSafeId(kind: string, value: string): string {
   if (!SAFE_ID_RE.test(value)) {
     throw new WorkspaceError('invalid_path', `invalid ${kind}: ${JSON.stringify(value.slice(0, 120))}`)
   }
   return value
-}
-
-function normalizeRel(relPath: string): string {
-  const segments = parseRelativePath(relPath)
-  if (segments.length === 0) {
-    throw new WorkspaceError('invalid_path', 'note path cannot be empty')
-  }
-  return segments.join('/')
-}
-
-function isInsideRoot(root: string, candidate: string): boolean {
-  const rel = path.relative(root, candidate)
-  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
-}
-
-async function assertNoSymlinkInside(root: string, relPath: string): Promise<string> {
-  const realRoot = await fs.realpath(root).catch(() => root)
-  const segments = relPath.split('/').filter(s => s.length > 0)
-  let current = realRoot
-  for (const segment of segments) {
-    current = path.join(current, segment)
-    const stat = await fs.lstat(current).catch((error: unknown) => {
-      if (isErrno(error, 'ENOENT')) return undefined
-      throw error
-    })
-    if (stat?.isSymbolicLink()) {
-      throw new WorkspaceError('outside_workspace', `symlink is not allowed: ${relPath}`)
-    }
-  }
-  const parent = path.dirname(current)
-  const realParent = await fs.realpath(parent).catch((error: unknown) => {
-    if (isErrno(error, 'ENOENT')) return undefined
-    throw error
-  })
-  if (realParent !== undefined && !isInsideRoot(realRoot, realParent)) {
-    throw new WorkspaceError('outside_workspace', `path leaves root: ${relPath}`)
-  }
-  return current
-}
-
-async function atomicWriteFile(root: string, relPath: string, data: Buffer): Promise<void> {
-  const realRoot = await fs.realpath(root).catch(() => root)
-  const target = await assertNoSymlinkInside(realRoot, relPath)
-  const dir = path.dirname(target)
-  await fs.mkdir(dir, { recursive: true })
-  const realDir = await fs.realpath(dir)
-  if (!isInsideRoot(realRoot, realDir)) {
-    throw new WorkspaceError('outside_workspace', `path leaves root: ${relPath}`)
-  }
-  const temp = path.join(realDir, `${TEMP_PREFIX}${randomBytes(12).toString('hex')}`)
-  let ownsTemp = false
-  try {
-    const handle = await fs.open(temp, 'wx', 0o600)
-    ownsTemp = true
-    try {
-      await handle.writeFile(data)
-      await handle.chmod(0o600)
-    } finally {
-      await handle.close()
-    }
-    await fs.rename(temp, target)
-    ownsTemp = false
-  } finally {
-    if (ownsTemp) await fs.rm(temp, { force: true }).catch(() => undefined)
-  }
 }
 
 function defaultDraftRoot(): string {
@@ -131,10 +67,6 @@ function defaultDraftRoot(): string {
     return path.join(stateHome, 'folio', 'note-drafts')
   }
   return path.join(os.homedir(), '.local', 'state', 'folio', 'note-drafts')
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
 function parseHistoryIndex(raw: unknown): NoteHistoryVersion[] {
@@ -211,7 +143,7 @@ export class NoteHistoryStore {
   readonly #workspaceId: string
   readonly #maxVersionsPerNote: number
   readonly #log: ((msg: string) => void) | undefined
-  readonly #queues = new Map<string, Promise<unknown>>()
+  readonly #queue = new KeyedQueue()
 
   constructor(workspace: Workspace, options?: NoteHistoryOptions) {
     this.#workspace = workspace
@@ -224,16 +156,6 @@ export class NoteHistoryStore {
     }
     this.#maxVersionsPerNote = maxVersions
     this.#log = options?.log
-  }
-
-  #enqueue<T>(key: string, fn: () => Promise<T>): Promise<T> {
-    const prev = this.#queues.get(key) ?? Promise.resolve()
-    const next = prev.then(fn, fn)
-    const tail = next.then(() => undefined, () => undefined)
-    this.#queues.set(key, tail)
-    return next.finally(() => {
-      if (this.#queues.get(key) === tail) this.#queues.delete(key)
-    })
   }
 
   #noteDirRel(noteId: string): string {
@@ -250,7 +172,7 @@ export class NoteHistoryStore {
 
   async #readIndex(noteId: string): Promise<NoteHistoryVersion[]> {
     const rel = this.#indexRel(noteId)
-    const target = await assertNoSymlinkInside(this.#workspace.root, rel)
+    const target = await assertNoSymlinkInside(this.#workspace.root, rel, HISTORY_MESSAGES)
     const text = await fs.readFile(target, 'utf8').catch((error: unknown) => {
       if (isErrno(error, 'ENOENT')) return undefined
       throw error
@@ -266,7 +188,7 @@ export class NoteHistoryStore {
 
   async #writeIndex(noteId: string, versions: NoteHistoryVersion[]): Promise<void> {
     const body: HistoryIndexFile = { schemaVersion: 1, versions }
-    await atomicWriteFile(this.#workspace.root, this.#indexRel(noteId), Buffer.from(`${JSON.stringify(body, null, 2)}\n`, 'utf8'))
+    await writeJsonInside(this.#workspace.root, this.#indexRel(noteId), body, HISTORY_MESSAGES)
   }
 
   async recordVersion(
@@ -277,8 +199,8 @@ export class NoteHistoryStore {
     label?: string,
   ): Promise<NoteHistoryVersion> {
     assertSafeId('noteId', noteId)
-    const normPath = normalizeRel(relPath)
-    return this.#enqueue(`history:${noteId}`, async () => {
+    const normPath = normalizeNotePath(relPath)
+    return this.#queue.run(`history:${noteId}`, async () => {
       const buf = Buffer.from(content, 'utf8')
       const digest = sha256Hex(buf)
       const versions = await this.#readIndex(noteId)
@@ -297,7 +219,7 @@ export class NoteHistoryStore {
         reason,
         ...(label !== undefined ? { label } : {}),
       }
-      await atomicWriteFile(this.#workspace.root, this.#versionRel(noteId, versionId), buf)
+      await writeFileInside(this.#workspace.root, this.#versionRel(noteId, versionId), buf, HISTORY_MESSAGES)
       const next = [meta, ...versions]
       const maxAutosaves = Math.min(DEFAULT_MAX_AUTOSAVE_VERSIONS, this.#maxVersionsPerNote)
       const kept: NoteHistoryVersion[] = []
@@ -321,7 +243,7 @@ export class NoteHistoryStore {
       }
       await this.#writeIndex(noteId, kept)
       for (const old of pruned) {
-        const oldTarget = await assertNoSymlinkInside(this.#workspace.root, this.#versionRel(noteId, old.versionId)).catch(() => undefined)
+        const oldTarget = await assertNoSymlinkInside(this.#workspace.root, this.#versionRel(noteId, old.versionId), HISTORY_MESSAGES).catch(() => undefined)
         if (oldTarget !== undefined) await fs.rm(oldTarget, { force: true }).catch(() => undefined)
       }
       return meta
@@ -330,19 +252,19 @@ export class NoteHistoryStore {
 
   async listVersions(noteId: string): Promise<NoteHistoryVersion[]> {
     assertSafeId('noteId', noteId)
-    return this.#enqueue(`history:${noteId}`, () => this.#readIndex(noteId))
+    return this.#queue.run(`history:${noteId}`, () => this.#readIndex(noteId))
   }
 
   async readVersion(noteId: string, versionId: string): Promise<{ meta: NoteHistoryVersion; content: string }> {
     assertSafeId('noteId', noteId)
     assertSafeId('versionId', versionId)
-    return this.#enqueue(`history:${noteId}`, async () => {
+    return this.#queue.run(`history:${noteId}`, async () => {
       const versions = await this.#readIndex(noteId)
       const meta = versions.find(entry => entry.versionId === versionId)
       if (meta === undefined) {
         throw new WorkspaceError('not_found', `history version not found: ${noteId}/${versionId}`)
       }
-      const target = await assertNoSymlinkInside(this.#workspace.root, this.#versionRel(noteId, versionId))
+      const target = await assertNoSymlinkInside(this.#workspace.root, this.#versionRel(noteId, versionId), HISTORY_MESSAGES)
       const content = await fs.readFile(target, 'utf8').catch((error: unknown) => {
         if (isErrno(error, 'ENOENT')) {
           throw new WorkspaceError('not_found', `history snapshot file missing: ${noteId}/${versionId}`)
@@ -355,9 +277,9 @@ export class NoteHistoryStore {
 
   async clearHistory(noteId: string): Promise<{ removed: number }> {
     assertSafeId('noteId', noteId)
-    return this.#enqueue(`history:${noteId}`, async () => {
+    return this.#queue.run(`history:${noteId}`, async () => {
       const versions = await this.#readIndex(noteId)
-      const dir = await assertNoSymlinkInside(this.#workspace.root, this.#noteDirRel(noteId))
+      const dir = await assertNoSymlinkInside(this.#workspace.root, this.#noteDirRel(noteId), HISTORY_MESSAGES)
       await fs.rm(dir, { recursive: true, force: true })
       return { removed: versions.length }
     })
@@ -376,8 +298,8 @@ export class NoteHistoryStore {
   }): Promise<{ savedAt: number }> {
     assertSafeId('windowId', input.windowId)
     assertSafeId('noteId', input.noteId)
-    const normPath = normalizeRel(input.path)
-    return this.#enqueue(`draft:${input.windowId}:${input.noteId}`, async () => {
+    const normPath = normalizeNotePath(input.path)
+    return this.#queue.run(`draft:${input.windowId}:${input.noteId}`, async () => {
       const savedAt = Date.now()
       const snapshot: NoteDraftSnapshot = {
         windowId: input.windowId,
@@ -387,18 +309,14 @@ export class NoteHistoryStore {
         text: input.text,
         savedAt,
       }
-      await atomicWriteFile(
-        this.#draftRootDir,
-        this.#draftRel(input.windowId, input.noteId),
-        Buffer.from(`${JSON.stringify(snapshot, null, 2)}\n`, 'utf8'),
-      )
+      await writeJsonInside(this.#draftRootDir, this.#draftRel(input.windowId, input.noteId), snapshot, HISTORY_MESSAGES)
       return { savedAt }
     })
   }
 
   async listDraftSnapshots(windowId?: string): Promise<NoteDraftSnapshot[]> {
     if (windowId !== undefined) assertSafeId('windowId', windowId)
-    const dir = await assertNoSymlinkInside(this.#draftRootDir, this.#workspaceId)
+    const dir = await assertNoSymlinkInside(this.#draftRootDir, this.#workspaceId, HISTORY_MESSAGES)
     const entries = await fs.readdir(dir, { withFileTypes: true }).catch((error: unknown) => {
       if (isErrno(error, 'ENOENT')) return []
       throw error
@@ -429,8 +347,8 @@ export class NoteHistoryStore {
   async clearDraftSnapshot(windowId: string, noteId: string): Promise<void> {
     assertSafeId('windowId', windowId)
     assertSafeId('noteId', noteId)
-    return this.#enqueue(`draft:${windowId}:${noteId}`, async () => {
-      const target = await assertNoSymlinkInside(this.#draftRootDir, this.#draftRel(windowId, noteId))
+    return this.#queue.run(`draft:${windowId}:${noteId}`, async () => {
+      const target = await assertNoSymlinkInside(this.#draftRootDir, this.#draftRel(windowId, noteId), HISTORY_MESSAGES)
       await fs.rm(target, { force: true }).catch((error: unknown) => {
         if (isErrno(error, 'ENOENT')) return
         throw error
@@ -445,7 +363,7 @@ export class NoteHistoryStore {
   async writeTransaction(tx: NoteTransactionRecord): Promise<void> {
     assertSafeId('txId', tx.txId)
     assertSafeId('noteId', tx.noteId)
-    const normPath = normalizeRel(tx.path)
+    const normPath = normalizeNotePath(tx.path)
     const record: NoteTransactionRecord = {
       txId: tx.txId,
       noteId: tx.noteId,
@@ -457,8 +375,8 @@ export class NoteHistoryStore {
       phase: tx.phase,
       createdAt: tx.createdAt,
     }
-    await this.#enqueue(`tx:${tx.txId}`, () =>
-      atomicWriteFile(this.#workspace.root, this.#txRel(tx.txId), Buffer.from(`${JSON.stringify(record, null, 2)}\n`, 'utf8')),
+    await this.#queue.run(`tx:${tx.txId}`, () =>
+      writeJsonInside(this.#workspace.root, this.#txRel(tx.txId), record, HISTORY_MESSAGES),
     )
   }
 
@@ -473,7 +391,7 @@ export class NoteHistoryStore {
     phase: string
     createdAt: number
   }>> {
-    const dir = await assertNoSymlinkInside(this.#workspace.root, TRANSACTIONS_BASE_REL)
+    const dir = await assertNoSymlinkInside(this.#workspace.root, TRANSACTIONS_BASE_REL, HISTORY_MESSAGES)
     const entries = await fs.readdir(dir, { withFileTypes: true }).catch((error: unknown) => {
       if (isErrno(error, 'ENOENT')) return []
       throw error
@@ -538,8 +456,8 @@ export class NoteHistoryStore {
 
   async removeTransaction(txId: string): Promise<void> {
     assertSafeId('txId', txId)
-    await this.#enqueue(`tx:${txId}`, async () => {
-      const target = await assertNoSymlinkInside(this.#workspace.root, this.#txRel(txId))
+    await this.#queue.run(`tx:${txId}`, async () => {
+      const target = await assertNoSymlinkInside(this.#workspace.root, this.#txRel(txId), HISTORY_MESSAGES)
       await fs.rm(target, { force: true }).catch((error: unknown) => {
         if (isErrno(error, 'ENOENT')) return
         throw error

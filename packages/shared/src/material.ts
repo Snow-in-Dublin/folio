@@ -1,11 +1,10 @@
 import { z } from 'zod'
 import { sha256Hex } from './sha256.ts'
 import {
-  subtitleCorrectionInputSchema,
   subtitleCorrectionOutputSchema,
   transcriptSegmentSchema,
 } from '@folio/protocol'
-import type { SubtitleCorrectionInput, SubtitleCorrectionOutput, TranscriptSegment } from '@folio/protocol'
+import type { SubtitleCorrectionOutput, TranscriptSegment } from '@folio/protocol'
 import { formatAnchor, isValidMaterialId, isWindowsReservedName, parseAnchor } from './anchor.ts'
 
 export type { TranscriptSegment }
@@ -405,10 +404,6 @@ export {
   subtitleCorrectionOutputSchema,
 } from '@folio/protocol'
 export type { SubtitleCorrectionInput, SubtitleCorrectionLine, SubtitleCorrectionOutput } from '@folio/protocol'
-
-export function parseSubtitleCorrectionInput(data: unknown, source?: string): SubtitleCorrectionInput {
-  return parseWith(subtitleCorrectionInputSchema, 'subtitle correction input', data, source)
-}
 
 export function parseSubtitleCorrectionOutput(data: unknown, source?: string): SubtitleCorrectionOutput {
   return parseWith(subtitleCorrectionOutputSchema, 'subtitle correction output', data, source)

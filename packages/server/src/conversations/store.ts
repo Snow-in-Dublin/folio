@@ -12,6 +12,10 @@ import {
   type ConversationState,
   type VideoBinding,
 } from '@folio/protocol'
+import { isPlainObject } from '@folio/shared'
+import { writePrivateFileAtomic } from '../fs/atomic-write.ts'
+import { isErrno } from '../fs/errno.ts'
+import { readAfterUpdates, updateFileExclusively } from '../fs/exclusive-update.ts'
 
 const INDEX_FILE = 'index.json'
 const CONVERSATIONS_DIR = 'conversations'
@@ -119,9 +123,6 @@ function emptyIndex(): ConversationIndexData {
   }
 }
 
-const isPlain = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value)
-
 function assertSafeWorkspaceId(workspaceId: string): void {
   if (!SAFE_WORKSPACE_ID.test(workspaceId)) {
     throw new ConversationValidationError('Invalid workspaceId')
@@ -201,7 +202,7 @@ function pickBinding(binding: VideoBinding): VideoBinding {
 
 function parseIndex(text: string): ConversationIndexData {
   const json: unknown = JSON.parse(text)
-  if (!isPlain(json) || json['version'] !== 1) {
+  if (!isPlainObject(json) || json['version'] !== 1) {
     throw new Error('index.json version or format unrecognized')
   }
   const revision = json['revision']
@@ -248,20 +249,6 @@ function parseIndex(text: string): ConversationIndexData {
     videoBindings,
     appliedRequestIds,
   }
-}
-
-async function writeAtomic(file: string, text: string): Promise<void> {
-  const dir = path.dirname(file)
-  await fs.mkdir(dir, { recursive: true, mode: 0o700 })
-  const temp = path.join(dir, `.wb-conv-${randomBytes(6).toString('hex')}`)
-  try {
-    await fs.writeFile(temp, text, { flag: 'wx', mode: 0o600 })
-    await fs.rename(temp, file)
-  } catch (error) {
-    await fs.rm(temp, { force: true })
-    throw error
-  }
-  await fs.chmod(file, 0o600).catch(() => undefined)
 }
 
 function encodeCursor(revision: number, querySig: string, offset: number): string {
@@ -342,7 +329,6 @@ export class ConversationStore {
   readonly #configDir: string
   readonly #now: () => number
   readonly #newId: () => string
-  readonly #queues = new Map<string, Promise<unknown>>()
   readonly #listeners = new Set<(workspaceId: string, revision: number) => void>()
 
   constructor(options: ConversationStoreOptions) {
@@ -370,18 +356,12 @@ export class ConversationStore {
     return path.join(this.#configDir, CONVERSATIONS_DIR, workspaceId, INDEX_FILE)
   }
 
-  #enqueue<T>(workspaceId: string, work: () => Promise<T>): Promise<T> {
-    assertSafeWorkspaceId(workspaceId)
-    const prev = this.#queues.get(workspaceId) ?? Promise.resolve()
-    const run = prev.then(work, work)
-    const tail = run.catch(() => undefined)
-    this.#queues.set(workspaceId, tail)
-    tail.finally(() => {
-      if (this.#queues.get(workspaceId) === tail) {
-        this.#queues.delete(workspaceId)
-      }
-    })
-    return run
+  #read<T>(workspaceId: string, work: () => Promise<T>): Promise<T> {
+    return readAfterUpdates(this.#indexFile(workspaceId), work)
+  }
+
+  #change<T>(workspaceId: string, work: () => Promise<T>): Promise<T> {
+    return updateFileExclusively(this.#indexFile(workspaceId), work)
   }
 
   async #load(workspaceId: string): Promise<{ data: ConversationIndexData; corrupt: boolean; error?: string }> {
@@ -390,7 +370,7 @@ export class ConversationStore {
     try {
       raw = await fs.readFile(file, 'utf8')
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      if (isErrno(error, 'ENOENT')) {
         return { data: emptyIndex(), corrupt: false }
       }
       throw error
@@ -407,7 +387,7 @@ export class ConversationStore {
   }
 
   async #save(workspaceId: string, data: ConversationIndexData): Promise<void> {
-    await writeAtomic(this.#indexFile(workspaceId), serializeIndex(data))
+    await writePrivateFileAtomic(this.#indexFile(workspaceId), serializeIndex(data))
   }
 
   async #mutate<T>(
@@ -415,7 +395,7 @@ export class ConversationStore {
     work: (data: ConversationIndexData) => Promise<{ result: T; changed: boolean }> | { result: T; changed: boolean },
   ): Promise<T> {
     let emittedRevision: number | undefined
-    const result = await this.#enqueue(workspaceId, async () => {
+    const result = await this.#change(workspaceId, async () => {
       const loaded = await this.#load(workspaceId)
       if (loaded.corrupt) {
         throw new ConversationCorruptError(loaded.error ?? 'conversations/index.json 已损坏，请先执行恢复')
@@ -628,7 +608,7 @@ export class ConversationStore {
     const q = (input.q ?? '').trim().replaceAll('\\', '/').toLowerCase()
     const querySig = JSON.stringify([q, limit])
 
-    return this.#enqueue(input.workspaceId, async () => {
+    return this.#read(input.workspaceId, async () => {
       const loaded = await this.#load(input.workspaceId)
       const data = loaded.data
       let offset = 0
@@ -840,7 +820,7 @@ export class ConversationStore {
     const toNorm = normalizeRelativePath(toRel, 'toRel')
 
     let emittedRevision: number | undefined
-    const result = await this.#enqueue(workspaceId, async () => {
+    const result = await this.#change(workspaceId, async () => {
       const loaded = await this.#load(workspaceId)
       if (loaded.corrupt) {
         return { revision: loaded.data.revision, changed: false }
@@ -879,7 +859,7 @@ export class ConversationStore {
     const target = normalizeRelativePath(relPath, 'relPath')
 
     let emittedRevision: number | undefined
-    const result = await this.#enqueue(workspaceId, async () => {
+    const result = await this.#change(workspaceId, async () => {
       const loaded = await this.#load(workspaceId)
       if (loaded.corrupt) {
         return { revision: loaded.data.revision, changed: false }
@@ -1023,7 +1003,7 @@ export class ConversationStore {
   /** Returns a single local conversation record, or `undefined` if missing or corrupt. */
   async get(workspaceId: string, conversationId: string): Promise<Conversation | undefined> {
     assertSafeWorkspaceId(workspaceId)
-    return this.#enqueue(workspaceId, async () => {
+    return this.#read(workspaceId, async () => {
       const loaded = await this.#load(workspaceId)
       if (loaded.corrupt) return undefined
       const conv = loaded.data.conversations.find(c => c.id === conversationId)
@@ -1034,7 +1014,7 @@ export class ConversationStore {
   /** Returns the video binding for `materialId`, or `undefined` if missing or corrupt. */
   async getBinding(workspaceId: string, materialId: string): Promise<VideoBinding | undefined> {
     assertSafeWorkspaceId(workspaceId)
-    return this.#enqueue(workspaceId, async () => {
+    return this.#read(workspaceId, async () => {
       const loaded = await this.#load(workspaceId)
       if (loaded.corrupt) return undefined
       const binding = loaded.data.videoBindings.find(b => b.materialId === materialId)
@@ -1046,7 +1026,7 @@ export class ConversationStore {
   async recoverCorrupt(workspaceId: string): Promise<{ revision: number; backupPath?: string }> {
     assertSafeWorkspaceId(workspaceId)
     let emittedRevision: number | undefined
-    const result = await this.#enqueue(workspaceId, async () => {
+    const result = await this.#change(workspaceId, async () => {
       const file = this.#indexFile(workspaceId)
       let backupPath: string | undefined
       try {

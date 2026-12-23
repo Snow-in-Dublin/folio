@@ -19,6 +19,7 @@ import { workspaceIdForRoot } from '../src/workspace/workspace-switch.ts'
 // contract simulator — real Codex/agy inference is verified separately.
 
 const dirs: string[] = []
+const services: NotesService[] = []
 const makeTemp = async (prefix: string) => {
   const dir = await mkdtemp(join(tmpdir(), prefix))
   dirs.push(dir)
@@ -80,10 +81,16 @@ function createHarness(
     getGeneration: () => 1,
     ...(opts.runPrompt === undefined ? {} : { runPrompt: opts.runPrompt }),
   })
+  services.push(notes)
   return { materials, reviews, learning, notes, stamp, host }
 }
 
 afterEach(async () => {
+  // Jobs still write their records after a test has seen their result.
+  for (const notes of services.splice(0)) {
+    notes.close()
+    await notes.flush()
+  }
   while (dirs.length > 0) await rm(dirs.pop() as string, { recursive: true, force: true })
 })
 

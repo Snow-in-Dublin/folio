@@ -7,7 +7,7 @@ import { isDuplicate, signatureDistance } from '../src/media.ts'
 import { numberOrUndefined, normalizeProbe, parseFrameRate } from '../src/probe.ts'
 import { DEFAULT_PIPELINE_PRESET, hashStage } from '../src/preset.ts'
 import { sampleTimes } from '../src/frames-plan.ts'
-import { windowText } from '../src/subtitles.ts'
+import { pickEmbeddedStream, windowText } from '../src/subtitles.ts'
 import type { PipelinePreset } from '../src/types.ts'
 
 describe('windowText', () => {
@@ -170,6 +170,19 @@ describe('normalizeProbe', () => {
     expect(probe.durationSource).toBe('format')
     expect(probe.subtitles.map(stream => stream.index)).toEqual([2, 3])
     expect(probe.subtitles[1]?.default).toBe(true)
+  })
+
+  it('recognises the three-letter language codes containers use when it ranks subtitle streams', () => {
+    const pick = (languages: string[], preferred: string[]) => pickEmbeddedStream(normalizeProbe({
+      format: { duration: '1', format_name: 'matroska,webm' },
+      streams: languages.map((language, index) => ({ codec_type: 'subtitle', codec_name: 'subrip', index, tags: { language } })),
+    }), preferred)
+    const preferred = DEFAULT_PIPELINE_PRESET.params.preferredLanguages ?? []
+    expect(pick(['eng', 'chi'], preferred)).toBe(1)
+    expect(pick(['eng', 'zho'], preferred)).toBe(1)
+    expect(pick(['eng', 'zh-TW'], preferred)).toBe(1)
+    expect(pick(['chi', 'jpn', 'eng'], ['en', 'ja'])).toBe(2)
+    expect(pick(['fre', 'ger'], preferred)).toBe(0)
   })
 
   it('accepts audio only', () => {

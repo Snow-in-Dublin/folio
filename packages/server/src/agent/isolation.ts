@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process'
 import { existsSync, mkdirSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
+import { isSameOrInside } from '../fs/containment.ts'
 
 export interface IsolationProbeResult {
   readonly supported: boolean
@@ -64,14 +65,11 @@ function canonicalOrResolve(target: string): string {
   }
 }
 
-function isSameOrInside(child: string, parent: string): boolean {
-  const rel = path.relative(canonicalOrResolve(parent), canonicalOrResolve(child))
-  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
-}
-
-function isLexicallySameOrInside(child: string, parent: string): boolean {
-  const rel = path.relative(path.resolve(parent), path.resolve(child))
-  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
+/** True when one of the two directories contains the other, or both are the same, after resolving symlinks. */
+function realPathsOverlap(a: string, b: string): boolean {
+  const realA = canonicalOrResolve(a)
+  const realB = canonicalOrResolve(b)
+  return isSameOrInside(realA, realB) || isSameOrInside(realB, realA)
 }
 
 /**
@@ -97,8 +95,8 @@ export function collectDriverReadOnlyPaths(
     if (
       resolved === '/' ||
       resolved === home ||
-      isLexicallySameOrInside(resolved, '/usr') ||
-      isLexicallySameOrInside(resolved, '/etc')
+      isSameOrInside('/usr', resolved) ||
+      isSameOrInside('/etc', resolved)
     ) {
       return
     }
@@ -128,7 +126,7 @@ export function collectDriverReadOnlyPaths(
   const sorted = [...candidates].sort((a, b) => a.length - b.length || a.localeCompare(b))
   const out: string[] = []
   for (const dir of sorted) {
-    if (out.some(parent => isLexicallySameOrInside(dir, parent))) continue
+    if (out.some(parent => isSameOrInside(parent, dir))) continue
     out.push(dir)
   }
   return out
@@ -152,7 +150,7 @@ export function resolveDriverWritableDirs(
     if (candidate === undefined || candidate.trim() === '') return
     const resolved = path.resolve(candidate)
     if (!realDirExists(resolved)) return
-    if (workspaceRoot !== undefined && (isSameOrInside(resolved, workspaceRoot) || isSameOrInside(workspaceRoot, resolved))) return
+    if (workspaceRoot !== undefined && realPathsOverlap(resolved, workspaceRoot)) return
     if (resolved === path.resolve(realHome) || resolved === '/' || resolved === path.resolve(writableHomeDir)) return
     if (!extraWritableDirs.includes(resolved)) extraWritableDirs.push(resolved)
   }
@@ -286,13 +284,13 @@ export function verifyReadOnlyWorkspaceMount(
 export function buildBwrapLaunch(options: IsolationLaunchOptions): WrappedLaunch {
   const ws = options.workspaceRoot !== undefined ? path.resolve(options.workspaceRoot) : undefined
   const home = path.resolve(options.writableHomeDir)
-  if (ws !== undefined && (isSameOrInside(home, ws) || isSameOrInside(ws, home))) {
+  if (ws !== undefined && realPathsOverlap(home, ws)) {
     throw new Error('isolation error: writableHomeDir must not overlap workspaceRoot')
   }
   const extraWritable = (options.extraWritableDirs ?? []).map(d => path.resolve(d))
   if (ws !== undefined) {
     for (const dir of extraWritable) {
-      if (isSameOrInside(dir, ws) || isSameOrInside(ws, dir)) {
+      if (realPathsOverlap(dir, ws)) {
         throw new Error(`isolation error: writable directory ${dir} must not overlap workspaceRoot`)
       }
     }
@@ -325,7 +323,7 @@ export function buildBwrapLaunch(options: IsolationLaunchOptions): WrappedLaunch
   )
   for (const resolved of sortedRo) {
     if (!realDirExists(resolved)) continue
-    if (mountedRo.some(parent => isLexicallySameOrInside(resolved, parent))) continue
+    if (mountedRo.some(parent => isSameOrInside(parent, resolved))) continue
     mountedRo.push(resolved)
     args.push('--ro-bind', resolved, resolved)
   }

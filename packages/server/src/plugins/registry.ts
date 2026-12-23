@@ -1,4 +1,3 @@
-import { randomBytes } from 'node:crypto'
 import * as fs from 'node:fs/promises'
 import path from 'node:path'
 import {
@@ -10,6 +9,11 @@ import type {
   PluginLoadError,
   PluginManifest,
 } from '@folio/plugin-sdk'
+import { isPlainObject } from '@folio/shared'
+import { writePrivateFileAtomic } from '../fs/atomic-write.ts'
+import { isSameOrInside } from '../fs/containment.ts'
+import { isErrno } from '../fs/errno.ts'
+import { updateFileExclusively } from '../fs/exclusive-update.ts'
 import { userConfigDir } from '../settings/settings-store.ts'
 
 export interface InstalledPluginEntry {
@@ -45,24 +49,6 @@ const EMPTY_REGISTRY: PluginRegistryFile = {
   installs: [],
 }
 
-function insideDir(root: string, target: string): boolean {
-  const rel = path.relative(root, target)
-  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
-}
-
-async function writeAtomic(file: string, content: string): Promise<void> {
-  await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 })
-  const temp = path.join(path.dirname(file), `.wb-plugin-${randomBytes(6).toString('hex')}`)
-  try {
-    await fs.writeFile(temp, content, { flag: 'wx', mode: 0o600 })
-    await fs.rename(temp, file)
-  } catch (error) {
-    await fs.rm(temp, { force: true })
-    throw error
-  }
-  await fs.chmod(file, 0o600).catch(() => undefined)
-}
-
 export function pluginsConfigPath(configDir = userConfigDir()): string {
   return path.join(configDir, 'plugins.json')
 }
@@ -79,7 +65,7 @@ export function resolveSafePluginEntry(pluginRoot: string, relativeEntry: string
   if (relativeEntry.startsWith('/') || relativeEntry.includes('\\') || relativeEntry.includes('\0')) return null
   if (relativeEntry.split('/').includes('..')) return null
   const candidate = path.resolve(pluginRoot, relativeEntry)
-  if (!insideDir(pluginRoot, candidate)) return null
+  if (!isSameOrInside(pluginRoot, candidate)) return null
   return candidate
 }
 
@@ -94,7 +80,7 @@ export async function readRealPluginEntry(pluginRoot: string, relativeEntry: str
   } catch {
     return null
   }
-  if (!insideDir(realRoot, realTarget)) return null
+  if (!isSameOrInside(realRoot, realTarget)) return null
   const info = await fs.stat(realTarget).catch(() => undefined)
   return info?.isFile() === true ? realTarget : null
 }
@@ -131,9 +117,7 @@ export async function readPluginManifestFromDir(dir: string): Promise<{ manifest
   return { manifest, realDir }
 }
 
-function sanitizeRegistry(raw: unknown): PluginRegistryFile {
-  if (typeof raw !== 'object' || raw === null) return structuredClone(EMPTY_REGISTRY)
-  const v = raw as Record<string, unknown>
+function sanitizeRegistry(v: Record<string, unknown>): PluginRegistryFile {
   const strList = (field: unknown): string[] =>
     Array.isArray(field) ? [...new Set(field.filter((x): x is string => typeof x === 'string' && PLUGIN_ID_RE.test(x)))] : []
   const installs: InstalledPluginEntry[] = []
@@ -174,6 +158,25 @@ function sanitizeRegistry(raw: unknown): PluginRegistryFile {
   }
 }
 
+/** `undefined` when the file does not exist. Anything else that is not a JSON object throws, so a caller never overwrites it. */
+async function readJsonObject(file: string): Promise<Record<string, unknown> | undefined> {
+  let text: string
+  try {
+    text = await fs.readFile(file, 'utf8')
+  } catch (error) {
+    if (isErrno(error, 'ENOENT')) return undefined
+    throw error
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    parsed = undefined
+  }
+  if (!isPlainObject(parsed)) throw new Error(`${path.basename(file)} 已损坏，请修复或删除后重试：${file}`)
+  return parsed
+}
+
 export class PluginRegistryStore {
   readonly configDir: string
   readonly file: string
@@ -187,40 +190,45 @@ export class PluginRegistryStore {
     this.dataDir = pluginDataDir(this.configDir)
   }
 
+  /** Throws when the file exists but cannot be read as a registry. */
   async read(): Promise<PluginRegistryFile> {
-    try {
-      const text = await fs.readFile(this.file, 'utf8')
-      return sanitizeRegistry(JSON.parse(text))
-    } catch {
-      return structuredClone(EMPTY_REGISTRY)
-    }
+    const raw = await readJsonObject(this.file)
+    return raw === undefined ? structuredClone(EMPTY_REGISTRY) : sanitizeRegistry(raw)
   }
 
-  async write(next: PluginRegistryFile): Promise<void> {
-    await writeAtomic(this.file, `${JSON.stringify(next, null, 2)}\n`)
+  /** Applies `mutate` to the registry currently on disk and returns what was written. Nothing is written when it throws. */
+  update(mutate: (registry: PluginRegistryFile) => void): Promise<PluginRegistryFile> {
+    return updateFileExclusively(this.file, async () => {
+      const registry = await this.read()
+      mutate(registry)
+      await writePrivateFileAtomic(this.file, `${JSON.stringify(registry, null, 2)}\n`)
+      return registry
+    })
   }
 
-  async readPluginData(pluginId: string): Promise<Record<string, unknown>> {
-    if (!PLUGIN_ID_RE.test(pluginId)) return {}
-    const target = path.join(this.dataDir, `${pluginId}.json`)
-    try {
-      const text = await fs.readFile(target, 'utf8')
-      const parsed = JSON.parse(text) as unknown
-      return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
-        ? (parsed as Record<string, unknown>)
-        : {}
-    } catch {
-      return {}
-    }
-  }
-
-  async writePluginData(pluginId: string, data: Record<string, unknown>): Promise<void> {
+  #dataFile(pluginId: string): string {
     if (!PLUGIN_ID_RE.test(pluginId)) throw new Error(`invalid plugin id: ${pluginId}`)
-    const serialized = `${JSON.stringify(data, null, 2)}\n`
-    if (Buffer.byteLength(serialized, 'utf8') > 512 * 1024) {
-      throw new Error('插件存储超过 512 KB 上限')
-    }
-    await writeAtomic(path.join(this.dataDir, `${pluginId}.json`), serialized)
+    return path.join(this.dataDir, `${pluginId}.json`)
+  }
+
+  /** Stored values by key, on a null prototype so that no key collides with an inherited member. */
+  async readPluginData(pluginId: string): Promise<Record<string, unknown>> {
+    const data = Object.create(null) as Record<string, unknown>
+    return Object.assign(data, await readJsonObject(this.#dataFile(pluginId)))
+  }
+
+  /** Applies `mutate` to the data currently on disk. Nothing is written when it throws. */
+  updatePluginData(pluginId: string, mutate: (data: Record<string, unknown>) => void): Promise<void> {
+    const file = this.#dataFile(pluginId)
+    return updateFileExclusively(file, async () => {
+      const data = await this.readPluginData(pluginId)
+      mutate(data)
+      const serialized = `${JSON.stringify(data, null, 2)}\n`
+      if (Buffer.byteLength(serialized, 'utf8') > 512 * 1024) {
+        throw new Error('插件存储超过 512 KB 上限')
+      }
+      await writePrivateFileAtomic(file, serialized)
+    })
   }
 
   async discover(

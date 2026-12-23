@@ -1,4 +1,3 @@
-import { randomBytes } from 'node:crypto'
 import * as fs from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path from 'node:path'
@@ -10,6 +9,7 @@ import {
   constrainWorkspaceSettings,
   deepMerge,
   effectivePrivacy,
+  isPlainObject,
   mergeSettings,
   parseSettings,
   settingsSchema,
@@ -17,6 +17,11 @@ import {
   stringifySettings,
 } from '@folio/shared'
 import type { PrivacySettings, Settings } from '@folio/shared'
+import { writePrivateFileAtomic } from '../fs/atomic-write.ts'
+import { corruptNameOf, setCorruptFileAside } from '../fs/corrupt-file.ts'
+import { isErrno } from '../fs/errno.ts'
+import { updateFileExclusively } from '../fs/exclusive-update.ts'
+import { KeyedQueue } from '../fs/keyed-queue.ts'
 import { splitCommandLine } from '../app/config.ts'
 import type { BackendCommand } from '../app/config.ts'
 import type { BackendCommandSource, SettingsError, SettingsScope, SettingsView } from './settings-types.ts'
@@ -43,9 +48,6 @@ interface LoadedFile {
 }
 
 const EMPTY_FILE: LoadedFile = { settings: EMPTY_SETTINGS, raw: {} }
-
-const isPlain = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value)
 
 function redactAsrSecrets(settings: Settings): Settings {
   if (settings.asr?.apiKey === undefined) return settings
@@ -112,7 +114,7 @@ async function readFile(file: string): Promise<LoadedFile> {
   try {
     text = await fs.readFile(file, 'utf8')
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { ...EMPTY_FILE }
+    if (isErrno(error, 'ENOENT')) return { ...EMPTY_FILE }
     return { ...EMPTY_FILE, error: error instanceof Error ? error.message : String(error) }
   }
   try {
@@ -122,21 +124,6 @@ async function readFile(file: string): Promise<LoadedFile> {
     const message = error instanceof SettingsParseError ? error.message : error instanceof Error ? error.message : String(error)
     return { ...EMPTY_FILE, error: message }
   }
-}
-
-/** Writes YAML atomically and makes the file readable only by its owner. */
-async function writePrivateYaml(file: string, value: Record<string, unknown>): Promise<void> {
-  await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 })
-  const temp = path.join(path.dirname(file), `.folio-tmp-${randomBytes(6).toString('hex')}`)
-  const text = stringifySettings(value)
-  try {
-    await fs.writeFile(temp, text, { flag: 'wx', mode: 0o600 })
-    await fs.rename(temp, file)
-  } catch (error) {
-    await fs.rm(temp, { force: true })
-    throw error
-  }
-  await fs.chmod(file, 0o600)
 }
 
 /**
@@ -171,6 +158,7 @@ export class SettingsStore {
   /** `agy` path explicitly chosen on CLI or `FOLIO_AGY_PATH`. */
   readonly #cliAgyPath: string | undefined
   readonly #fallback: Pick<BackendCommand, 'command' | 'args'>
+  readonly #queue = new KeyedQueue()
   #applied: AppliedBackend | undefined
   /** Constraint errors from the latest `set`, until `view()` collects them. */
   #pendingErrors: SettingsError[] = []
@@ -218,7 +206,10 @@ export class SettingsStore {
 
   async #readWorkspace(): Promise<LoadedFile> {
     // An untrusted folder's settings.yml is not read: it must not change tools, roles or privacy.
-    if (!this.#trustWorkspace) return { ...EMPTY_FILE }
+    return this.#trustWorkspace ? this.#readWorkspaceFile() : { ...EMPTY_FILE }
+  }
+
+  async #readWorkspaceFile(): Promise<LoadedFile> {
     try {
       const file = await this.#workspace.read(SETTINGS_FILE)
       const { settings, raw } = parseSettings(file.content)
@@ -333,35 +324,45 @@ export class SettingsStore {
     if (scope === 'workspace' && patch.asr !== undefined) {
       throw new SettingsRejectedError('工作区设置不能配置语音转录 API 或密钥，请在用户设置里配置')
     }
-    if (scope === 'workspace') {
-      const { user } = await this.load()
-      const current = await this.#readWorkspace()
-      const merged = settingsSchema.parse(deepMerge(current.settings, patch))
-      const { settings: kept, errors } = constrainWorkspaceSettings(merged, user.settings)
-      this.#pendingErrors = errors.map(message => ({ scope: 'workspace' as const, message }))
-      const next = applySettingsPatch(current.error === undefined ? current.raw : {}, patch)
-      const dropped = (group: string, key: string, allowed: boolean): void => {
-        if (allowed) return
-        const record = next[group]
-        if (isPlain(record)) delete record[key]
-      }
-      if (patch.toolPolicy !== undefined) {
-        for (const tool of Object.keys(patch.toolPolicy)) dropped('toolPolicy', tool, kept.toolPolicy?.[tool] !== undefined)
-      }
-      if (patch.privacy !== undefined) {
-        if (patch.privacy.sessionLog !== undefined) dropped('privacy', 'sessionLog', kept.privacy?.sessionLog !== undefined)
-        if (patch.privacy.pluginInventory !== undefined) dropped('privacy', 'pluginInventory', kept.privacy?.pluginInventory !== undefined)
-      }
-      if (patch.ai !== undefined) delete next['ai']
-      await this.#workspace.write(SETTINGS_FILE, stringifySettings(next), { createDirs: true })
+    return this.#queue.run('set', async () => {
+      if (scope === 'workspace') await this.#setWorkspace(patch)
+      else await updateFileExclusively(this.#userFile, () => this.#setUser(patch))
       const view = await this.view()
       this.#pendingErrors = []
       return view
-    } else {
-      const current = await readFile(this.#userFile)
-      const next = applySettingsPatch(current.error === undefined ? current.raw : {}, patch)
-      await writePrivateYaml(this.#userFile, next)
+    })
+  }
+
+  async #setUser(patch: Settings): Promise<void> {
+    const current = await readFile(this.#userFile)
+    const next = applySettingsPatch(current.raw, patch)
+    // Settings can hold an API key and hand-written keys: an unusable file is kept, not overwritten.
+    if (current.error !== undefined) await setCorruptFileAside(this.#userFile)
+    await writePrivateFileAtomic(this.#userFile, stringifySettings(next))
+  }
+
+  async #setWorkspace(patch: Settings): Promise<void> {
+    const user = await readFile(this.#userFile)
+    // Read even in an untrusted folder: its keys do not count there, but a write must keep them.
+    const current = await this.#readWorkspaceFile()
+    const merged = settingsSchema.parse(deepMerge(current.settings, patch))
+    const { settings: kept, errors } = constrainWorkspaceSettings(merged, user.settings)
+    this.#pendingErrors = errors.map(message => ({ scope: 'workspace' as const, message }))
+    const next = applySettingsPatch(current.raw, patch)
+    const dropped = (group: string, key: string, allowed: boolean): void => {
+      if (allowed) return
+      const record = next[group]
+      if (isPlainObject(record)) delete record[key]
     }
-    return this.view()
+    if (patch.toolPolicy !== undefined) {
+      for (const tool of Object.keys(patch.toolPolicy)) dropped('toolPolicy', tool, kept.toolPolicy?.[tool] !== undefined)
+    }
+    if (patch.privacy !== undefined) {
+      if (patch.privacy.sessionLog !== undefined) dropped('privacy', 'sessionLog', kept.privacy?.sessionLog !== undefined)
+      if (patch.privacy.pluginInventory !== undefined) dropped('privacy', 'pluginInventory', kept.privacy?.pluginInventory !== undefined)
+    }
+    if (patch.ai !== undefined) delete next['ai']
+    if (current.error !== undefined) await this.#workspace.rename(SETTINGS_FILE, corruptNameOf(SETTINGS_FILE))
+    await this.#workspace.write(SETTINGS_FILE, stringifySettings(next), { createDirs: true })
   }
 }

@@ -1,7 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { execFile } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -10,6 +9,7 @@ import { MaterialStore } from '../src/media/materials.ts'
 import { AiBackend } from '../src/agent/ai-backend.ts'
 import { Workspace } from '../src/workspace/workspace.ts'
 import { workspaceStampSchema } from '../src/gateway.ts'
+import { realTempDir } from './fs-fixtures.ts'
 import { barrier, BROKEN_BACKEND, deferred, isType, startTestServer } from './helpers.ts'
 import type { TestServer } from './helpers.ts'
 
@@ -29,7 +29,7 @@ async function up(options: Parameters<typeof startTestServer>[0] = {}): Promise<
 }
 
 async function tempDir(prefix: string): Promise<string> {
-  const dir = await realpath(await mkdtemp(join(tmpdir(), prefix)))
+  const dir = await realTempDir(prefix)
   extras.push(dir)
   return dir
 }

@@ -4,6 +4,7 @@ import path from 'node:path'
 import { searchIndex } from '@folio/pipeline'
 import type { FileCandidateKind, SearchHit } from '@folio/protocol'
 import { sha256Hex } from '@folio/shared'
+import { isErrno } from '../fs/errno.ts'
 import { MaterialStoreError } from '../media/materials.ts'
 import type { MaterialStore } from '../media/materials.ts'
 import { WorkspaceError, parseRelativePath } from '../workspace/workspace.ts'
@@ -56,10 +57,6 @@ export interface WorkspaceSearchResult {
 
 function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === 'AbortError'
-}
-
-function isErrno(error: unknown, ...codes: string[]): boolean {
-  return error instanceof Error && 'code' in error && codes.includes(String((error as NodeJS.ErrnoException).code))
 }
 
 function isSearchableDiskKind(kind: FileCandidateKind): boolean {

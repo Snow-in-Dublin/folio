@@ -10,7 +10,6 @@ import {
   MaterialParseError,
   MaterialVersionError,
   chunkFile,
-  detectSubtitleFormat,
   emptyManifest,
   emptyMaterialsRegistry,
   frameFile,
@@ -27,7 +26,6 @@ import {
   parseMaterialManifest,
   parseMaterialsRegistry,
   parseOutline,
-  parseSubtitles,
   parseTranscript,
   sha256Hex,
 } from '@folio/shared'
@@ -44,12 +42,13 @@ import type {
   PipelineStage,
   Transcript,
 } from '@folio/shared'
-import type { SubtitleFormat } from '@folio/shared'
+import { isStrictlyInside } from '../fs/containment.ts'
+import { corruptNameOf } from '../fs/corrupt-file.ts'
+import { isErrno } from '../fs/errno.ts'
 import { MaterialStoreError, withFileLock } from '../workspace/file-lock.ts'
 import { sniffContainer } from '@folio/pipeline'
 import { WorkspaceError } from '../workspace/workspace.ts'
 import type { Workspace } from '../workspace/workspace.ts'
-import { SUBTITLE_MAX_BYTES, readSubtitleFile, subtitleFormatOf } from './subtitle-encoding.ts'
 
 export { MaterialStoreError } from '../workspace/file-lock.ts'
 export { readSubtitleFile, subtitleFormatOf } from './subtitle-encoding.ts'
@@ -102,7 +101,6 @@ const STAGE_RESET: Record<PipelineStage, { files: readonly (keyof typeof MATERIA
 
 /** `frames.json` and `index.json` can exceed the browser write limit. */
 const LARGE_ARTIFACT_MAX_BYTES = 64 * 1024 * 1024
-const LARGE_ARTIFACTS = new Set<keyof typeof MATERIAL_FILES>(['framesIndex', 'index'])
 
 interface FingerprintCacheEntry {
   size: number
@@ -1251,8 +1249,7 @@ export class MaterialStore {
 
   /** Renames a corrupt registry aside and replaces it with an empty one. */
   async #quarantine(error: unknown): Promise<MaterialsRegistry> {
-    const stampName = new Date().toISOString().replace(/[:.]/g, '-')
-    const aside = `${MATERIALS_REGISTRY_FILE}.corrupt-${stampName}`
+    const aside = corruptNameOf(MATERIALS_REGISTRY_FILE)
     try {
       await this.workspace.rename(MATERIALS_REGISTRY_FILE, aside)
     } catch (renameError) {
@@ -1276,12 +1273,9 @@ export class MaterialStore {
     if (this.#readOnly) throw new MaterialStoreError('read_only', this.registryError ?? REGISTRY_NEWER)
   }
 
-  /** True when the real path is inside the real `.folio` directory, case-insensitively. */
+  /** True when the real path is inside the real `.folio` directory. */
   async #realInsideWorkbench(real: string): Promise<boolean> {
-    const root = await realWorkbench(this.workspace.root)
-    const relative = path.relative(root, real)
-    if (relative === '' || relative.startsWith(`..${path.sep}`) || relative === '..' || path.isAbsolute(relative)) return false
-    return true
+    return isStrictlyInside(await realWorkbench(this.workspace.root), real)
   }
 
   #run<T>(op: () => Promise<T>): Promise<T> {
@@ -1303,10 +1297,6 @@ function sameStamp(cached: RegistryStamp | undefined, disk: RegistryStamp | unde
 
 function isThenable(value: unknown): boolean {
   return typeof value === 'object' && value !== null && typeof (value as { then?: unknown }).then === 'function'
-}
-
-function isErrno(error: unknown, ...codes: string[]): boolean {
-  return error instanceof Error && 'code' in error && codes.includes(String((error as NodeJS.ErrnoException).code))
 }
 
 function isAccessError(error: unknown): boolean {

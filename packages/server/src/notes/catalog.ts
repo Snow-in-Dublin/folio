@@ -1,20 +1,23 @@
 import { randomBytes } from 'node:crypto'
-import type { Stats } from 'node:fs'
 import * as fs from 'node:fs/promises'
 import path from 'node:path'
 import { MAX_COMPANION_DOCS } from '@folio/protocol'
 import type { NoteBindingView, NoteSearchRow } from '@folio/protocol'
-import { FOLIO_DIR, sha256Hex } from '@folio/shared'
-import { WorkspaceError, parseRelativePath } from '../workspace/workspace.ts'
+import { FOLIO_DIR, isPlainObject, sha256Hex } from '@folio/shared'
+import { assertNoSymlinkInside, writeJsonInside } from '../fs/containment.ts'
+import { isErrno } from '../fs/errno.ts'
+import { fileStampOf, sameFileStamp } from '../fs/file-stamp.ts'
+import type { FileStamp } from '../fs/file-stamp.ts'
+import { WorkspaceError } from '../workspace/workspace.ts'
 import type { Workspace, WorkspaceErrorCode } from '../workspace/workspace.ts'
+import { MARKDOWN_EXT_RE, normalizeNotePath, noteTitleOf } from './note-path.ts'
 
 const CATALOG_REL = `${FOLIO_DIR}/notes/catalog.json`
 const CATALOG_SCHEMA_VERSION = 1
 const LIST_PAGE_LIMIT = 2000
 const DEFAULT_SEARCH_LIMIT = 50
 const MAX_SEARCH_LIMIT = 500
-const MARKDOWN_EXT_RE = /\.(?:md|markdown)$/i
-const TEMP_PREFIX = '.folio-tmp-'
+const METADATA_MESSAGES = { symlink: 'symlink is not allowed for note metadata', outside: 'note metadata leaves workspace' }
 
 export interface NoteCatalogDoc {
   docId: string
@@ -40,14 +43,6 @@ interface NoteCatalogFile {
   bindings: Record<string, NoteCatalogBinding>
 }
 
-interface CatalogStamp {
-  dev: number
-  ino: number
-  size: number
-  mtimeMs: number
-  ctimeMs: number
-}
-
 export interface NoteCatalogOptions {
   log?: (msg: string) => void
 }
@@ -61,98 +56,9 @@ function emptyCatalog(): NoteCatalogFile {
   }
 }
 
-function isErrno(error: unknown, ...codes: string[]): boolean {
-  return error instanceof Error && 'code' in error && codes.includes(String((error as NodeJS.ErrnoException).code))
-}
-
-function sameStamp(a: CatalogStamp | undefined, b: CatalogStamp | undefined): boolean {
-  if (a === undefined || b === undefined) return a === b
-  return a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs
-}
-
-function stampOf(stat: Stats): CatalogStamp {
-  return { dev: stat.dev, ino: stat.ino, size: stat.size, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs }
-}
-
-function normalizeRel(relPath: string): string {
-  const segments = parseRelativePath(relPath)
-  if (segments.length === 0) {
-    throw new WorkspaceError('invalid_path', 'note path cannot be empty')
-  }
-  return segments.join('/')
-}
-
-function titleOf(relPath: string): string {
-  const base = path.posix.basename(relPath)
-  const stripped = base.replace(MARKDOWN_EXT_RE, '')
-  return stripped.length > 0 ? stripped : base
-}
-
 function isHiddenOrWorkbenchPath(relPath: string): boolean {
   const parts = relPath.split('/')
   return parts.some(part => part.startsWith('.'))
-}
-
-function isInsideRoot(root: string, candidate: string): boolean {
-  const rel = path.relative(root, candidate)
-  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
-}
-
-async function assertNoSymlinkInside(root: string, relPath: string): Promise<string> {
-  const segments = relPath.split('/')
-  let current = root
-  for (const segment of segments) {
-    current = path.join(current, segment)
-    const stat = await fs.lstat(current).catch((error: unknown) => {
-      if (isErrno(error, 'ENOENT')) return undefined
-      throw error
-    })
-    if (stat?.isSymbolicLink()) {
-      throw new WorkspaceError('outside_workspace', `symlink is not allowed for note metadata: ${relPath}`)
-    }
-  }
-  const parent = path.dirname(current)
-  const parentStat = await fs.realpath(parent).catch((error: unknown) => {
-    if (isErrno(error, 'ENOENT')) return undefined
-    throw error
-  })
-  if (parentStat !== undefined && !isInsideRoot(root, parentStat)) {
-    throw new WorkspaceError('outside_workspace', `note metadata leaves workspace: ${relPath}`)
-  }
-  return current
-}
-
-async function atomicWriteJson(root: string, relPath: string, payload: unknown): Promise<CatalogStamp> {
-  const target = await assertNoSymlinkInside(root, relPath)
-  const dir = path.dirname(target)
-  await fs.mkdir(dir, { recursive: true })
-  const realDir = await fs.realpath(dir)
-  if (!isInsideRoot(root, realDir)) {
-    throw new WorkspaceError('outside_workspace', `note metadata leaves workspace: ${relPath}`)
-  }
-  const temp = path.join(realDir, `${TEMP_PREFIX}${randomBytes(12).toString('hex')}`)
-  const data = Buffer.from(`${JSON.stringify(payload, null, 2)}\n`, 'utf8')
-  let ownsTemp = false
-  try {
-    const handle = await fs.open(temp, 'wx', 0o600)
-    ownsTemp = true
-    try {
-      await handle.writeFile(data)
-      await handle.chmod(0o600)
-    } finally {
-      await handle.close()
-    }
-    await fs.rename(temp, target)
-    ownsTemp = false
-    const stat = await fs.stat(target)
-    return stampOf(stat)
-  } finally {
-    if (ownsTemp) await fs.rm(temp, { force: true }).catch(() => undefined)
-  }
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
 function parseCatalog(raw: unknown): { catalog: NoteCatalogFile; unsupported: boolean } {
@@ -174,14 +80,14 @@ function parseCatalog(raw: unknown): { catalog: NoteCatalogFile; unsupported: bo
       if (typeof value.docId !== 'string' || typeof value.path !== 'string') continue
       let normPath: string
       try {
-        normPath = normalizeRel(value.path)
+        normPath = normalizeNotePath(value.path)
       } catch {
         continue
       }
       docs[key] = {
         docId: value.docId,
         path: normPath,
-        title: typeof value.title === 'string' && value.title.length > 0 ? value.title : titleOf(normPath),
+        title: typeof value.title === 'string' && value.title.length > 0 ? value.title : noteTitleOf(normPath),
         mtimeMs: typeof value.mtimeMs === 'number' && Number.isFinite(value.mtimeMs) ? value.mtimeMs : 0,
         size: typeof value.size === 'number' && Number.isFinite(value.size) && value.size >= 0 ? value.size : 0,
         ...(typeof value.lastDigest === 'string' ? { lastDigest: value.lastDigest } : {}),
@@ -213,7 +119,7 @@ export class NoteCatalogStore {
   readonly #log: ((msg: string) => void) | undefined
   #queue: Promise<unknown> = Promise.resolve()
   #loaded = false
-  #stamp: CatalogStamp | undefined
+  #stamp: FileStamp | undefined
   #catalog: NoteCatalogFile = emptyCatalog()
   #readOnly = false
   #unsupportedVersion: number | undefined
@@ -230,7 +136,7 @@ export class NoteCatalogStore {
   }
 
   async #load(): Promise<NoteCatalogFile> {
-    const target = await assertNoSymlinkInside(this.#workspace.root, CATALOG_REL)
+    const target = await assertNoSymlinkInside(this.#workspace.root, CATALOG_REL, METADATA_MESSAGES)
     const stat = await fs.stat(target).catch((error: unknown) => {
       if (isErrno(error, 'ENOENT')) return undefined
       throw error
@@ -246,8 +152,8 @@ export class NoteCatalogStore {
     if (!stat.isFile()) {
       throw new WorkspaceError('not_a_file', `note catalog is not a regular file: ${CATALOG_REL}`)
     }
-    const currentStamp = stampOf(stat)
-    if (this.#loaded && sameStamp(this.#stamp, currentStamp)) {
+    const currentStamp = fileStampOf(stat)
+    if (this.#loaded && sameFileStamp(this.#stamp, currentStamp)) {
       return this.#catalog
     }
     const text = await fs.readFile(target, 'utf8')
@@ -295,7 +201,8 @@ export class NoteCatalogStore {
 
   async #save(catalog: NoteCatalogFile): Promise<void> {
     this.#assertWritable()
-    const nextStamp = await atomicWriteJson(this.#workspace.root, CATALOG_REL, catalog)
+    const target = await writeJsonInside(this.#workspace.root, CATALOG_REL, catalog, METADATA_MESSAGES)
+    const nextStamp = fileStampOf(await fs.stat(target))
     this.#catalog = catalog
     this.#stamp = nextStamp
     this.#loaded = true
@@ -351,7 +258,7 @@ export class NoteCatalogStore {
     const doc: NoteCatalogDoc = {
       docId,
       path: normPath,
-      title: titleOf(normPath),
+      title: noteTitleOf(normPath),
       mtimeMs: fileStat?.mtimeMs ?? 0,
       size: fileStat?.size ?? 0,
     }
@@ -360,7 +267,7 @@ export class NoteCatalogStore {
   }
 
   async ensureDocId(relPath: string): Promise<{ docId: string; path: string }> {
-    const normPath = normalizeRel(relPath)
+    const normPath = normalizeNotePath(relPath)
     return this.#run(async () => {
       const catalog = await this.#load()
       const { doc, dirty } = await this.#ensureDocIdLocked(catalog, normPath)
@@ -388,7 +295,7 @@ export class NoteCatalogStore {
   }
 
   async getDocByPath(relPath: string): Promise<{ docId: string; path: string; title: string } | undefined> {
-    const normPath = normalizeRel(relPath)
+    const normPath = normalizeNotePath(relPath)
     return this.#run(async () => {
       const catalog = await this.#load()
       const doc = this.#findDocByPathIn(catalog, normPath)
@@ -486,7 +393,7 @@ export class NoteCatalogStore {
       if (patch.defaultNotePath === null || patch.defaultNoteId === null) {
         nextDefaultNoteId = null
       } else if (patch.defaultNotePath !== undefined) {
-        const normPath = normalizeRel(patch.defaultNotePath)
+        const normPath = normalizeNotePath(patch.defaultNotePath)
         const { doc } = await this.#ensureDocIdLocked(working, normPath)
         nextDefaultNoteId = doc.docId
       } else if (patch.defaultNoteId !== undefined) {
@@ -510,7 +417,7 @@ export class NoteCatalogStore {
           }
         }
         for (const relPath of patch.companionPaths ?? []) {
-          const normPath = normalizeRel(relPath)
+          const normPath = normalizeNotePath(relPath)
           const { doc } = await this.#ensureDocIdLocked(working, normPath)
           if (!seen.has(doc.docId)) {
             seen.add(doc.docId)
@@ -535,8 +442,8 @@ export class NoteCatalogStore {
   }
 
   async syncRename(fromRel: string, toRel: string): Promise<{ updatedDocs: number }> {
-    const normFrom = normalizeRel(fromRel)
-    const normTo = normalizeRel(toRel)
+    const normFrom = normalizeNotePath(fromRel)
+    const normTo = normalizeNotePath(toRel)
     return this.#run(async () => {
       const catalog = await this.#load()
       this.#assertWritable()
@@ -558,7 +465,7 @@ export class NoteCatalogStore {
           other => !updatedIds.has(other.docId) && other.path === nextPath,
         )
         doc.path = nextPath
-        doc.title = titleOf(nextPath)
+        doc.title = noteTitleOf(nextPath)
         const stat = await this.#statWorkspaceFile(nextPath)
         if (stat !== undefined) {
           doc.mtimeMs = stat.mtimeMs
@@ -577,7 +484,7 @@ export class NoteCatalogStore {
   }
 
   async syncDelete(relPath: string): Promise<{ markedMissing: number }> {
-    const normRel = normalizeRel(relPath)
+    const normRel = normalizeNotePath(relPath)
     return this.#run(async () => {
       const catalog = await this.#load()
       this.#assertWritable()
@@ -665,7 +572,7 @@ export class NoteCatalogStore {
     if (params.recentPaths !== undefined) {
       params.recentPaths.forEach((rawPath, index) => {
         try {
-          const norm = normalizeRel(rawPath)
+          const norm = normalizeNotePath(rawPath)
           if (!recentRank.has(norm)) recentRank.set(norm, index)
         } catch {
           // skip malformed recent path entries
@@ -678,7 +585,7 @@ export class NoteCatalogStore {
     for (const entry of entries) {
       const doc = docByPath.get(entry.path)
       const docId = doc?.docId ?? `path-${sha256Hex(Buffer.from(entry.path, 'utf8')).slice(0, 16)}`
-      const title = doc?.title ?? titleOf(entry.path)
+      const title = doc?.title ?? noteTitleOf(entry.path)
       const rawDir = path.posix.dirname(entry.path)
       const dir = rawDir === '.' ? '' : rawDir
       const boundMaterialIds = doc === undefined ? [] : (boundByDocId.get(doc.docId) ?? [])
