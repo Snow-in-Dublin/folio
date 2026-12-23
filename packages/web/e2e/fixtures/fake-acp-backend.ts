@@ -220,7 +220,6 @@ async function runTurn(session: SessionRecord, userMessageId: string, userText: 
   const agentMessageId = `${session.id}-msg-${++messageCounter}`
   const presetName = CHAT_PRESETS.find(p => p.id === session.preset)?.name ?? session.preset
   const modelName = MODEL_FIXTURES.find(m => m.id === session.model)?.name ?? session.model
-  const delayMs = includesAny(userText, ['slow', '慢']) ? 60 : 5
 
   emitUpdate(session.id, { sessionUpdate: 'state_update', state: 'running' })
   emitUpdate(session.id, {
@@ -257,7 +256,7 @@ async function runTurn(session: SessionRecord, userMessageId: string, userText: 
     messageId: agentMessageId,
     content: { type: 'text', text: head },
   })
-  await sleep(delayMs)
+  await sleep(5)
 
   // Read-only tool call
   const searchId = `call-${session.id}-${turn}-search`
@@ -270,7 +269,7 @@ async function runTurn(session: SessionRecord, userMessageId: string, userText: 
     status: 'in_progress',
     rawInput: { query: userText.slice(0, 60) },
   })
-  await sleep(delayMs)
+  await sleep(5)
   emitUpdate(session.id, {
     sessionUpdate: 'tool_call_update',
     toolCallId: searchId,
@@ -278,6 +277,9 @@ async function runTurn(session: SessionRecord, userMessageId: string, userText: 
     content: [{ type: 'content', content: { type: 'text', text: '2 matches' } }],
     rawOutput: { matches: 2 },
   })
+
+  // A slow answer runs until it is cancelled, so tests can act on it however slow the machine is.
+  if (includesAny(userText, ['slow', '慢'])) while (!session.cancelled) await sleep(10)
 
   if (!session.cancelled && includesAny(userText, ['propose', '提议'])) {
     const current = await readFile(join(session.cwd, 'mock-note.md'), 'utf8')

@@ -65,8 +65,8 @@ export const test = base.extend<Fixtures>({
 /** Opens the settings dialog from the sidebar, optionally at one of its sections. */
 export async function openSettings(page: Page, section?: string) {
   const sidebar = page.getByRole('complementary', { name: '工作区侧栏' })
-  const expand = page.getByRole('button', { name: '展开侧栏' })
-  if (await expand.isVisible()) await expand.click()
+  // Below 800px the sidebar starts collapsed.
+  if ((page.viewportSize()?.width ?? 0) < 800) await page.getByRole('button', { name: '展开侧栏' }).click()
   await sidebar.getByRole('button', { name: '设置', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: '设置' })
   await expect(dialog).toBeVisible()
