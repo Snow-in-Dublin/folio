@@ -24,9 +24,10 @@ pnpm dev
 
 ## Verification before opening a pull request
 
-Run all three checks and confirm they pass:
+Run all four checks and confirm they pass:
 
 ```bash
+pnpm lint
 pnpm typecheck
 pnpm test
 pnpm build
@@ -35,8 +36,11 @@ pnpm build
 For end-to-end browser tests:
 
 ```bash
+pnpm --filter @folio/web exec playwright install chromium   # once
 pnpm e2e
 ```
+
+They use a mock AI backend and temporary folders, so no account or setup is needed. To use a Chromium that is already installed, set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`.
 
 ## Code and commit guidelines
 
