@@ -105,6 +105,7 @@ export class PluginManager {
   #workspaceDisabled = new Set<string>()
   #revision = 0
   #serial = Promise.resolve()
+  #disposed = false
 
   constructor(options: PluginManagerOptions) {
     this.store = new PluginRegistryStore(options.configDir === undefined ? {} : { configDir: options.configDir })
@@ -131,6 +132,7 @@ export class PluginManager {
 
   async start(): Promise<void> {
     await this.#enqueue(async () => {
+      if (this.#disposed) return
       try {
         this.#registry = await this.store.read()
       } catch (error) {
@@ -138,14 +140,18 @@ export class PluginManager {
         this.#registryError = { path: this.store.file, message }
         this.#log(`plugin registry unreadable: ${message}`)
       }
+      if (this.#disposed) return
       await this.#refreshWorkspaceDisabled()
+      if (this.#disposed) return
       await this.#rediscoverAndSync()
     })
   }
 
   async handleWorkspaceChanged(): Promise<void> {
     await this.#enqueue(async () => {
+      if (this.#disposed) return
       await this.#refreshWorkspaceDisabled()
+      if (this.#disposed) return
       await this.#syncActive()
       const ws = this.#getWorkspace()
       const info = { workspaceName: ws.workspace?.name ?? null, trusted: ws.trusted }
@@ -756,9 +762,12 @@ export class PluginManager {
   }
 
   async dispose(): Promise<void> {
-    for (const id of [...this.#active.keys()]) {
-      await this.#deactivateOne(id)
-    }
+    this.#disposed = true
+    await this.#enqueue(async () => {
+      for (const id of [...this.#active.keys()]) {
+        await this.#deactivateOne(id)
+      }
+    })
   }
 
   #bump(): void {

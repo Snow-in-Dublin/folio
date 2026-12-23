@@ -148,6 +148,7 @@ export class HistoryStore {
   readonly #platform: NodeJS.Platform
   readonly #now: () => number
   readonly #maxFiles: number
+  readonly #inFlight = new Set<Promise<void>>()
 
   constructor(options: {
     file: string
@@ -163,13 +164,31 @@ export class HistoryStore {
     this.#maxFiles = options.maxFiles ?? MAX_GLOBAL_HISTORY_FILES
   }
 
-  async #read<T>(work: () => Promise<T>): Promise<T> {
-    await this.#migrateOnce()
-    return readAfterUpdates(this.#file, work)
+  #track<T>(work: Promise<T>): Promise<T> {
+    const settled = work.then(() => undefined, () => undefined).finally(() => {
+      this.#inFlight.delete(settled)
+    })
+    this.#inFlight.add(settled)
+    return work
+  }
+
+  #read<T>(work: () => Promise<T>): Promise<T> {
+    return this.#track((async () => {
+      await this.#migrateOnce()
+      return readAfterUpdates(this.#file, work)
+    })())
   }
 
   #change<T>(work: () => Promise<T>): Promise<T> {
-    return updateFileExclusively(this.#file, work)
+    return this.#track(updateFileExclusively(this.#file, work))
+  }
+
+  /** Waits until all in-flight and queued reads and writes for `history.json` have finished. */
+  async flush(): Promise<void> {
+    while (this.#inFlight.size > 0) {
+      await Promise.allSettled([...this.#inFlight])
+    }
+    await readAfterUpdates(this.#file, async () => undefined)
   }
 
   async #load(): Promise<{ data: HistoryFileData; corrupt: boolean; error?: string; readError?: unknown }> {

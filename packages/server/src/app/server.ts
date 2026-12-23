@@ -224,6 +224,14 @@ export async function createWorkbenchServer(config: ServerConfig, options: Creat
     log,
   })
 
+  const background = new Set<Promise<void>>()
+  const track = (work: Promise<unknown>): void => {
+    const tracked = work.then(() => undefined, () => undefined).finally(() => {
+      background.delete(tracked)
+    })
+    background.add(tracked)
+  }
+
   let http: Server | undefined
   const port = (): number => (http?.address() as AddressInfo | null)?.port ?? config.port ?? DEFAULT_PORT
   let homeBindInFlight: Promise<GatewayResult<'home/open'>> | undefined
@@ -245,7 +253,7 @@ export async function createWorkbenchServer(config: ServerConfig, options: Creat
       return Array.isArray(raw) ? raw.filter((id): id is string => typeof id === 'string') : []
     },
     onChange: () => {
-      void refreshPresetOverrides()
+      track(refreshPresetOverrides())
       late.gateway?.broadcastPluginsChanged(pluginManager.revision)
     },
   })
@@ -317,10 +325,10 @@ export async function createWorkbenchServer(config: ServerConfig, options: Creat
       binding = next
       launcher.workspaceChanged()
       contextPacks.invalidate()
-      void refreshPresetOverrides()
+      track(refreshPresetOverrides())
       services.mount(next)
-      void pluginManager.handleWorkspaceChanged().catch(error => log(`plugin workspace change failed: ${String(error)}`))
-      void historyService.recordWorkspaceOpened(next.workspace.root).catch(error => log(`history record failed: ${String(error)}`))
+      track(pluginManager.handleWorkspaceChanged().catch(error => log(`plugin workspace change failed: ${String(error)}`)))
+      track(historyService.recordWorkspaceOpened(next.workspace.root).catch(error => log(`history record failed: ${String(error)}`)))
     },
   })
   late.gateway = gateway
@@ -381,7 +389,7 @@ export async function createWorkbenchServer(config: ServerConfig, options: Creat
       server.on('error', error => log(`http server error: ${error.message}`))
       // Probe OS-level read-only isolation once at startup before starting any agent subprocess.
       launcher.setIsolation(await probeIsolation())
-      void pluginManager.start().catch(error => log(`plugin start failed: ${String(error)}`))
+      track(pluginManager.start().catch(error => log(`plugin start failed: ${String(error)}`)))
       if (!isUnbound) {
         await refreshPresetOverrides()
         await historyService.recordWorkspaceOpened(binding.workspace.root).catch(error => log(`history record failed on start: ${String(error)}`))
@@ -414,6 +422,11 @@ export async function createWorkbenchServer(config: ServerConfig, options: Creat
             server.closeAllConnections()
           })
         }
+        // Drain background history/plugin/preset tasks and queued config writes before releasing directories.
+        while (background.size > 0) {
+          await Promise.allSettled([...background])
+        }
+        await Promise.allSettled([historyStore.flush(), registry.flush()])
         await backend.stop()
         await host.stop()
         binding.workspace.close()

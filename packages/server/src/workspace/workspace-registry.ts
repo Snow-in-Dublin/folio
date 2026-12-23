@@ -73,17 +73,34 @@ export function workspacesFile(env: NodeJS.ProcessEnv = process.env, platform = 
 export class WorkspaceRegistry {
   readonly #file: string
   readonly #platform: NodeJS.Platform
+  readonly #inFlight = new Set<Promise<void>>()
 
   constructor(options: { file: string; platform?: NodeJS.Platform }) {
     this.#file = options.file
     this.#platform = options.platform ?? process.platform
   }
 
+  #track<T>(work: Promise<T>): Promise<T> {
+    const settled = work.then(() => undefined, () => undefined).finally(() => {
+      this.#inFlight.delete(settled)
+    })
+    this.#inFlight.add(settled)
+    return work
+  }
+
   read(): Promise<RegistryRead> {
-    return readAfterUpdates(this.#file, async () => {
+    return this.#track(readAfterUpdates(this.#file, async () => {
       const { data, error } = await this.#read()
       return error === undefined ? { data } : { data, error }
-    })
+    }))
+  }
+
+  /** Waits until all in-flight and queued reads and writes for `workspaces.json` have finished. */
+  async flush(): Promise<void> {
+    while (this.#inFlight.size > 0) {
+      await Promise.allSettled([...this.#inFlight])
+    }
+    await readAfterUpdates(this.#file, async () => undefined)
   }
 
   remember(realPath: string, trusted: boolean): Promise<WorkspaceRegistryData> {
@@ -134,14 +151,14 @@ export class WorkspaceRegistry {
 
   /** Applies `next` to the file on disk. An unparseable file is kept under another name; unreadable files fail without overwriting. */
   #change(next: (current: WorkspaceRegistryData) => WorkspaceRegistryData): Promise<WorkspaceRegistryData> {
-    return updateFileExclusively(this.#file, async () => {
+    return this.#track(updateFileExclusively(this.#file, async () => {
       const current = await this.#read()
       if (current.readError !== undefined) throw current.readError
       const data = next(current.data)
       if (current.corrupt === true) await setCorruptFileAside(this.#file)
       await writePrivateFileAtomic(this.#file, `${JSON.stringify(data, null, 2)}\n`)
       return data
-    })
+    }))
   }
 
   async #read(): Promise<InternalRegistryRead> {
