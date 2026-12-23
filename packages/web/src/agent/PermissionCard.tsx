@@ -1,15 +1,14 @@
 import { Icon } from '../ui/Icon.tsx'
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import type { PermissionItem } from './reducer.ts'
-import type { PermissionOption, ToolContent } from '../gateway/types.ts'
+import type { PermissionOption } from '../gateway/types.ts'
 import { t, useLocale } from '../i18n/index.ts'
 import { basename } from '../lib/files.ts'
 import { cx } from '../ui/cx.ts'
-import { DiffView } from './DiffView.tsx'
+import { UnifiedDiffView } from './DiffView.tsx'
+import { fileDiffs } from './fileDiffs.ts'
 import { displayToolName, displayToolTitle } from './ToolCards.tsx'
 import styles from './PermissionCard.module.css'
-
-type DiffContent = Extract<ToolContent, { type: 'diff' }>
 
 const COLLAPSED_LINES = 8
 const RAW_INPUT_PREVIEW_LIMIT = 300
@@ -82,11 +81,10 @@ function optionLabel(option: PermissionOption, duplicateKind: boolean): string {
 
 /** Headline of the card: "修改 笔记.md", "新建 …", or the tool's own title. */
 export function permissionTitle(item: Pick<PermissionItem, 'title' | 'kind' | 'content'>, target?: string): string {
-  const diff = item.content.find((c): c is DiffContent => c.type === 'diff')
+  const diff = fileDiffs(item.content)[0]
   if (diff !== undefined) {
     const file = target ?? basename(diff.path.replaceAll('\\', '/'))
-    if (item.kind === 'delete') return t('permission.delete', { file })
-    return diff.oldText == null ? t('permission.create', { file }) : t('permission.edit', { file })
+    return t(`permission.${item.kind === 'delete' ? 'delete' : diff.operation}`, { file })
   }
   return item.title === '' ? t('permission.untitled') : t('permission.generic', { title: displayToolTitle(item.title) })
 }
@@ -110,7 +108,7 @@ export function PermissionCard({ item, onAnswer, workspacePath }: PermissionCard
   useLocale()
   const [expanded, setExpanded] = useState(false)
   const [moreOpen, setMoreOpen] = useState(false)
-  const diffs = item.content.filter((c): c is DiffContent => c.type === 'diff')
+  const diffs = useMemo(() => fileDiffs(item.content), [item.content])
   const root = workspacePath?.replaceAll('\\', '/').replace(/\/$/, '')
   const targets = diffs.map(diff => normalizeTarget(diff.path, root))
   const locations = (item.locations ?? [])
@@ -194,10 +192,11 @@ export function PermissionCard({ item, onAnswer, workspacePath }: PermissionCard
       {diffs.map((diff, index) => (
         <div key={index} className={styles['target']}>
           {diffs.length > 1 && <code title={diff.path}>{targets[index]}</code>}
+          {diff.oldPath !== undefined && <span>{t('permission.movedFrom', { file: normalizeTarget(diff.oldPath, root) })}</span>}
           {attached && targets[index] !== attached && (
             <span className={styles['mismatch']}>{t('permission.differentFile', { file: attached })}</span>
           )}
-          <DiffView path={diff.path} oldText={diff.oldText} newText={diff.newText} {...(expanded ? {} : { maxLines: COLLAPSED_LINES })} />
+          <UnifiedDiffView path={diff.path} diff={diff.diff} {...(expanded ? {} : { maxLines: COLLAPSED_LINES })} />
         </div>
       ))}
       {(pending || answering) ? (

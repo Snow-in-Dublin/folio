@@ -7,6 +7,7 @@ import type { QuickFileItem, QuickHeadingItem } from './commands/CommandPalette.
 import type { CommandItem } from './commands/registry.ts'
 import { extractHeadings } from './editor/MarkdownEditor.tsx'
 import { t, useLocale } from './i18n/index.ts'
+import { IS_MAC, isTextInput } from './lib/keys.ts'
 import { describeError } from './lib/errors.ts'
 import { basename, fileKind } from './lib/files.ts'
 import { registerDefaultBookReaders } from './reader/registerDefaults.ts'
@@ -96,6 +97,9 @@ function Shell() {
         if (unbound) return
         event.preventDefault()
         setPaletteMode('files')
+      } else if (IS_MAC && event.altKey && isTextInput(event.target)) {
+        // Option+arrow moves the caret by word there.
+        return
       } else if (event.altKey && !mod && !event.shiftKey && event.key === 'ArrowLeft') {
         if (canGoBack) {
           event.preventDefault()
@@ -164,36 +168,34 @@ function Shell() {
     return extractHeadings(text)
   }, [activeTab, docs, paletteMode, runtime.editors.liveEditors])
 
-  const commands = useMemo<CommandItem[]>(() => {
-    const builtins: CommandItem[] = [
-      { id: 'file.new', category: t('cmd.cat.file'), title: t('cmd.newNote'), shortcut: '', enabled: () => !unbound, disabledReason: t('cmd.needWorkspace'), run: () => { setShellView('workbench'); requestNewNote() } },
-      { id: 'file.save', category: t('cmd.cat.file'), title: t('editor.saveAction'), shortcut: 'Ctrl+S', enabled: () => activeTab !== null, run: () => { if (activeTab) void saveTab(activeTab, 'manual') } },
-      { id: 'file.quickOpen', category: t('cmd.cat.file'), title: t('cmd.quickOpen'), shortcut: 'Ctrl+P', enabled: () => !unbound, run: () => setPaletteMode('files') },
-      { id: 'search.open', category: t('cmd.cat.view'), title: t('cmd.search'), shortcut: 'Ctrl+Shift+F', enabled: () => !unbound, run: () => { setShellView('workbench'); dispatchLayout({ type: 'showActivity', activity: 'search' }) } },
-      { id: 'view.explorer', category: t('cmd.cat.view'), title: t('cmd.explorer'), enabled: () => !unbound, run: () => { setShellView('workbench'); dispatchLayout({ type: 'showActivity', activity: 'explorer' }) } },
-      { id: 'view.library', category: t('cmd.cat.view'), title: t('cmd.library'), enabled: () => !unbound, run: () => { setShellView('workbench'); dispatchLayout({ type: 'showActivity', activity: 'library' }) } },
-      { id: 'view.start', category: t('cmd.cat.view'), title: t('cmd.openStart'), run: () => setShellView('start') },
-      { id: 'view.side', category: t('cmd.cat.view'), title: t('editor.keys.side'), shortcut: 'Ctrl+B / Ctrl+\\', run: () => dispatchLayout({ type: 'toggleSide' }) },
-      { id: 'view.agent', category: t('cmd.cat.view'), title: t('editor.keys.agent'), shortcut: 'Ctrl+Alt+B', run: () => dispatchLayout({ type: 'toggleAgent' }) },
-      { id: 'view.split', category: t('cmd.cat.view'), title: editor.groups.length > 1 ? t('editor.unsplit') : t('editor.split'), enabled: () => !unbound, run: () => dispatchEditor({ type: editor.groups.length > 1 ? 'unsplit' : 'split' }) },
-      { id: 'nav.back', category: t('cmd.cat.view'), title: t('cmd.goBack'), shortcut: 'Alt+←', enabled: () => canGoBack, run: goBack },
-      { id: 'nav.forward', category: t('cmd.cat.view'), title: t('cmd.goForward'), shortcut: 'Alt+→', enabled: () => canGoForward, run: goForward },
-      { id: 'settings.plugins', category: t('settings.title'), title: t('settings.section.plugins'), run: () => { app.setSettingsSection('plugins'); openSettings() } },
-      { id: 'settings.shortcuts', category: t('settings.title'), title: t('settings.section.shortcuts'), run: () => { app.setSettingsSection('shortcuts'); openSettings() } },
-      { id: 'settings.open', category: t('settings.title'), title: t('settings.title'), run: () => openSettings() },
-    ]
-    const fromPlugins: CommandItem[] = pluginSnapshot.commands.map(cmd => ({
-      id: `plugin:${cmd.pluginId}:${cmd.commandId}`,
-      category: t('settings.section.plugins'),
-      title: cmd.title,
-      ...(cmd.description === undefined ? {} : { description: `${cmd.description} (${cmd.pluginId})` }),
-      ...(cmd.shortcut === undefined ? {} : { shortcut: cmd.shortcut }),
-      run: () => {
-        void pluginHost.runCommand(cmd.pluginId, cmd.commandId).catch(err => toast(describeError(err), 'error'))
-      },
-    }))
-    return [...builtins, ...fromPlugins]
-  }, [activeTab, app, canGoBack, canGoForward, dispatchEditor, dispatchLayout, editor.groups.length, goBack, goForward, locale, openSettings, pluginHost, pluginSnapshot.commands, requestNewNote, saveTab, setShellView, toast, unbound])
+  const builtins: CommandItem[] = [
+    { id: 'file.new', category: t('cmd.cat.file'), title: t('cmd.newNote'), shortcut: '', enabled: () => !unbound, disabledReason: t('cmd.needWorkspace'), run: () => { setShellView('workbench'); requestNewNote() } },
+    { id: 'file.save', category: t('cmd.cat.file'), title: t('editor.saveAction'), shortcut: 'Ctrl+S', enabled: () => activeTab !== null, run: () => { if (activeTab) void saveTab(activeTab, 'manual') } },
+    { id: 'file.quickOpen', category: t('cmd.cat.file'), title: t('cmd.quickOpen'), shortcut: 'Ctrl+P', enabled: () => !unbound, run: () => setPaletteMode('files') },
+    { id: 'search.open', category: t('cmd.cat.view'), title: t('cmd.search'), shortcut: 'Ctrl+Shift+F', enabled: () => !unbound, run: () => { setShellView('workbench'); dispatchLayout({ type: 'showActivity', activity: 'search' }) } },
+    { id: 'view.explorer', category: t('cmd.cat.view'), title: t('cmd.explorer'), enabled: () => !unbound, run: () => { setShellView('workbench'); dispatchLayout({ type: 'showActivity', activity: 'explorer' }) } },
+    { id: 'view.library', category: t('cmd.cat.view'), title: t('cmd.library'), enabled: () => !unbound, run: () => { setShellView('workbench'); dispatchLayout({ type: 'showActivity', activity: 'library' }) } },
+    { id: 'view.start', category: t('cmd.cat.view'), title: t('cmd.openStart'), run: () => setShellView('start') },
+    { id: 'view.side', category: t('cmd.cat.view'), title: t('editor.keys.side'), shortcut: 'Ctrl+\\ / Ctrl+Shift+B', run: () => dispatchLayout({ type: 'toggleSide' }) },
+    { id: 'view.agent', category: t('cmd.cat.view'), title: t('editor.keys.agent'), shortcut: 'Ctrl+Alt+B', run: () => dispatchLayout({ type: 'toggleAgent' }) },
+    { id: 'view.split', category: t('cmd.cat.view'), title: editor.groups.length > 1 ? t('editor.unsplit') : t('editor.split'), enabled: () => !unbound, run: () => dispatchEditor({ type: editor.groups.length > 1 ? 'unsplit' : 'split' }) },
+    { id: 'nav.back', category: t('cmd.cat.view'), title: t('cmd.goBack'), shortcut: 'Alt+←', enabled: () => canGoBack, run: goBack },
+    { id: 'nav.forward', category: t('cmd.cat.view'), title: t('cmd.goForward'), shortcut: 'Alt+→', enabled: () => canGoForward, run: goForward },
+    { id: 'settings.plugins', category: t('settings.title'), title: t('settings.section.plugins'), run: () => { app.setSettingsSection('plugins'); openSettings() } },
+    { id: 'settings.shortcuts', category: t('settings.title'), title: t('settings.section.shortcuts'), run: () => { app.setSettingsSection('shortcuts'); openSettings() } },
+    { id: 'settings.open', category: t('settings.title'), title: t('settings.title'), run: () => openSettings() },
+  ]
+  const fromPlugins: CommandItem[] = pluginSnapshot.commands.map(cmd => ({
+    id: `plugin:${cmd.pluginId}:${cmd.commandId}`,
+    category: t('settings.section.plugins'),
+    title: cmd.title,
+    ...(cmd.description === undefined ? {} : { description: `${cmd.description} (${cmd.pluginId})` }),
+    ...(cmd.shortcut === undefined ? {} : { shortcut: cmd.shortcut }),
+    run: () => {
+      void pluginHost.runCommand(cmd.pluginId, cmd.commandId).catch(err => toast(describeError(err), 'error'))
+    },
+  }))
+  const commands = [...builtins, ...fromPlugins]
 
   useLayoutEffect(() => {
     const node = main.current

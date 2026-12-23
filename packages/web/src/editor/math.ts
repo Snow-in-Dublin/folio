@@ -294,25 +294,76 @@ export function renderMathResult(latex: string, display: boolean): MathRenderRes
   }
 }
 
+/** Standalone HTML for exported files. On the page use `renderMathInto`: the app's CSP drops these inline styles. */
 export function renderMathToHtml(latex: string, display: boolean): string {
-  const cls = display ? 'cm-math cm-math-display' : 'cm-math cm-math-inline'
+  const cls = mathClassName(display)
   const escaped = escapeMathHtml(latex)
   const { html } = renderMathResult(latex, display)
   return `<span class="${cls}" role="math" aria-label="${escaped}" title="${escaped}">${html}</span>`
 }
 
+/** The part of KaTeX's virtual tree used below. */
+interface KatexNode {
+  attributes?: Record<string, string>
+  children?: KatexNode[]
+  toNode(): Node
+}
+
+/**
+ * KaTeX sets most styles through `el.style`, but gives stretchy SVG parts (arrows, tall
+ * brackets) a `style` attribute, which the page CSP blocks. Move those to `el.style` too.
+ */
+function liftStyleAttributes(node: KatexNode): void {
+  const css = node.attributes?.['style']
+  if (css !== undefined) {
+    const { style: _style, ...rest } = node.attributes!
+    const toNode = node.toNode.bind(node)
+    node.attributes = rest
+    node.toNode = () => {
+      const el = toNode() as HTMLElement | SVGElement
+      el.style.cssText = css
+      return el
+    }
+  }
+  for (const child of node.children ?? []) liftStyleAttributes(child)
+}
+
+/**
+ * Renders a formula into `el`, replacing its children. KaTeX positions glyphs with inline
+ * styles; the page CSP ignores `style` attributes parsed from HTML but not styles set
+ * through the DOM, so this must not go through `innerHTML`.
+ */
+export function renderMathInto(el: HTMLElement, latex: string, display: boolean): void {
+  const source = latex.trim()
+  const options = { displayMode: display, strict: 'ignore', trust: false, output: 'htmlAndMathml' } as const
+  if (source.length === 0 || typeof document === 'undefined') {
+    el.textContent = source
+    return
+  }
+  try {
+    const { __renderToDomTree } = katex as unknown as { __renderToDomTree(latex: string, options: object): KatexNode }
+    const tree = __renderToDomTree(source, { ...options, throwOnError: false })
+    liftStyleAttributes(tree)
+    el.replaceChildren(tree.toNode())
+  } catch {
+    const fallback = document.createElement('code')
+    fallback.className = 'cm-math-fallback'
+    fallback.textContent = source
+    el.replaceChildren(fallback)
+  }
+}
+
+export function mathClassName(display: boolean): string {
+  return display ? 'cm-math cm-math-display' : 'cm-math cm-math-inline'
+}
+
 export function renderMathToDOM(doc: Document, latex: string, display: boolean): HTMLElement {
   const el = doc.createElement('span')
-  el.className = display ? 'cm-math cm-math-display' : 'cm-math cm-math-inline'
+  el.className = mathClassName(display)
   el.setAttribute('role', 'math')
   el.setAttribute('aria-label', latex)
   el.title = latex
-  const { html } = renderMathResult(latex, display)
-  if (typeof el.innerHTML === 'string') {
-    el.innerHTML = html
-  } else {
-    el.textContent = latex
-  }
+  renderMathInto(el, latex, display)
   return el
 }
 

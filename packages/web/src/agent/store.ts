@@ -10,7 +10,7 @@ import type { ServerMessage } from '../gateway/types.ts'
 import { t } from '../i18n/index.ts'
 import { describeError } from '../lib/errors.ts'
 import { basename } from '../lib/files.ts'
-import { saveDirtyNotesDetailed } from '../state/saveBeforeAgent.ts'
+import { saveDirtyNotes } from '../state/saveBeforeAgent.ts'
 
 /** Updates often omit the tool kind, so recheck open notes after any completed call. */
 export function finishedWrite(update: { sessionUpdate: string; status?: string | null }): boolean {
@@ -128,7 +128,7 @@ export function createChatActions(
   }
 
   async function saveBeforeAction(report: ReportError, valid: () => boolean) {
-    const result = await saveDirtyNotesDetailed(docs, valid)
+    const result = await saveDirtyNotes(docs, valid)
     if (!valid()) return false
     if (!result.ok || docs.hasDirty()) {
       const failed = result.failed ?? []

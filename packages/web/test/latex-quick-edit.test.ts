@@ -101,7 +101,7 @@ describe('LaTeX quick-edit helpers and command completion', () => {
 })
 
 describe('Agent chat MarkdownText math rendering', () => {
-  it('renders inline and display LaTeX via KaTeX while leaving currency and code untouched', () => {
+  it('marks inline and display LaTeX while leaving currency and code untouched', () => {
     const html = renderToStaticMarkup(
       MarkdownText({
         text: 'Price is $10, energy is $E = mc^2$, code `$x$` and block:\n\n$$\\frac{a}{b}$$',
@@ -110,7 +110,9 @@ describe('Agent chat MarkdownText math rendering', () => {
     )
     expect(html).toContain('Price is $10')
     expect(html).toContain('<code>$x$</code>')
-    expect(html).toContain('katex')
-    expect(html).toContain('katex-display')
+    // KaTeX fills these elements in the browser; e2e/math.spec.ts checks the layout.
+    expect(html).toContain('<span class="cm-math cm-math-inline" role="math" aria-label="E = mc^2"')
+    expect(html).toContain('<span class="cm-math cm-math-display" role="math" aria-label="\\frac{a}{b}"')
+    expect(html.match(/role="math"/g)).toHaveLength(2)
   })
 })

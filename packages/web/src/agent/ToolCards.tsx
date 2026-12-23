@@ -1,12 +1,12 @@
 import { Icon } from '../ui/Icon.tsx'
 import type { IconName } from '../ui/Icon.tsx'
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import type { ToolItem } from './reducer.ts'
 import type { ToolContent, ToolKind, ToolStatus } from '../gateway/types.ts'
 import { t } from '../i18n/index.ts'
 import { basename } from '../lib/files.ts'
 import type { MessageKey } from '../i18n/index.ts'
-import { buildUnifiedDiff } from '../lib/diff.ts'
+import { fileDiffs } from './fileDiffs.ts'
 import { cx } from '../ui/cx.ts'
 import styles from './ToolCards.module.css'
 
@@ -120,7 +120,7 @@ function ToolRow({ tool, workspaceRoot }: { tool: ToolItem; workspaceRoot: strin
   const kindIcon = KIND_ICONS[tool.kind ?? 'other']
   const summary = inputSummary(tool.rawInput, workspaceRoot)
   const text = contentText(tool.content)
-  const diffs = tool.content.filter((c): c is Extract<ToolContent, { type: 'diff' }> => c.type === 'diff')
+  const diffs = useMemo(() => fileDiffs(tool.content), [tool.content])
   const rawTitle = tool.title === '' ? t('tool.untitled') : displayToolTitle(tool.title)
   const verb = toolVerb(rawTitle.split(' ')[0] ?? '')
   const title = verb ?? rawTitle
@@ -143,14 +143,12 @@ function ToolRow({ tool, workspaceRoot }: { tool: ToolItem; workspaceRoot: strin
       </button>
       {open && hasDetail && (
         <div className={styles['detail']}>
-          {diffs.map((diff, index) => {
-            const stats = buildUnifiedDiff(diff.oldText, diff.newText)
-            return (
-              <p key={index} className={styles['diffLine']}>
-                {basename(diff.path)} <span className={styles['plus']}>+{stats.added}</span> <span className={styles['minus']}>-{stats.removed}</span>
-              </p>
-            )
-          })}
+          {diffs.map(({ path, diff }, index) => (
+            <p key={index} className={styles['diffLine']}>
+              {basename(path)}
+              {diff !== null && <> <span className={styles['plus']}>+{diff.added}</span> <span className={styles['minus']}>-{diff.removed}</span></>}
+            </p>
+          ))}
           {detailText !== '' && <pre className={styles['output']}>{detailText}</pre>}
         </div>
       )}

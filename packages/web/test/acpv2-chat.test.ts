@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { chatReducer, initialChatState } from '../src/agent/reducer.ts'
 import type { ConfigOption } from '../src/gateway/types.ts'
-import { effortSelect, modelAcceptsImage, modelSelect, presetSelect } from '../src/agent/config.ts'
+import { effortSelect, modelSelect, presetSelect } from '../src/agent/config.ts'
 
 describe('ACP v2 chat reducer & config option contracts', () => {
   it('shows two identical consecutive prompts as two user items and correlates echo-first and accepted-first', () => {
@@ -109,8 +109,5 @@ describe('ACP v2 chat reducer & config option contracts', () => {
     expect(effortSelect(options)?.id).toBe('reasoning_lvl')
     // `mode` MUST NOT be treated as a learning preset!
     expect(presetSelect(options)).toBeUndefined()
-    // Image support MUST NOT be guessed from description === 'image'!
-    expect(modelAcceptsImage(options)).toBe(false)
-    expect(modelAcceptsImage(options, true)).toBe(true)
   })
 })

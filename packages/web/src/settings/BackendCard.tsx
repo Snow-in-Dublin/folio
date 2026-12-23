@@ -1,6 +1,6 @@
 import type { AnyDriverId } from '@folio/protocol'
 import { Icon } from '../ui/Icon.tsx'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { useApp } from '../app/AppContext.tsx'
 import { t, useLocale } from '../i18n/index.ts'
 import { describeError } from '../lib/errors.ts'
@@ -58,7 +58,7 @@ export interface BackendCardProps {
 
 /** AI backend settings view: driver selection, restart, and log viewer. */
 export function BackendCard({ selected, draft, onDraftChange }: BackendCardProps) {
-  const locale = useLocale()
+  useLocale()
   const { client, backend, toast } = useApp()
   const [saving, setSaving] = useState(false)
   const [restarting, setRestarting] = useState(false)
@@ -131,13 +131,10 @@ export function BackendCard({ selected, draft, onDraftChange }: BackendCardProps
 
   const activeDriver = backend?.driverId ?? draft.savedDriver
   const pendingDiff = draft.savedDriver !== activeDriver || draft.restartRequired
-  const driverOptions = useMemo<SelectOptionItem[]>(
-    () => [
-      { value: 'codex', label: t('settings.agent.driver.codex') },
-      { value: 'agy', label: t('settings.agent.driver.agy') },
-    ],
-    [locale],
-  )
+  const driverOptions: SelectOptionItem[] = [
+    { value: 'codex', label: t('settings.agent.driver.codex') },
+    { value: 'agy', label: t('settings.agent.driver.agy') },
+  ]
 
   const authHintKey = activeDriver === 'agy' ? 'settings.agent.authHint.agy' : 'settings.agent.authHint.codex'
   const showErrorLine =

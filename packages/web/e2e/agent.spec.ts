@@ -1,7 +1,7 @@
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
-import { expect, test } from './fixtures.ts'
-import type { Page } from '@playwright/test'
+import { expect, openSettings, test } from './fixtures.ts'
+import type { Locator, Page } from '@playwright/test'
 
 async function ask(page: Page, text: string) {
   const agent = page.getByRole('complementary', { name: 'Agent' })
@@ -20,6 +20,12 @@ async function send(page: Page, text: string) {
   await composer.fill(text)
   await agent.getByRole('button', { name: '发送' }).click()
   return { agent, composer }
+}
+
+/** Picks an entry of one of the composer's menus (`模型`, `学习预设`). */
+async function pick(agent: Locator, menu: string, entry: RegExp) {
+  await agent.getByRole('button', { name: menu, exact: true }).click()
+  await agent.getByRole('dialog', { name: menu }).getByRole('button', { name: entry }).click()
 }
 
 test.describe('agent panel', () => {
@@ -90,10 +96,9 @@ test.describe('agent panel', () => {
 
   test('switches the preset through session/set_config_option', async ({ app: page }) => {
     const agent = page.getByRole('complementary', { name: 'Agent' })
-    const preset = agent.getByRole('combobox', { name: '学习预设' })
+    const preset = agent.getByRole('button', { name: '学习预设', exact: true })
     await expect(preset).toContainText('Tutor')
-    await preset.click()
-    await page.getByRole('listbox', { name: '学习预设' }).getByRole('option', { name: /Concise/ }).click()
+    await pick(agent, '学习预设', /^Concise/)
     await expect(preset).toContainText('Concise')
     await ask(page, 'hi')
     await expect(agent.getByRole('log')).toContainText('Mock answer')
@@ -118,8 +123,7 @@ test.describe('agent panel', () => {
     const signatures = log.locator('[class*="_signature_"]')
     await expect(signatures).toHaveText(['Tutor · Mock Large'])
 
-    await agent.getByRole('combobox', { name: '学习预设' }).click()
-    await page.getByRole('listbox', { name: '学习预设' }).getByRole('option', { name: /Concise/ }).click()
+    await pick(agent, '学习预设', /^Concise/)
     await expect(signatures).toHaveText(['Tutor · Mock Large'])
 
     await send(page, 'second question')
@@ -127,15 +131,14 @@ test.describe('agent panel', () => {
     await expect(log).not.toContainText('[Concise · Mock Large]')
     await expect(signatures).toHaveText(['Tutor · Mock Large', 'Concise · Mock Large'])
 
-    await agent.getByRole('combobox', { name: '模型' }).click()
-    await page.getByRole('listbox', { name: '模型' }).getByRole('option', { name: /Mock Small/ }).click()
+    await pick(agent, '模型', /^Mock Small/)
     await send(page, 'third question')
     await expect(signatures).toHaveText(['Tutor · Mock Large', 'Concise · Mock Large', 'Concise · Mock Small'])
   })
 
   test('edits a chat preset and restores the built-in prompt', async ({ app: page, server }) => {
-    await page.getByRole('button', { name: '预设', exact: true }).click()
-    await page.getByRole('button', { name: /学习答疑/ }).click()
+    const settings = await openSettings(page, '提示词预设')
+    await settings.getByRole('button', { name: /^学习答疑/ }).click()
     const editor = page.getByTestId('preset-editor')
     const area = editor.getByRole('textbox', { name: '系统提示' })
     await expect(area).toBeVisible()
@@ -197,12 +200,11 @@ test.describe('agent panel', () => {
 
     await ask(page, 'second')
     await expect(agent.getByRole('log')).toContainText('second')
-    await page.getByRole('navigation', { name: '活动栏' }).getByRole('button', { name: '设置' }).click()
-    await page.getByRole('button', { name: '重启', exact: true }).click()
-    await page.getByText('连接与诊断信息').click()
-    await expect(page.getByText('已启动 2 次')).toBeVisible()
+    const settings = await openSettings(page)
+    await settings.getByRole('button', { name: '重启', exact: true }).click()
     // The old session is gone with the old process; a new one is created, the transcript says so.
     await expect(agent.getByText('AI 后端已断开，当前会话已结束')).toBeVisible()
+    await settings.getByRole('button', { name: '关闭' }).click()
     await expect(agent.getByRole('textbox', { name: '给 Agent 的消息' })).toBeEnabled()
     await ask(page, 'third')
     await expect(agent.getByRole('log')).toContainText('third')

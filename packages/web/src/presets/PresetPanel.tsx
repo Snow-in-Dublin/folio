@@ -36,9 +36,9 @@ async function checkPresetStatus(
 }
 
 /** Lists chat presets, distinguishing "编辑预设" from "新会话使用" and syncing live DocumentStore override/draft badges. */
-export function PresetPanel({ embedded = false }: { embedded?: boolean } = {}) {
+export function PresetPanel() {
   useLocale()
-  const { app, client, connection, backend, workspaceStamp, dispatchEditor, layout, dispatchLayout, docs, toast } = useApp()
+  const { app, client, connection, backend, workspaceStamp, dispatchEditor, layout, dispatchLayout, docs, toast, closeSettings } = useApp()
   const confirm = useConfirm()
   const documents = useStore(app.store, state => state.documents)
   const [presets, setPresets] = useState<ListedPreset[]>([])
@@ -74,14 +74,17 @@ export function PresetPanel({ embedded = false }: { embedded?: boolean } = {}) {
     })
   }, [client, running, reload])
 
+  // This list lives in the settings dialog; close it so the editor tab or the chat is not left behind it.
   const openPreset = (id: string): void => {
     docs.openPreset(id)
     dispatchEditor({ type: 'open', tab: presetTabId(id) })
+    closeSettings()
   }
 
-  const useInNewSession = (id: string): void => {
+  const startSessionWith = (id: string): void => {
     if (!layout.agentOpen) dispatchLayout({ type: 'toggleAgent' })
     app.newSession(app.chat, id)
+    closeSettings()
   }
 
   const createCustomPreset = async (): Promise<void> => {
@@ -133,37 +136,22 @@ export function PresetPanel({ embedded = false }: { embedded?: boolean } = {}) {
   })
 
   return (
-    <div className={styles['panel']} data-embedded={embedded || undefined}>
-      {!embedded && (
-        <div className={styles['headerRow']}>
-          <h2 className={styles['title']}>{t('activity.presets')}</h2>
-          {running && (
-            <IconButton
-              label={t('set2.presets.createLabel')}
-              data-testid="preset-create-toggle"
-              icon={<Icon name="plus" size="sm" />}
-              onClick={() => setCreating(v => !v)}
-            />
-          )}
-        </div>
-      )}
+    <div className={styles['panel']}>
       {running && (
         <div className={styles['filterRow']}>
           <SearchInput
-            size={embedded ? 'md' : 'sm'}
+            size="md"
             value={query}
             onChange={setQuery}
             ariaLabel={t('set2.presets.filterLabel')}
             placeholder={t('set2.presets.filterPlaceholder')}
           />
-          {embedded && (
-            <IconButton
-              label={t('set2.presets.createLabel')}
-              data-testid="preset-create-toggle"
-              icon={<Icon name="plus" size="sm" />}
-              onClick={() => setCreating(v => !v)}
-            />
-          )}
+          <IconButton
+            label={t('set2.presets.createLabel')}
+            data-testid="preset-create-toggle"
+            icon={<Icon name="plus" size="sm" />}
+            onClick={() => setCreating(v => !v)}
+          />
         </div>
       )}
       {creating && (
@@ -218,7 +206,7 @@ export function PresetPanel({ embedded = false }: { embedded?: boolean } = {}) {
                   <button
                     type="button"
                     className={styles['useButton']}
-                    onClick={() => useInNewSession(preset.info.id)}
+                    onClick={() => startSessionWith(preset.info.id)}
                   >
                     {t('presets.useInNewSession')}
                   </button>

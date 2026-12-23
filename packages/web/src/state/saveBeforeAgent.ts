@@ -19,10 +19,13 @@ export interface SaveDirtyResult {
 }
 
 /**
- * Saves every note with unsaved edits before the agent reads or writes files,
- * returning structured failure details for actionable user feedback.
+ * Saves every note with unsaved edits before the agent reads or writes files.
+ *
+ * The agent works on the files on disk. Without this, it would not see the user's unsaved text,
+ * and an edit it writes would collide with the dirty buffer (the editor then asks to reload or
+ * overwrite, losing one side). When a note cannot be saved, nothing is sent and `failed` says why.
  */
-export async function saveDirtyNotesDetailed(notes: DirtyNotes, isCurrent: () => boolean = () => true): Promise<SaveDirtyResult> {
+export async function saveDirtyNotes(notes: DirtyNotes, isCurrent: () => boolean = () => true): Promise<SaveDirtyResult> {
   const failed: SaveDirtyFailure[] = []
   const failedPaths = new Set<string>()
   const record = (path: string, reason: string) => {
@@ -49,15 +52,4 @@ export async function saveDirtyNotesDetailed(notes: DirtyNotes, isCurrent: () =>
     record(path, t('ws2.saveBeforeAgent.modifiedDuringSave'))
   }
   return failed.length === 0 ? { ok: true } : { ok: false, failed }
-}
-
-/**
- * Saves every note with unsaved edits before the agent reads or writes files.
- *
- * The agent works on the files on disk. Without this, it would not see the user's unsaved text,
- * and an edit it writes would collide with the dirty buffer (the editor then asks to reload or
- * overwrite, losing one side). Returns false when any note could not be saved; nothing is sent then.
- */
-export async function saveDirtyNotes(notes: DirtyNotes, isCurrent: () => boolean = () => true): Promise<boolean> {
-  return (await saveDirtyNotesDetailed(notes, isCurrent)).ok
 }

@@ -13,9 +13,9 @@ test('direct local launch needs no URL credentials, including after a session ex
 })
 
 test('opens a note, edits and saves it, asks the agent and approves an edit', async ({ app: page, server, problems }) => {
-  // The shell: title bar with the backend pill driven by `backend/status`, explorer from `fs/list`.
+  // The shell: title bar, explorer from `fs/list`, and the model the mock backend reports.
   await expect(page).toHaveTitle('Folio')
-  await expect(page.getByRole('button', { name: /Folio E2E Fake Backend/ })).toBeVisible()
+  await expect(page.getByRole('button', { name: '模型', exact: true })).toContainText('Mock Large')
   await expect(page.getByRole('banner')).toContainText(/workspace/)
 
   // Open a Markdown file from the explorer.
@@ -35,12 +35,12 @@ test('opens a note, edits and saves it, asks the agent and approves an edit', as
   await chip.click()
   await expect(page.getByText('找不到素材“demo”')).toBeVisible()
 
-  // Edit: the tab shows an unsaved marker; Ctrl+S writes the file through `fs/write`.
+  // Edit: the tab shows an unsaved marker; Ctrl+S (Cmd+S on macOS) writes the file through `fs/write`.
   await editor.click()
-  await page.keyboard.press('Control+End')
+  await page.keyboard.press('ControlOrMeta+End')
   await page.keyboard.type('新增的一行')
   await expect(tab.getByRole('img', { name: '有未保存的修改' })).toBeVisible()
-  await page.keyboard.press('Control+s')
+  await page.keyboard.press('ControlOrMeta+s')
   await expect(tab.getByRole('img', { name: '有未保存的修改' })).toHaveCount(0)
   await expect.poll(() => server.read('welcome.md')).toContain('新增的一行')
 
@@ -58,15 +58,14 @@ test('opens a note, edits and saves it, asks the agent and approves an edit', as
   await expect(card).toBeVisible()
   await expect(card.getByText('等待你的决定')).toBeVisible()
   await expect(card).toContainText('修改目标与本轮附带的“welcome.md”不同')
-  await expect(agent.getByText('正在回答…')).toHaveCount(0)
   await expect(card.getByTestId('diff')).toContainText('New line from the mock backend.')
   await expect(card.locator('[data-kind="added"]')).toHaveCount(1)
   await expect(card.locator('[data-kind="removed"]')).toHaveCount(1)
   await expect(card.locator('[data-kind="context"]')).toHaveCount(2)
-  const tools = agent.locator('summary').filter({ hasText: '工具调用' }).first()
-  await expect(tools).toBeVisible()
+  // Tool calls stay folded behind the progress row until asked for.
+  const steps = agent.getByRole('button', { name: '正在整理…' })
   await expect(agent.getByRole('button', { name: /Search materials/ })).toHaveCount(0)
-  await tools.click()
+  await steps.click()
   await expect(agent.getByRole('button', { name: /Search materials/ })).toBeVisible()
 
   // Approve: the turn finishes and the anchors in the answer are chips.

@@ -5,6 +5,7 @@ import { t, useLocale } from '../i18n/index.ts'
 import { LATEX_SNIPPETS, LATEX_SNIPPET_CATEGORIES } from './latexQuickEdit.ts'
 import type { LatexSnippet, LatexSnippetCategory } from './latexQuickEdit.ts'
 import { renderMathResult } from './math.ts'
+import { MathView } from './MathView.tsx'
 import styles from './LatexQuickEditor.module.css'
 
 export interface LatexQuickEditorProps {
@@ -17,7 +18,6 @@ export interface LatexQuickEditorProps {
 }
 
 function SnippetChip({ snippet, onInsert }: { snippet: LatexSnippet; onInsert(s: LatexSnippet): void }) {
-  const preview = useMemo(() => renderMathResult(snippet.previewLatex, false).html, [snippet.previewLatex])
   return (
     <button
       type="button"
@@ -27,7 +27,7 @@ function SnippetChip({ snippet, onInsert }: { snippet: LatexSnippet; onInsert(s:
       onMouseDown={event => event.preventDefault()}
       onClick={() => onInsert(snippet)}
     >
-      <span className={styles['chipMath']} dangerouslySetInnerHTML={{ __html: preview }} />
+      <MathView className={styles['chipMath']} latex={snippet.previewLatex} />
     </button>
   )
 }
@@ -53,7 +53,7 @@ export function LatexQuickEditor({
     el.setSelectionRange(el.value.length, el.value.length)
   }, [])
 
-  const preview = useMemo(() => renderMathResult(latex, display), [latex, display])
+  const error = useMemo(() => renderMathResult(latex, display).error, [latex, display])
   const visibleSnippets = useMemo(
     () => LATEX_SNIPPETS.filter(item => item.category === category),
     [category],
@@ -149,18 +149,18 @@ export function LatexQuickEditor({
         </div>
       </div>
 
-      <div className={styles['previewBox']} data-empty={latex.trim() === '' || undefined} data-error={preview.error !== null || undefined}>
+      <div className={styles['previewBox']} data-empty={latex.trim() === '' || undefined} data-error={error !== null || undefined}>
         {latex.trim() === '' ? (
           <span className={styles['previewPlaceholder']}>{t('latex.previewPlaceholder')}</span>
         ) : (
-          <div className={styles['previewMath']} dangerouslySetInnerHTML={{ __html: preview.html }} />
+          <MathView className={styles['previewMath']} latex={latex} display={display} />
         )}
       </div>
 
-      {preview.error !== null && (
+      {error !== null && (
         <div className={styles['errorBar']} role="status">
           <Icon name="warn" size="xs" />
-          <span className={styles['errorText']}>{preview.error}</span>
+          <span className={styles['errorText']}>{error}</span>
         </div>
       )}
 

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { expect, test } from './fixtures.ts'
+import type { Page } from '@playwright/test'
 
 const exec = promisify(execFile)
 
@@ -55,7 +56,7 @@ test.describe('video player', () => {
     await page.getByRole('treeitem', { name: 'welcome.md' }).click()
     const editor = page.getByRole('textbox', { name: '编辑器：welcome.md' })
     await editor.click()
-    await page.keyboard.press('Control+Home')
+    await page.keyboard.press('ControlOrMeta+Home')
     await page.keyboard.type('before saving')
     await page.getByRole('treeitem', { name: 'demo.mp4' }).click()
     await page.getByRole('button', { name: 'second line' }).click()
@@ -87,7 +88,7 @@ test.describe('video player', () => {
     await page.getByRole('tab', { name: 'welcome.md' }).click()
     await expect(editor).toContainText('before saving')
     expect(await server.read('welcome.md')).toBe(original)
-    await page.keyboard.press('Control+s')
+    await page.keyboard.press('ControlOrMeta+s')
     await expect.poll(() => server.read('welcome.md')).toBe('before saving' + original)
     expect(problems).toEqual([])
   })
@@ -213,7 +214,7 @@ test.describe('video player', () => {
     await page.getByRole('treeitem', { name: 'b.md' }).click()
     await page.getByRole('treeitem', { name: 'a.md' }).click()
     await page.locator('.cm-content').click()
-    await page.keyboard.press('Control+a')
+    await page.keyboard.press('ControlOrMeta+a')
     // Insert via per-row cue button replaces active selection in co-visible focused note `a.md`.
     await page.getByRole('button', { name: 'first line' }).hover()
     await page.getByTestId('cue-insert-0').click({ force: true })
@@ -227,10 +228,10 @@ test.describe('video player', () => {
     await expect(page.locator('.cm-content')).not.toContainText('keep this')
     // Each insert has its own undo boundary: first undo removes only the second insert; second undo restores "keep this".
     await page.locator('.cm-content').click()
-    await page.keyboard.press('Control+z')
+    await page.keyboard.press('ControlOrMeta+z')
     await expect(page.locator('.cm-content')).toContainText('0:01')
     await expect(page.locator('.cm-content')).not.toContainText('0:05')
-    await page.keyboard.press('Control+z')
+    await page.keyboard.press('ControlOrMeta+z')
     await expect(page.locator('.cm-content')).toContainText('keep this')
   })
 
@@ -293,7 +294,7 @@ test.describe('subtitle overlay and playback rate', () => {
     if (scratch !== '') await rm(scratch, { recursive: true, force: true })
   })
 
-  async function openVideo(page: any, server: { dir: string }): Promise<void> {
+  async function openVideo(page: Page): Promise<void> {
     await page.reload()
     await page.getByRole('treeitem', { name: 'subs.mp4' }).click()
     await expect(page.getByTestId('video-player')).toBeVisible()
@@ -307,7 +308,7 @@ test.describe('subtitle overlay and playback rate', () => {
     const bytes = await (await import('node:fs/promises')).readFile(clip)
     await writeFile(join(server.dir, 'subs.mp4'), bytes)
     await writeFile(join(server.dir, 'subs.srt'), SRT)
-    await openVideo(page, server)
+    await openVideo(page)
 
     const overlay = page.getByTestId('subtitle-overlay')
     await page.locator('[data-testid="video-player"] video').evaluate((node: HTMLVideoElement) => {
@@ -338,7 +339,7 @@ test.describe('subtitle overlay and playback rate', () => {
     expect(await overlay.evaluate((node: HTMLElement) => getComputedStyle(node).fontSize)).toBe(`${before + 1}px`)
 
     // Reload: the overlay comes back with the same size and place.
-    await openVideo(page, server)
+    await openVideo(page)
     await page.getByTestId('cc-trigger').click()
     await expect(page.getByTestId('subtitle-size')).toHaveText(String(before + 1))
     await page.locator('[data-testid="video-player"] video').evaluate((node: HTMLVideoElement) => {
@@ -358,7 +359,7 @@ test.describe('subtitle overlay and playback rate', () => {
   test('subtitle keyboard, long lines and maximum size stay within the resized image', async ({ server, app: page }) => {
     await copyFile(clip, join(server.dir, 'subs.mp4'))
     await server.write('subs.srt', SRT.replace('first line', '很长的一句话'.repeat(12)))
-    await openVideo(page, server)
+    await openVideo(page)
     await page.getByRole('button', { name: 'second line' }).click()
     const overlay = page.getByTestId('subtitle-overlay')
     await expect(overlay).toBeVisible()
@@ -385,10 +386,53 @@ test.describe('subtitle overlay and playback rate', () => {
     }
   })
 
+  test('transcript search takes the very next key and shows the first match', async ({ server, app: page }) => {
+    await copyFile(clip, join(server.dir, 'subs.mp4'))
+    const stamp = (seconds: number): string => `00:00:${String(Math.floor(seconds)).padStart(2, '0')},${seconds % 1 === 0 ? '000' : '500'}`
+    await server.write('subs.srt', Array.from({ length: 38 }, (_, i) =>
+      `${i + 1}\n${stamp(i / 2)} --> ${stamp(i / 2 + 0.5)}\n${i >= 30 ? 'needle' : 'line'} number ${i}\n`).join('\n'))
+    await openVideo(page)
+    const input = page.getByTestId('transcript-search-input')
+
+    // Dispatched inside the page, so nothing can run between the shortcut and the check.
+    const focusAfterShortcut = (): Promise<string | null | undefined> => page.getByTestId('video-player').evaluate((player: HTMLElement) => {
+      player.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true }))
+      return document.activeElement?.getAttribute('data-testid')
+    })
+    expect(await focusAfterShortcut()).toBe('transcript-search-input')
+    await input.press('Escape')
+    await page.getByRole('tab', { name: /书签/ }).click()
+    expect(await focusAfterShortcut()).toBe('transcript-search-input')
+    await input.press('Escape')
+    await page.getByTestId('transcript-collapse').click()
+    await expect(page.getByTestId('transcript')).toHaveCount(0)
+    expect(await focusAfterShortcut()).toBe('transcript-search-input')
+    await input.press('Escape')
+    expect(await page.getByTestId('transcript-search-toggle').evaluate((button: HTMLElement) => {
+      button.click()
+      return document.activeElement?.getAttribute('data-testid')
+    })).toBe('transcript-search-input')
+
+    // A click on a player button leaves the focus on the page.
+    await input.press('Escape')
+    await page.getByTestId('video-player').getByRole('button', { name: '播放', exact: true }).click()
+    await page.keyboard.press('ControlOrMeta+f')
+    await expect(input).toBeFocused()
+
+    const row = (n: number) => page.getByTestId('transcript').getByRole('button', { name: `needle number ${n}`, exact: true })
+    await expect(row(30)).not.toBeInViewport()
+    await page.keyboard.type('needle')
+    await expect(page.getByTestId('video-player')).toContainText('1/8')
+    await expect(row(30)).toBeInViewport()
+    await page.keyboard.press('Enter')
+    await expect(page.getByTestId('video-player')).toContainText('2/8')
+    await expect(row(31)).toBeInViewport()
+  })
+
   test('custom rate applies and each video keeps its own speed', async ({ server, app: page }) => {
     const bytes = await (await import('node:fs/promises')).readFile(clip)
     await writeFile(join(server.dir, 'subs.mp4'), bytes)
-    await openVideo(page, server)
+    await openVideo(page)
 
     const speed = page.getByTestId('player-speed')
     await speed.click()

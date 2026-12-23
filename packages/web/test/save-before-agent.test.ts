@@ -28,28 +28,28 @@ function notes(outcomes: Record<string, SaveOutcome>): { dirtyPaths(): string[];
 describe('saveDirtyNotes', () => {
   it('saves every dirty note and reports success', async () => {
     const store = notes({ 'a.md': { result: 'saved' }, 'b.md': { result: 'saved' } })
-    expect(await saveDirtyNotes(store)).toBe(true)
+    expect((await saveDirtyNotes(store)).ok).toBe(true)
     expect(store.saved).toEqual(['a.md', 'b.md'])
   })
 
   it('is fine with nothing to save', async () => {
-    expect(await saveDirtyNotes(notes({}))).toBe(true)
+    expect((await saveDirtyNotes(notes({}))).ok).toBe(true)
   })
 
   it('does not proceed on a no-op or a newly dirty note', async () => {
-    expect(await saveDirtyNotes(notes({ 'a.md': { result: 'noop' } }))).toBe(false)
+    expect((await saveDirtyNotes(notes({ 'a.md': { result: 'noop' } }))).ok).toBe(false)
     const store = notes({ 'a.md': { result: 'saved' } })
     store.dirtyPaths = () => store.saved.length ? ['new.md'] : ['a.md']
-    expect(await saveDirtyNotes(store)).toBe(false)
+    expect((await saveDirtyNotes(store)).ok).toBe(false)
   })
 
   it('fails on a conflict but still tries the other notes', async () => {
     const store = notes({ 'a.md': { result: 'conflict' }, 'b.md': { result: 'saved' } })
-    expect(await saveDirtyNotes(store)).toBe(false)
+    expect((await saveDirtyNotes(store)).ok).toBe(false)
     expect(store.saved).toEqual(['a.md', 'b.md'])
   })
 
   it('fails on a write error', async () => {
-    expect(await saveDirtyNotes(notes({ 'a.md': { result: 'error', error: new Error('disk') } }))).toBe(false)
+    expect((await saveDirtyNotes(notes({ 'a.md': { result: 'error', error: new Error('disk') } }))).ok).toBe(false)
   })
 })

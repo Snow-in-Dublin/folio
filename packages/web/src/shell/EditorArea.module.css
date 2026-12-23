@@ -139,23 +139,3 @@
 .area[data-compact='true'] { flex-direction: column; }
 .slot { min-height: 0; }
 .slot[hidden] { display: none; }
-.switcher {
-  display: flex;
-  gap: var(--space-1);
-  padding: var(--space-1);
-  background: var(--bg-chrome);
-}
-.switcher button {
-  flex: 1;
-  min-width: 0;
-  height: var(--control-height);
-  color: var(--text-secondary);
-  border-radius: var(--radius-sm);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.switcher button[aria-pressed='true'] {
-  background: var(--bg-selected);
-  color: var(--text-primary);
-}

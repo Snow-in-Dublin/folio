@@ -1,32 +1,17 @@
-import { formatTimestamp } from '@folio/shared'
 import { Icon } from '../ui/Icon.tsx'
-import { useEffect, useRef, useState } from 'react'
+import { useState } from 'react'
 import { useApp } from '../app/AppContext.tsx'
 import { t } from '../i18n/index.ts'
 import { describeError } from '../lib/errors.ts'
-import { fileKind } from '../lib/files.ts'
 import { useStore } from 'zustand'
 import { overallPercent, stageLabel } from '../state/preprocess.ts'
 import styles from './StatusBar.module.css'
 
-const CJK_OR_WORD_RE = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]|[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*/g
-
-/** Counts CJK characters individually and contiguous Latin/digit words as one unit each. */
-export function countWords(text: string): number {
-  let count = 0
-  CJK_OR_WORD_RE.lastIndex = 0
-  while (CJK_OR_WORD_RE.exec(text) !== null) count += 1
-  return count
-}
-
 export function StatusBar() {
-  const { app, backend, connection, watchStatus, refreshWorkspace, openMaterialTask, activeTab, client, toast, layout, dispatchLayout, openSettings, docs, pluginSnapshot, noteJobs, unbound, workspaceStamp } = useApp()
+  const { app, backend, connection, watchStatus, refreshWorkspace, openMaterialTask, activeTab, client, toast, layout, dispatchLayout, openSettings, pluginSnapshot, noteJobs, unbound, workspaceStamp } = useApp()
   const [dismissedJobKey, setDismissedJobKey] = useState<string | null>(null)
-  const cursor = useStore(app.store, state => state.editor.cursor)
-  const videoTime = useStore(app.store, state => activeTab === null ? undefined : state.media.times.get(activeTab))
   const jobs = useStore(app.store, state => state.media.jobs)
   const materials = useStore(app.store, state => state.media.index)
-  const activeEntry = useStore(app.store, state => activeTab === null ? undefined : state.documents.get(activeTab))
   const activeMaterial = activeTab === null ? undefined : materials.byPath.get(activeTab)
   const activeJob = activeMaterial === undefined ? undefined : jobs.get(activeMaterial.id)
   const running = [...jobs.values()].find(job => job.phase === 'running' || job.phase === 'queued')
@@ -36,36 +21,6 @@ export function StatusBar() {
       ? activeJob
       : (recoverable ?? running)
   const status = backend?.status ?? 'stopped'
-  const kind = activeTab !== null && !activeTab.startsWith('wb:preset:') ? fileKind(activeTab) : null
-  const isText = kind === 'markdown' || kind === 'text'
-  const entryKind = activeEntry?.kind ?? null
-  const docStatus = activeEntry?.status ?? null
-  const docRevision = activeEntry?.revision ?? -1
-  const editSeq = activeEntry?.editSeq ?? -1
-
-  const [wordCount, setWordCount] = useState<number | null>(null)
-  const wordCountKeyRef = useRef<string | null>(null)
-
-  useEffect(() => {
-    if (!isText || entryKind === 'binary' || activeTab === null || docStatus !== 'ready') {
-      wordCountKeyRef.current = null
-      setWordCount(null)
-      return
-    }
-    const compute = (): void => {
-      const text = docs.getText(activeTab)
-      setWordCount(text === undefined ? null : countWords(text))
-    }
-    const key = `${activeTab}:${docRevision}`
-    if (wordCountKeyRef.current !== key) {
-      wordCountKeyRef.current = key
-      compute()
-      return
-    }
-    const timer = setTimeout(compute, 250)
-    return () => clearTimeout(timer)
-  }, [activeTab, isText, entryKind, docStatus, docRevision, editSeq, docs])
-
   const restart = async (): Promise<void> => {
     try {
       await client.request('backend/restart', {})

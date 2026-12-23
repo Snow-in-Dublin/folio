@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useReducer,
 import type { ReactNode } from 'react'
 import { DEFAULT_COMPLETION_SETTINGS, resolveCompletionSettings } from '@folio/shared'
 import type { Anchor, CompletionSettings } from '@folio/shared'
-import type { FileHistoryEntry, NoteJobSnapshot, WorkspaceHistoryEntry } from '@folio/protocol'
+import type { FileHistoryEntry, NoteJobSnapshot } from '@folio/protocol'
 import { useStore } from 'zustand'
 import { WebPluginHost } from '../plugins/host.ts'
 import type { PluginHostSnapshot } from '../plugins/host.ts'
@@ -19,13 +19,12 @@ import { basename, fileKind } from '../lib/files.ts'
 import { defaultStore, readJson, removeKey } from '../lib/storage.ts'
 import { dispatchAnchor } from '../player/openAnchor.ts'
 import { activeTabOf, allTabs, findTab, pluginTabId, presetIdOfTab, toRecoveryTabs } from '../state/editorGroups.ts'
-import type { EditorAction, EditorGroupsState } from '../state/editorGroups.ts'
+import type { EditorGroupsState } from '../state/editorGroups.ts'
 import { fitLayout, LAYOUT_KEY, loadLayout, sanitizeLayout, saveLayout, splitGeometry, tabsStorageKey, viewportReducer } from '../state/layout.ts'
-import type { LayoutAction, LayoutState } from '../state/layout.ts'
+import type { LayoutState } from '../state/layout.ts'
 import { useConfirm } from '../ui/Confirm.tsx'
 import { useToast } from '../ui/Toast.tsx'
 import { switchWorkspace } from '../workspace/switchWorkspace.ts'
-import type { PlannedDiscardItem } from '../workspace/switchWorkspace.ts'
 import { readOrCreateWindowId } from './appContextTypes.ts'
 import type { AppContextValue, NavigationIntent, OpenOptions } from './appContextTypes.ts'
 import { useAppLifecycleEffects } from './useAppLifecycleEffects.ts'
@@ -243,7 +242,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         },
         notify: (msg, tone) => toastRef.current(msg, tone),
       }),
-    [client, docs],
+    [client, dispatchEditor, docs, runtime],
   )
   const [pluginSnapshot, setPluginSnapshot] = useState<PluginHostSnapshot>(() => pluginHost.getSnapshot())
   useEffect(() => pluginHost.subscribe(() => setPluginSnapshot(pluginHost.getSnapshot())), [pluginHost])
@@ -505,7 +504,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       runtime.videos.clear()
       client.dispose()
     }
-  }, [app, client, docs, restoreDraftNow, runtime, updateWatchStatus])
+  }, [app, client, dispatchEditor, docs, flushStatePatch, getEditor, pluginHost, restoreDraftNow, runtime, store, updateWatchStatus])
 
   // ── persistence ──
   useEffect(() => {
@@ -907,7 +906,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }
       }
     },
-    [clearPlannedDiscard, client, confirm, confirmPlannedDiscard, docs, getEditor, homeInfo, markPlannedDiscard, openFileInCurrent, saveTab, toast, unbound, workspaceId, workspacePath, workspaceStamp],
+    [clearPlannedDiscard, client, confirm, confirmPlannedDiscard, docs, getEditor, homeInfo, markPlannedDiscard, openFileInCurrent, runtime, saveTab, store, toast, unbound, workspaceId, workspacePath, workspaceStamp],
   )
 
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -1116,6 +1115,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       canGoForward,
       goBack,
       goForward,
+      locale,
     }),
     [
       app,
@@ -1128,6 +1128,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       workspacePath,
       trust,
       workspaceEpoch,
+      connectionId,
       backendInstanceId,
       workspaceStamp,
       watchStatus,
@@ -1135,6 +1136,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       docs,
       editor,
       getEditor,
+      dispatchEditor,
       layout,
       activeTab,
       toast,

@@ -39,16 +39,13 @@ function statusChipOf(row: MaterialRow, status: PreprocessStatus | undefined): {
 }
 
 export function Library() {
-  const locale = useLocale()
+  useLocale()
   const { app, media, client, connection, openFile, dispatchLayout, toast } = useApp()
-  const sortOptions = useMemo<SelectOptionItem[]>(
-    () => [
-      { value: 'recent', label: t('lib2.sort.recent') },
-      { value: 'title', label: t('lib2.sort.title') },
-      { value: 'stale', label: t('lib2.sort.stale') },
-    ],
-    [locale],
-  )
+  const sortOptions: SelectOptionItem[] = [
+    { value: 'recent', label: t('lib2.sort.recent') },
+    { value: 'title', label: t('lib2.sort.title') },
+    { value: 'stale', label: t('lib2.sort.stale') },
+  ]
   const index = useStore(app.store, state => state.media.index)
   const registryError = useStore(app.store, state => state.media.registryError)
   const jobs = useStore(app.store, state => state.media.jobs)

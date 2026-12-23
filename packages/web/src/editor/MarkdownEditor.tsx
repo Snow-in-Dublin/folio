@@ -172,7 +172,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
   const [outlineTick, setOutlineTick] = useState(0)
   const [uploadingCount, setUploadingCount] = useState(0)
 
-  const slashItems = useMemo(() => {
+  const slashItems = ((): SlashCommandItem[] => {
     if (slashTrigger === null) return []
     const base = filterSlashCommands(slashTrigger.query)
     const q = slashTrigger.query.trim().toLowerCase()
@@ -193,11 +193,8 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
         pluginRun: spec.run,
       }))
     return [...base, ...pluginItems]
-  }, [appCtx?.pluginSnapshot.slashCommands, locale, slashTrigger])
-  const latexCmdItems = useMemo(
-    () => (latexCmdTrigger === null ? [] : filterLatexCommands(latexCmdTrigger.query)),
-    [latexCmdTrigger, locale],
-  )
+  })()
+  const latexCmdItems = latexCmdTrigger === null ? [] : filterLatexCommands(latexCmdTrigger.query)
 
   useEffect(() => {
     const view = viewRef.current
@@ -697,12 +694,13 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [entry.revision])
 
+  const { consumeFocus, navigationSeq } = props
   // A second search hit can target the same mounted view. Wait for the document
   // (including any restored draft) before consuming the navigation request.
   useEffect(() => {
     const view = viewRef.current
     if (!view) return
-    const destination = props.consumeFocus(path, entry.entryId)
+    const destination = consumeFocus(path, entry.entryId)
     if (!destination) return
     if (destination.line === undefined) {
       if (destination.focus) view.contentDOM.focus({ preventScroll: true })
@@ -714,7 +712,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     const line = doc.line(Math.max(1, Math.min(doc.lines, destination.line)))
     const anchor = Math.min(line.to, line.from + Math.max(0, (destination.column ?? 1) - 1))
     view.dispatch({ selection: { anchor }, effects: EditorView.scrollIntoView(anchor, { y: 'center' }) })
-  }, [path, entry.entryId, props.navigationSeq, props.consumeFocus])
+  }, [path, entry.entryId, navigationSeq, consumeFocus])
 
   const completion = props.completion
   const completionFeatures = completion?.features
@@ -898,12 +896,13 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
         ? t('ed2.anchor.page', { page: pageRaw })
         : (chip.dataset['anchorLabel'] ?? '')
     const tSec = kind === 'time' && startRaw !== undefined && Number.isFinite(Number(startRaw)) ? Number(startRaw) : undefined
-    const videoUrl = kind === 'time' && matId !== '' ? `/media/${encodeURIComponent(matId)}` : undefined
+    // An unregistered material has no frame or subtitles to ask for.
+    const videoUrl = kind === 'time' && mat !== undefined ? `/media/${encodeURIComponent(matId)}` : undefined
     const cachedFrame = videoUrl !== undefined && tSec !== undefined ? (getCachedVideoFrame(videoUrl, tSec) ?? null) : null
     const hint = kind === 'time' ? t('ed2.anchor.hintTime') : t('ed2.anchor.hintEdit')
     const pr = parent.getBoundingClientRect()
     const cr = chip.getBoundingClientRect()
-    const cardH = kind === 'time' && matId !== '' ? 210 : 84
+    const cardH = videoUrl !== undefined ? 210 : 84
     const left = Math.max(8, Math.min(Math.max(8, pr.width - 288), cr.left - pr.left))
     const below = cr.bottom - pr.top + 6
     const top = below + cardH > pr.height && cr.top - pr.top - cardH > 8 ? cr.top - pr.top - cardH - 4 : below
@@ -917,7 +916,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
           )
         })
       }
-      void fetch(`/media/${encodeURIComponent(matId)}/subtitles.json`)
+      void fetch(`${videoUrl}/subtitles.json`)
         .then(r => (r.ok ? r.json() : null))
         .then((data: { cues?: Array<{ start: number; end: number; text: string }> } | null) => {
           const cues = data?.cues
@@ -1245,6 +1244,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
           )}
           {latexEditor !== null && markdown && (
             <LatexQuickEditor
+              key={`${latexEditor.from}:${latexEditor.to}`}
               initialLatex={latexEditor.latex}
               initialDisplay={latexEditor.display}
               position={{ left: latexEditor.left, top: latexEditor.top }}

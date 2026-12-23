@@ -8,6 +8,7 @@ import { findWidgetBlocksInDoc } from '../widget/widgetBlock.ts'
 import { detectLatexCommandTrigger } from './latexQuickEdit.ts'
 import { findMathAtPosition } from './math.ts'
 import { detectSlashTrigger } from './slash.ts'
+import { altBinding } from './altBinding.ts'
 
 export interface GhostSuggestion {
   readonly pos: number
@@ -337,7 +338,7 @@ export function createCompletionExtension(options: CompletionExtensionOptions): 
 
   return [
     ghostTextExtension(),
-    keymap.of([{ key: 'Alt-\\', run: view => triggerNow(view, true) }]),
+    keymap.of([altBinding('\\', 'Backslash', view => triggerNow(view, true))]),
     driver,
   ]
 }

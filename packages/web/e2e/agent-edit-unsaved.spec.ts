@@ -25,6 +25,34 @@ test('a later edit survives approval and a fresh diff can be rejected', async ({
   expect(problems).toEqual([])
 })
 
+// Folio's own edit tool never writes by itself: the server checks the file again on approval.
+test('a proposed note edit is written on approval and refused once the note has changed', async ({ app: page, server, problems }) => {
+  const agent = page.getByRole('complementary', { name: 'Agent' })
+  const composer = agent.getByRole('textbox', { name: '给 Agent 的消息' })
+  const cards = agent.getByTestId('review-proposal-card')
+  const propose = async () => {
+    await composer.fill('请提议一处补充')
+    await agent.getByRole('button', { name: '发送' }).click()
+  }
+
+  await propose()
+  await expect(cards).toHaveCount(1)
+  await expect(cards.first().locator('[data-kind="added"]').last()).toContainText('Proposed line.')
+  expect(await server.read('mock-note.md')).toBe(NOTE)
+  await cards.first().getByRole('button', { name: '确认写入' }).click()
+  await expect(cards.first()).toContainText('已写入磁盘')
+  expect(await server.read('mock-note.md')).toBe(`${NOTE}\nProposed line.\n`)
+
+  await propose()
+  await expect(cards).toHaveCount(2)
+  const latest = '# My revised note\nKeep this line.\n'
+  await server.write('mock-note.md', latest)
+  await cards.last().getByRole('button', { name: '确认写入' }).click()
+  await expect(cards.last()).toContainText('已失效（文件已变化）')
+  expect(await server.read('mock-note.md')).toBe(latest)
+  expect(problems).toEqual([])
+})
+
 // The agent reads and writes files on disk. A note with unsaved edits used to end in a conflict
 // after an accepted edit: reload lost the user's text, overwrite lost the agent's.
 test('unsaved note edits are saved before the agent edits the same note', async ({ app: page, server, problems }) => {
@@ -35,7 +63,7 @@ test('unsaved note edits are saved before the agent edits the same note', async 
 
   // Type without saving.
   await editor.click()
-  await page.keyboard.press('Control+End')
+  await page.keyboard.press('ControlOrMeta+End')
   await page.keyboard.type('我的时间点')
   await expect(tab.getByRole('img', { name: '有未保存的修改' })).toBeVisible()
 

@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs'
-import { join, relative } from 'node:path'
+import { basename, join, relative } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 const SRC_DIR = join(import.meta.dirname, '..', 'src')
@@ -255,25 +255,45 @@ describe('Folio Design System v2 — Strict Zero-Bypass Audit', () => {
     const violations: string[] = []
     for (const file of tsxFiles) {
       if (!file.endsWith('.tsx')) continue
-      const rel = relative(SRC_DIR, file)
       const src = readFileSync(file, 'utf8')
-      const m = src.match(/import\s+(\w+)\s+from\s+['"](\.[^'"]+\.module\.css)['"]/)
-      if (!m || !m[1] || !m[2]) continue
-      const varName = m[1]
-      const cssPath = join(file, '..', m[2])
-      const css = stripCssComments(readFileSync(cssPath, 'utf8'))
-      const defined = new Set([...css.matchAll(/\.([a-zA-Z_-][a-zA-Z0-9_-]*)/g)].map(x => x[1]))
-      const used = new Set<string>()
-      const reBracket = new RegExp(`\\b${varName}\\[['"]([^'"]+)['"]\\]`, 'g')
-      const reDot = new RegExp(`\\b${varName}\\.([a-zA-Z_-][a-zA-Z0-9_-]*)`, 'g')
-      for (const hit of src.matchAll(reBracket)) if (hit[1]) used.add(hit[1])
-      for (const hit of src.matchAll(reDot)) if (hit[1]) used.add(hit[1])
-      for (const cls of used) {
-        if (!defined.has(cls)) {
-          violations.push(`${rel}: ${varName}['${cls}'] is not defined in ${m[2]}`)
+      for (const [, varName = '', cssImport = ''] of src.matchAll(/import\s+(\w+)\s+from\s+['"](\.[^'"]+\.module\.css)['"]/g)) {
+        const css = stripCssComments(readFileSync(join(file, '..', cssImport), 'utf8'))
+        const defined = new Set([...css.matchAll(/\.([a-zA-Z_-][a-zA-Z0-9_-]*)/g)].map(x => x[1]))
+        const used = new Set([...src.matchAll(new RegExp(`\\b${varName}(?:\\[['"]([^'"]+)['"]\\]|\\.([a-zA-Z_][\\w-]*))`, 'g'))].map(hit => hit[1] ?? hit[2]!))
+        for (const cls of used) {
+          if (!defined.has(cls)) violations.push(`${relative(SRC_DIR, file)}: ${varName}['${cls}'] is not defined in ${cssImport}`)
         }
       }
     }
     expect(violations, 'Every CSS Module class referenced in TSX must exist').toEqual([])
+  })
+})
+
+describe('no leftovers', () => {
+  const files = walk(SRC_DIR, ['.ts', '.tsx'])
+  const isMessages = (file: string): boolean => relative(SRC_DIR, file).startsWith('i18n')
+  const code = files.filter(file => !isMessages(file)).map(file => readFileSync(file, 'utf8'))
+
+  it('uses every message key', () => {
+    const all = code.join('\n')
+    // `permission.kind.${kind}` counts as a use of every key below `permission.kind.`.
+    const prefixes = [...all.matchAll(/`([a-zA-Z][\w.]*\.)\$\{/g)].map(match => match[1]!)
+    const keys = new Set(files.filter(isMessages).flatMap(file =>
+      [...readFileSync(file, 'utf8').matchAll(/^\s+'([\w.-]+)':/gm)].map(match => match[1]!)))
+    const unused = [...keys].filter(key =>
+      !prefixes.some(prefix => key.startsWith(prefix)) && !['\'', '"', '`'].some(quote => all.includes(`${quote}${key}${quote}`)))
+    expect(unused).toEqual([])
+  })
+
+  it('uses every class of every CSS module', () => {
+    const unused = walk(SRC_DIR, ['.module.css']).flatMap(file => {
+      const css = stripCssComments(readFileSync(file, 'utf8'))
+      const users = code.filter(source => source.includes(basename(file))).join('\n')
+      const names = new Set([...css.replace(/:global\([^)]*\)/g, '').replace(/\{[^{}]*\}/g, '{}').matchAll(/\.([a-zA-Z_][\w-]*)/g)].map(match => match[1]!))
+      return [...names]
+        .filter(name => !new RegExp(`['"\`.]${name}\\b`).test(users) && !new RegExp(`composes:[^;]*\\b${name}\\b`).test(css))
+        .map(name => `${relative(SRC_DIR, file)}: .${name}`)
+    })
+    expect(unused).toEqual([])
   })
 })

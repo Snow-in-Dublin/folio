@@ -1,7 +1,8 @@
 import { useMemo } from 'react'
 import { t } from '../i18n/index.ts'
+import type { MessageKey } from '../i18n/index.ts'
 import { buildUnifiedDiff } from '../lib/diff.ts'
-import type { DiffLine } from '../lib/diff.ts'
+import type { DiffLine, UnifiedDiff } from '../lib/diff.ts'
 import styles from './DiffView.module.css'
 
 export interface DiffViewProps {
@@ -15,14 +16,28 @@ export interface DiffViewProps {
 
 const GUTTER = { context: ' ', added: '+', removed: '-' } as const
 
-/** Unified diff of one file: unchanged lines dimmed, added and removed lines tinted. */
+function DiffNote({ message }: { message: MessageKey }) {
+  return <div className={styles['diff']}><p className={styles['note']}>{t(message)}</p></div>
+}
+
+/** Diff between two texts of one file. */
 export function DiffView({ path, oldText, newText, maxLines }: DiffViewProps) {
   const diff = useMemo(() => buildUnifiedDiff(oldText, newText), [oldText, newText])
+  if (diff.identical && !diff.isNewFile && oldText !== newText) return <DiffNote message="diff.lineEndings" />
+  return <UnifiedDiffView path={path} diff={diff} {...(maxLines === undefined ? {} : { maxLines })} />
+}
 
-  if (diff.identical) {
-    const message = diff.isNewFile ? 'diff.emptyFile' : oldText === newText ? 'diff.identical' : 'diff.lineEndings'
-    return <div className={styles['diff']}><p className={styles['note']}>{t(message)}</p></div>
-  }
+export interface UnifiedDiffViewProps {
+  path: string
+  /** `null`: the changed text is not known. */
+  diff: UnifiedDiff | null
+  maxLines?: number
+}
+
+/** Unified diff of one file: unchanged lines dimmed, added and removed lines tinted. */
+export function UnifiedDiffView({ path, diff, maxLines }: UnifiedDiffViewProps) {
+  if (diff === null) return <DiffNote message="diff.unavailable" />
+  if (diff.identical) return <DiffNote message={diff.isNewFile ? 'diff.emptyFile' : 'diff.identical'} />
 
   let budget = maxLines ?? Number.POSITIVE_INFINITY
   let hidden = 0

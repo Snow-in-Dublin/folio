@@ -1,6 +1,6 @@
 /**
- * Line diff and unified-diff hunks, for the permission card (ACP `diff` content:
- * `{ path, oldText, newText }`). Small LCS implementation: notes are small files, and
+ * Line diff and unified-diff hunks, built from two texts or read from a Git patch, for
+ * permission cards, tool calls and version comparison. Small LCS implementation: notes are small files, and
  * for pathological sizes the changed middle falls back to "all removed, all added".
  */
 
@@ -142,15 +142,62 @@ export function buildUnifiedDiff(oldText: string | null | undefined, newText: st
   return { hunks, added, removed, identical: false, isNewFile }
 }
 
-const PREFIX: Record<DiffLineKind, string> = { context: ' ', added: '+', removed: '-' }
+/** Summary of hunks that were made elsewhere. */
+export function unifiedDiffOfHunks(hunks: DiffHunk[], isNewFile: boolean): UnifiedDiff {
+  const count = (kind: DiffLineKind) => hunks.reduce((sum, hunk) => sum + hunk.lines.filter(l => l.kind === kind).length, 0)
+  return { hunks, added: count('added'), removed: count('removed'), identical: hunks.length === 0, isNewFile }
+}
 
-/** Plain `git diff` style text, for "copy diff". */
-export function formatUnifiedDiff(path: string, diff: UnifiedDiff): string {
-  if (diff.identical) return ''
-  const out = [`--- ${diff.isNewFile ? '/dev/null' : `a/${path}`}`, `+++ b/${path}`]
-  for (const hunk of diff.hunks) {
-    out.push(`@@ -${hunk.oldStart},${hunk.oldCount} +${hunk.newStart},${hunk.newCount} @@`)
-    for (const line of hunk.lines) out.push(`${PREFIX[line.kind]}${line.text}`)
+const HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/
+const KIND_BY_PREFIX: Record<string, DiffLineKind> = { ' ': 'context', '+': 'added', '-': 'removed' }
+
+/**
+ * Hunks of every file in a Git patch, in patch order; a file without text changes (a pure
+ * rename, an empty file) gets an empty list. Hunk bodies are read by the line counts in
+ * their header, so content that looks like a header is not mistaken for one.
+ */
+export function parseGitPatch(patch: string): DiffHunk[][] {
+  const files: DiffHunk[][] = []
+  const lines = patch.replace(/\r\n/g, '\n').split('\n')
+  let inGitHeader = false
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i] as string
+    if (line.startsWith('diff --git ')) {
+      files.push([])
+      inGitHeader = true
+    } else if (line.startsWith('--- ')) {
+      // Patches without `diff --git` lines start a file here.
+      if (!inGitHeader) files.push([])
+      inGitHeader = false
+    }
+    const header = HUNK_HEADER.exec(line)
+    if (header === null) continue
+    inGitHeader = false
+    const hunk: DiffHunk = {
+      oldStart: Number(header[1]),
+      oldCount: Number(header[2] ?? 1),
+      newStart: Number(header[3]),
+      newCount: Number(header[4] ?? 1),
+      lines: [],
+    }
+    // An empty side points at the line before the hunk.
+    let oldNo = hunk.oldCount === 0 ? hunk.oldStart + 1 : hunk.oldStart
+    let newNo = hunk.newCount === 0 ? hunk.newStart + 1 : hunk.newStart
+    const oldEnd = oldNo + hunk.oldCount
+    const newEnd = newNo + hunk.newCount
+    while (i + 1 < lines.length && (oldNo < oldEnd || newNo < newEnd)) {
+      const next = lines[i + 1] as string
+      // Some tools drop the space of an empty context line.
+      const kind = next === '' ? 'context' : KIND_BY_PREFIX[next[0] as string]
+      if (kind === undefined && !next.startsWith('\\')) break
+      i++
+      if (kind === undefined) continue
+      hunk.lines.push({ kind, text: next.slice(1), oldNo: kind === 'added' ? null : oldNo, newNo: kind === 'removed' ? null : newNo })
+      if (kind !== 'added') oldNo++
+      if (kind !== 'removed') newNo++
+    }
+    if (files.length === 0) files.push([])
+    ;(files[files.length - 1] as DiffHunk[]).push(hunk)
   }
-  return `${out.join('\n')}\n`
+  return files
 }

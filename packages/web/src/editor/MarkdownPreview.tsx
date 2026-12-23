@@ -6,18 +6,14 @@ import remarkGfm from 'remark-gfm'
 import type { Anchor } from '@folio/shared'
 import { AppContext } from '../app/AppContext.tsx'
 import { t } from '../i18n/index.ts'
-import { parseAnchorHref } from '../lib/anchors.ts'
+import { parseAnchorHref, parseFileAnchorHref } from '../lib/anchors.ts'
 import { AnchorChip } from '../agent/AnchorChip.tsx'
 import { nodeText, remarkBareAnchors, urlTransform } from '../agent/MarkdownText.tsx'
 import { resolveSafeImageUrl } from './livePreview.ts'
-import { remarkMath, renderMathToHtml } from './math.ts'
+import { remarkMath } from './math.ts'
+import { MathView } from './MathView.tsx'
 import { FolioWidgetFrame } from '../widget/FolioWidgetFrame.tsx'
 import styles from './MarkdownPreview.module.css'
-
-function MathInline({ latex, display = false }: { latex: string; display?: boolean }) {
-  const html = useMemo(() => renderMathToHtml(latex, display), [latex, display])
-  return <span dangerouslySetInnerHTML={{ __html: html }} />
-}
 
 interface FrontmatterProp {
   key: string
@@ -190,37 +186,26 @@ export function MarkdownPreview({ text, docPath, wideMode = false, onOpenAnchor 
               span: ({ children, ...rest }) => {
                 const latex = (rest as Record<string, unknown>)['data-math']
                 if (typeof latex === 'string') {
-                  return <MathInline latex={latex} display={(rest as Record<string, unknown>)['data-display'] === '1'} />
+                  return <MathView latex={latex} display={(rest as Record<string, unknown>)['data-display'] === '1'} />
                 }
                 return <span {...rest}>{children}</span>
               },
               a: ({ href, children }) => {
                 if (!href) return <span>{children}</span>
-                if (href.startsWith('folio://file?')) {
-                  try {
-                    const parsed = new URL(href)
-                    const targetPath = parsed.searchParams.get('path')
-                    const hash = parsed.hash.replace(/^#/, '')
-                    const pageMatch = /^page=(\d+)$/.exec(hash)
-                    const sectionMatch = /^section=(.+)$/.exec(hash)
-                    if (targetPath && appCtx !== null) {
-                      return (
-                        <button
-                          type="button"
-                          className={styles['bookChip']}
-                          onClick={() => {
-                            if (pageMatch) appCtx.app.media.jumpBook(targetPath, { page: Number(pageMatch[1]) })
-                            else if (sectionMatch) appCtx.app.media.jumpBook(targetPath, { section: decodeURIComponent(sectionMatch[1]!) })
-                            appCtx.openFile(targetPath, { focus: true })
-                          }}
-                        >
-                          {children}
-                        </button>
-                      )
-                    }
-                  } catch {
-                    // fall through
-                  }
+                const fileAnchor = parseFileAnchorHref(href)
+                if (fileAnchor !== undefined && appCtx !== null) {
+                  return (
+                    <button
+                      type="button"
+                      className={styles['bookChip']}
+                      onClick={() => {
+                        appCtx.app.media.jumpBook(fileAnchor.path, fileAnchor.kind === 'page' ? { page: fileAnchor.page } : { section: fileAnchor.section })
+                        appCtx.openFile(fileAnchor.path, { focus: true })
+                      }}
+                    >
+                      {children}
+                    </button>
+                  )
                 }
                 if (href.startsWith('folio://')) {
                   const anchor = parseAnchorHref(href)

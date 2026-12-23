@@ -3,6 +3,7 @@
  * (`session/update`, `permission/*`, `message/abandoned`) and what the UI does
  * (send, finish, create a session). No React and no I/O in here.
  */
+import { isHiddenBlock } from '@folio/protocol'
 import type { MentionSpan, ReaderContext } from '@folio/protocol'
 import { t } from '../i18n/index.ts'
 import type { ChatTimeNode } from '../state/appStore.ts'
@@ -219,19 +220,6 @@ export function blockText(block: unknown): string {
   if (b.type === 'text' && typeof b.text === 'string') return b.text
   if (b.type === 'resource_link' && typeof b.name === 'string' && typeof b.uri === 'string') return `[${b.name}](${b.uri})`
   return ''
-}
-
-function hiddenFlag(meta: unknown): boolean {
-  if (typeof meta !== 'object' || meta === null) return false
-  const folio = (meta as { folio?: { hidden?: unknown } }).folio
-  return folio?.hidden === true
-}
-
-/** Reader-position blocks are marked hidden on the block or, after a replay, on the resource. */
-function isHiddenBlock(block: unknown): boolean {
-  if (typeof block !== 'object' || block === null) return false
-  const b = block as { _meta?: unknown; resource?: { _meta?: unknown } }
-  return hiddenFlag(b._meta) || hiddenFlag(b.resource?._meta)
 }
 
 /**

@@ -26,28 +26,6 @@
   display: none;
 }
 
-.toolbarCollapsed {
-  position: absolute;
-  top: 6px;
-  right: 10px;
-  z-index: var(--z-floating);
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-0-5);
-  height: 22px;
-  padding: 0 var(--space-1-5);
-  border-radius: var(--radius);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-elevated);
-  color: var(--text-supporting);
-  font-size: var(--fs-label);
-}
-
-.toolbarCollapsed:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
 .toolBtn {
   display: inline-flex;
   align-items: center;

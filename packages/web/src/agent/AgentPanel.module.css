@@ -75,10 +75,6 @@
   flex: none;
 }
 
-.noteIcon {
-  color: var(--accent-link);
-}
-
 .notice {
   display: flex;
   align-items: center;

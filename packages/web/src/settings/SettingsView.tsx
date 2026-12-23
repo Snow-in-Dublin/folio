@@ -120,7 +120,7 @@ export function SettingsView() {
         ) : section === 'presets' ? (
           <SettingsCard id="settings-presets" title={t('settings.section.presets')} subtitle={t('settings.presets.subtitle')} selected>
             <Suspense fallback={null}>
-              <PresetPanel embedded />
+              <PresetPanel />
             </Suspense>
           </SettingsCard>
         ) : section === 'plugins' ? (

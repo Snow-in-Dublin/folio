@@ -1,5 +1,5 @@
 import { Icon } from '../ui/Icon.tsx'
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { t, useLocale } from '../i18n/index.ts'
 import { describeError } from '../lib/errors.ts'
 import { basename } from '../lib/files.ts'
@@ -41,6 +41,7 @@ export function FolderDialog({ browse, createFolder, nativeUnavailable = false, 
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const loadSeq = useRef(0)
+  const pathInput = useRef<HTMLInputElement>(null)
   const optionRefs = useRef<(HTMLButtonElement | null)[]>([])
 
   useModalFocusRestore(true)
@@ -76,11 +77,16 @@ export function FolderDialog({ browse, createFolder, nativeUnavailable = false, 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  const rawEntries = current?.entries ?? []
+  // The first listing fills the path field, which the user may already be in. Typing then replaces that path.
+  const listed = current !== null
+  useLayoutEffect(() => {
+    if (listed && document.activeElement === pathInput.current) pathInput.current?.select()
+  }, [listed])
+
+  const rawEntries = current?.entries
   const entries = useMemo(() => {
     const needle = filterText.trim().toLowerCase()
-    if (needle === '') return rawEntries
-    return rawEntries.filter(entry => entry.name.toLowerCase().includes(needle))
+    return (rawEntries ?? []).filter(entry => entry.name.toLowerCase().includes(needle))
   }, [rawEntries, filterText])
   const draftDirty = current !== null && draft.trim() !== current.path
   const verified = current !== null && current.path !== '' && !draftDirty && !loading && error === null
@@ -145,6 +151,7 @@ export function FolderDialog({ browse, createFolder, nativeUnavailable = false, 
         </label>
         <div className={styles['pathControls']}>
           <input
+            ref={pathInput}
             id={pathInputId}
             className={styles['pathInput']}
             value={draft}

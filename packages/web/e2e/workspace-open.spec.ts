@@ -46,6 +46,27 @@ test('asks before switching away from unsaved edits', async ({ app: page, server
   expect(server.dir).not.toBe(server.other)
 })
 
+test('a path typed while the first listing is loading is not mixed with it', async ({ app: page, server }) => {
+  let release = (): void => undefined
+  const released = new Promise<void>(resolve => { release = resolve })
+  await page.routeWebSocket(/.*/, socket => {
+    socket.connectToServer().onMessage(async message => {
+      if (String(message).includes('"entries"') && String(message).includes('"parent"')) await released
+      socket.send(message)
+    })
+  })
+  await page.reload()
+  await page.getByRole('button', { name: '切换文件夹' }).click()
+  await page.getByRole('menuitem', { name: '打开文件夹…' }).click()
+  const path = page.getByRole('dialog', { name: '打开文件夹' }).getByLabel('当前路径')
+  await path.click()
+  await expect(path).toHaveValue('')
+  release()
+  await expect(path).not.toHaveValue('')
+  await page.keyboard.insertText(server.other)
+  await expect(path).toHaveValue(server.other)
+})
+
 test.describe('empty explorer', () => {
   test.use({ workspaceFiles: {} })
 
@@ -110,7 +131,7 @@ test('a second window switches folders while a hidden note has unsaved edits', a
   await page.getByRole('treeitem', { name: 'welcome.md' }).click()
   const editor = page.getByRole('textbox', { name: '编辑器：welcome.md' })
   await editor.click()
-  await page.keyboard.press('Control+Home')
+  await page.keyboard.press('ControlOrMeta+Home')
   await page.keyboard.type('unsaved in first folder')
   await page.getByRole('treeitem', { name: 'hidden.md' }).click()
   await expect(editor).toHaveCount(0)
@@ -126,7 +147,7 @@ test('a second window switches folders while a hidden note has unsaved edits', a
   await expect(restore).toHaveCount(0)
   await expect(editor).toContainText('unsaved in first folder')
   expect(await server.read('welcome.md')).toBe(original)
-  await page.keyboard.press('Control+s')
+  await page.keyboard.press('ControlOrMeta+s')
   await expect.poll(() => server.read('welcome.md')).toBe('unsaved in first folder' + original)
   expect(await readFile(join(server.other, 'welcome.md'), 'utf8')).toBe('Other folder')
   expect(problems).toEqual([])

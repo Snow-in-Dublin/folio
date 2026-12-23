@@ -1,29 +1,26 @@
-import { useMemo, useState } from 'react'
+import { useState } from 'react'
 import { getBuiltinShortcuts } from '../commands/registry.ts'
 import { t, useLocale } from '../i18n/index.ts'
+import { formatKeys } from '../lib/keys.ts'
 import type { RegisteredPluginCommand } from '../plugins/host.ts'
 import { SearchInput } from '../ui/SearchInput.tsx'
 import styles from './ShortcutsCard.module.css'
 
 export function ShortcutsCard({ pluginCommands = [] }: { pluginCommands?: readonly RegisteredPluginCommand[] }) {
-  const locale = useLocale()
+  useLocale()
   const [query, setQuery] = useState('')
-  const entries = useMemo(() => {
-    const pluginRows = pluginCommands
-      .filter(c => Boolean(c.shortcut))
-      .map(c => ({
-        id: `plugin:${c.pluginId}:${c.commandId}`,
-        label: `${c.title} (${c.pluginId})`,
-        keys: c.shortcut ?? '',
-        scope: t('settings.shortcuts.scopePlugin'),
-      }))
-    const all = [...getBuiltinShortcuts(), ...pluginRows]
-    const q = query.trim().toLowerCase()
-    if (!q) return all
-    return all.filter(
-      it => it.label.toLowerCase().includes(q) || it.keys.toLowerCase().includes(q) || it.scope.toLowerCase().includes(q),
-    )
-  }, [locale, pluginCommands, query])
+  const pluginRows = pluginCommands
+    .filter(c => Boolean(c.shortcut))
+    .map(c => ({
+      id: `plugin:${c.pluginId}:${c.commandId}`,
+      label: `${c.title} (${c.pluginId})`,
+      keys: formatKeys(c.shortcut ?? ''),
+      scope: t('settings.shortcuts.scopePlugin'),
+    }))
+  const q = query.trim().toLowerCase()
+  const entries = [...getBuiltinShortcuts(), ...pluginRows].filter(
+    it => q === '' || it.label.toLowerCase().includes(q) || it.keys.toLowerCase().includes(q) || it.scope.toLowerCase().includes(q),
+  )
 
   return (
     <div data-testid="shortcuts-settings-card" className={styles['card']}>

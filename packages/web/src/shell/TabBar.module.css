@@ -123,39 +123,6 @@
   color: var(--text-primary);
 }
 
-.groupSwitch {
-  display: inline-flex;
-  align-items: center;
-  flex: none;
-  gap: 2px;
-  padding: 0 var(--space-1-5);
-  border-right: 1px solid var(--border-subtle);
-}
-
-.groupSwitchBtn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 22px;
-  height: var(--control-height-compact);
-  padding: 0 var(--space-1-5);
-  border-radius: var(--radius);
-  color: var(--text-supporting);
-  font-size: var(--fs-label);
-  font-variant-numeric: tabular-nums;
-}
-
-.groupSwitchBtn:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
-.groupSwitchBtn[aria-pressed='true'] {
-  background: var(--bg-selected);
-  color: var(--text-primary);
-  font-weight: var(--fw-medium);
-}
-
 .tools {
   display: flex;
   align-items: center;
@@ -168,19 +135,3 @@
 .tab:is(:hover, :focus-within) .dirty {
   opacity: 0;
 }
-
-.picker {
-  display: grid;
-  place-items: center;
-  position: relative;
-  width: 28px;
-  color: var(--text-secondary);
-}
-.picker select {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  opacity: 0;
-  cursor: pointer;
-}
-.picker:focus-within { outline: 2px solid var(--accent-default); }
