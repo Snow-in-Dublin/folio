@@ -1,0 +1,218 @@
+/* Segmented chapter timeline */
+.scrubWrap {
+  position: relative;
+  height: 22px;
+  display: flex;
+  align-items: center;
+  touch-action: none;
+}
+
+.track {
+  display: flex;
+  width: 100%;
+  height: 4px;
+  gap: var(--space-0-5);
+  align-items: center;
+  pointer-events: none;
+  transition: height var(--dur-fast) var(--ease-out);
+}
+
+.scrubWrap:hover .track {
+  height: 5px;
+}
+
+.seg {
+  position: relative;
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: var(--border-default);
+  overflow: hidden;
+}
+
+.segBuf {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: color-mix(in srgb, var(--accent-default) 22%, var(--border-default));
+}
+
+.segFill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--accent-default);
+}
+
+/* Transparent native range input over the segmented track for accessible seeking */
+.scrub {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+  z-index: var(--z-sticky);
+}
+
+.scrub:focus-visible + .thumb {
+  outline: 2px solid var(--accent-default);
+  outline-offset: 2px;
+}
+
+.thumb {
+  position: absolute;
+  top: 50%;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: var(--accent-default);
+  border: 2px solid var(--bg-app);
+  box-shadow: 0 1px 4px var(--overlay);
+  transform: translate(-50%, -50%) scale(0.92);
+  pointer-events: none;
+  z-index: var(--z-sticky);
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+
+.scrubWrap:hover .thumb {
+  transform: translate(-50%, -50%) scale(1.16);
+}
+
+.loopSpan {
+  position: absolute;
+  top: 50%;
+  height: 10px;
+  transform: translateY(-50%);
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--accent-default) 26%, transparent);
+  border: 1.5px solid var(--accent-default);
+  pointer-events: none;
+  z-index: var(--z-sticky);
+}
+
+.loopMarkA {
+  position: absolute;
+  top: 50%;
+  width: 2px;
+  height: 12px;
+  transform: translate(-50%, -50%);
+  background: var(--accent-default);
+  pointer-events: none;
+  z-index: var(--z-sticky);
+}
+
+/* Placed strictly BELOW rail so A/B caps never collide with CC overlay */
+.loopCap {
+  position: absolute;
+  top: 15px;
+  transform: translateX(-50%);
+  font-family: var(--font-mono);
+  font-size: var(--fs-2xs);
+  line-height: var(--lh-2xs);
+  font-weight: var(--fw-bold);
+  color: var(--text-on-accent);
+  background: var(--accent-default);
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-xs);
+  pointer-events: none;
+  z-index: var(--z-sticky);
+}
+
+.bmPin {
+  position: absolute;
+  top: 50%;
+  width: 7px;
+  height: 7px;
+  padding: 0;
+  border-radius: 2px;
+  transform: translate(-50%, -50%) rotate(45deg);
+  background: var(--media-amber);
+  border: 1.5px solid var(--bg-app);
+  cursor: pointer;
+  z-index: var(--z-sticky);
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+
+.bmPin:hover {
+  transform: translate(-50%, -50%) rotate(45deg) scale(1.38);
+}
+
+/* Hover scrub tooltip (CC fades out while scrubbing) */
+.scrubTooltip {
+  position: absolute;
+  bottom: 25px;
+  transform: translateX(-50%);
+  max-width: min(220px, calc(100% - 16px));
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--bg-app);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-popover), 0 0 0 1px var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  pointer-events: none;
+  z-index: var(--z-sticky);
+  animation: vpPreviewPop var(--dur-fast) var(--ease-out);
+}
+
+.scrubTooltipHead {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  font-size: var(--fs-label);
+}
+
+.scrubTooltipTime {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--fw-semibold);
+  color: var(--accent-link);
+}
+
+.scrubTooltipCh {
+  color: var(--text-meta);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.scrubTooltipText {
+  font-size: var(--fs-label);
+  line-height: 1.35;
+  color: var(--text-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+@keyframes vpPreviewPop {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) translateY(4px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0) scale(1);
+  }
+}
+
+.scrubTooltipFrame {
+  width: 192px;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  border-radius: var(--radius-xs);
+  background: var(--bg-media);
+  display: block;
+  margin-bottom: var(--space-1);
+}
+
+@supports (corner-shape: superellipse(1.25)) {
+  .scrubTooltip {
+    corner-shape: superellipse(1.25);
+  }
+
+  .bmPin {
+    corner-shape: round;
+  }
+}

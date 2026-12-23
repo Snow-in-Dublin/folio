@@ -222,12 +222,37 @@ export function readVideoSplit(): number {
   return DEFAULT_VIDEO_SPLIT
 }
 
-export function readWideSplit(): boolean {
+/** Reads an on/off setting; anything but a stored `1` is off. */
+export function readFlag(key: string): boolean {
   try {
-    return window.localStorage.getItem(WIDE_SPLIT_STORAGE_KEY) === '1'
+    return window.localStorage.getItem(key) === '1'
   } catch {
     return false
   }
+}
+
+/** Stores a setting for the next visit. Without storage it simply is not remembered. */
+export function writeSetting(key: string, value: string): void {
+  try {
+    window.localStorage.setItem(key, value)
+  } catch {
+    // ignore storage failures
+  }
+}
+
+/** A typed rate rounded to hundredths, or `null` when it is no number inside `RATE_RANGE`. */
+export function parseRate(input: string): number | null {
+  const value = Number(input.trim())
+  if (!Number.isFinite(value) || value < RATE_RANGE.min || value > RATE_RANGE.max) return null
+  return Math.round(value * 100) / 100
+}
+
+/** Next preset above (`1`) or below (`-1`) the current rate; the rate itself when there is none. */
+export function stepRate(rate: number, direction: 1 | -1): number {
+  const next = direction === 1
+    ? [...SPEEDS_DESC].reverse().find(speed => speed > rate + 0.001)
+    : SPEEDS_DESC.find(speed => speed < rate - 0.001)
+  return next ?? rate
 }
 
 export function keyTargetIgnored(target: EventTarget | null): boolean {

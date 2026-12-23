@@ -1,56 +1,65 @@
 import { formatTimestamp } from '@folio/shared'
-import type { NoteBacklinkHit } from '@folio/protocol'
+import { memo } from 'react'
 import type { RefObject } from 'react'
-import { t } from '../i18n/index.ts'
+import { useApp } from '../app/AppContext.tsx'
+import { t, useLocale } from '../i18n/index.ts'
 import { Button } from '../ui/Button.tsx'
 import { Icon } from '../ui/Icon.tsx'
+import type { Playback } from './playback.ts'
 import { SubtitleScrollbar } from './SubtitleScrollbar.tsx'
-import type { VideoBookmark } from './videoHelpers.ts'
-import styles from './VideoPlayer.module.css'
+import type { ScrollLandmark } from './SubtitleScrollbar.tsx'
+import type { Backlinks } from './useBacklinks.ts'
+import type { Bookmarks } from './useBookmarks.ts'
+import { usePlaybackClock } from './usePlayback.ts'
+import shared from './playerShared.module.css'
+import styles from './VideoSideTabs.module.css'
 
-export interface VideoBookmarksTabProps {
+const NO_LANDMARKS: readonly ScrollLandmark[] = []
+const ignoreLandmark = (): void => undefined
+
+interface SideTabProps {
   readonly hidden: boolean
   readonly scrollerRef: RefObject<HTMLDivElement>
-  readonly time: number
-  readonly bookmarks: readonly VideoBookmark[]
-  readonly onToggleBookmark: () => void
-  readonly onClearBookmarks: () => void
-  readonly onSeek: (time: number) => void
-  readonly onRemoveBookmark: (time: number) => void
+  readonly playback: Playback
 }
 
-export function VideoBookmarksTab(props: VideoBookmarksTabProps) {
-  const { hidden, scrollerRef, time, bookmarks, onToggleBookmark, onClearBookmarks, onSeek, onRemoveBookmark } = props
+export const BookmarksTab = memo(function BookmarksTab({
+  hidden,
+  scrollerRef,
+  playback,
+  bookmarks: { items, toggle, remove, clear },
+}: SideTabProps & { readonly bookmarks: Bookmarks }) {
+  useLocale()
   return (
-    <div className={styles['scrollWrap']} data-testid="bookmarks-tab" hidden={hidden}>
-      <div ref={scrollerRef} className={styles['scroller']}>
+    <div className={shared['scrollWrap']} data-testid="bookmarks-tab" hidden={hidden}>
+      <div ref={scrollerRef} className={shared['scroller']}>
         <div className={styles['sectionTop']}>
-          <Button size="sm" variant="secondary" icon={<Icon name="plus" size="xs" />} onClick={onToggleBookmark}>
-            {t('player2.bookmarkAddAt', { time: formatTimestamp(time) })}
+          <Button size="sm" variant="secondary" icon={<Icon name="plus" size="xs" />} onClick={toggle}>
+            <AddBookmarkLabel playback={playback} />
           </Button>
-          {bookmarks.length > 0 && (
-            <Button size="sm" variant="ghost" onClick={onClearBookmarks}>
+          {items.length > 0 && (
+            <Button size="sm" variant="ghost" onClick={clear}>
               {t('player2.clear')}
             </Button>
           )}
         </div>
-        {bookmarks.length === 0 ? (
-          <p className={styles['empty']}>{t('player2.bookmarksEmpty')}</p>
+        {items.length === 0 ? (
+          <p className={shared['empty']}>{t('player2.bookmarksEmpty')}</p>
         ) : (
-          bookmarks.map(bm => (
-            <div key={bm.time} className={styles['listItem']}>
-              <button type="button" className={styles['listJump']} onClick={() => onSeek(bm.time)}>
-                <div className={styles['listHead']}>
-                  <span className={styles['listTime']}>{formatTimestamp(bm.time)}</span>
+          items.map(({ time, label }) => (
+            <div key={time} className={shared['listItem']}>
+              <button type="button" className={shared['listJump']} onClick={() => playback.seek(time)}>
+                <div className={shared['listHead']}>
+                  <span className={shared['listTime']}>{formatTimestamp(time)}</span>
                 </div>
-                {bm.label && <span className={styles['listSub']}>{bm.label}</span>}
+                {label && <span className={styles['listSub']}>{label}</span>}
               </button>
               <button
                 type="button"
-                className={styles['chip']}
+                className={shared['chip']}
                 data-icon-only="true"
-                aria-label={t('player2.bookmarkRemoveAria', { time: formatTimestamp(bm.time) })}
-                onClick={() => onRemoveBookmark(bm.time)}
+                aria-label={t('player2.bookmarkRemoveAria', { time: formatTimestamp(time) })}
+                onClick={() => remove(time)}
               >
                 <Icon name="close" size="xs" />
               </button>
@@ -58,108 +67,62 @@ export function VideoBookmarksTab(props: VideoBookmarksTabProps) {
           ))
         )}
       </div>
-      <SubtitleScrollbar scrollerRef={scrollerRef} landmarks={[]} onJumpLandmark={() => undefined} contentKey={bookmarks.length} />
+      <SubtitleScrollbar scrollerRef={scrollerRef} landmarks={NO_LANDMARKS} onJumpLandmark={ignoreLandmark} contentKey={items.length} />
     </div>
   )
+})
+
+function AddBookmarkLabel({ playback }: { playback: Playback }) {
+  return t('player2.bookmarkAddAt', { time: usePlaybackClock(playback) })
 }
 
-export interface VideoBacklinksTabProps {
-  readonly hidden: boolean
-  readonly scrollerRef: RefObject<HTMLDivElement>
-  readonly time: number
-  readonly currentVideoTime: () => number
-  readonly scope: 'all' | 'time' | 'window'
-  readonly anchorTime: number
-  readonly loading: boolean
-  readonly status: { scanned: number; skipped: number; broken: number; truncated: boolean } | null
-  readonly error: string | null
-  readonly hits: readonly NoteBacklinkHit[]
-  readonly query: string
-  readonly possible: readonly { title: string; snippet: string }[]
-  readonly onScopeChange: (scope: 'all' | 'time' | 'window', anchorTime?: number) => void
-  readonly onRebuild: () => void
-  readonly onOpenFile: (path: string, line: number) => void
-  readonly onQueryChange: (query: string) => void
-  readonly onSearchPossible: () => void
-}
-
-export function VideoBacklinksTab(props: VideoBacklinksTabProps) {
-  const {
-    hidden,
-    scrollerRef,
-    time,
-    currentVideoTime,
-    scope,
-    anchorTime,
-    loading,
-    status,
-    error,
-    hits,
-    query,
-    possible,
-    onScopeChange,
-    onRebuild,
-    onOpenFile,
-    onQueryChange,
-    onSearchPossible,
-  } = props
-
+export const BacklinksTab = memo(function BacklinksTab({
+  hidden,
+  scrollerRef,
+  playback,
+  backlinks,
+}: SideTabProps & { readonly backlinks: Backlinks }) {
+  const { openFile } = useApp()
+  const { scope, anchor, hits, status, loading, error, query, possible, changeScope, rebuild, changeQuery, searchPossible } = backlinks
   return (
-    <div className={styles['scrollWrap']} data-testid="backlinks-tab" hidden={hidden}>
-      <div ref={scrollerRef} className={styles['scroller']}>
+    <div className={shared['scrollWrap']} data-testid="backlinks-tab" hidden={hidden}>
+      <div ref={scrollerRef} className={shared['scroller']}>
         <div className={styles['sectionTop']} style={{ flexWrap: 'wrap' }}>
           <div className={styles['scopePills']} role="group" aria-label={t('player2.backlinksScopeAria')}>
-            <button
-              type="button"
-              className={styles['scopePill']}
-              data-active={scope === 'all'}
-              onClick={() => onScopeChange('all')}
-            >
+            <button type="button" className={styles['scopePill']} data-active={scope === 'all'} onClick={() => changeScope('all')}>
               {t('player2.backlinksScopeAll')}
             </button>
-            <button
-              type="button"
-              className={styles['scopePill']}
-              data-active={scope === 'time'}
-              onClick={() => onScopeChange('time', Math.floor(currentVideoTime()))}
-            >
-              {t('player2.backlinksScopeCurrent', { time: formatTimestamp(scope === 'time' ? anchorTime : time) })}
+            <button type="button" className={styles['scopePill']} data-active={scope === 'time'} onClick={() => changeScope('time')}>
+              {scope === 'time'
+                ? t('player2.backlinksScopeCurrent', { time: formatTimestamp(anchor) })
+                : <CurrentScopeLabel playback={playback} />}
             </button>
-            <button
-              type="button"
-              className={styles['scopePill']}
-              data-active={scope === 'window'}
-              onClick={() => onScopeChange('window', Math.floor(currentVideoTime()))}
-            >
+            <button type="button" className={styles['scopePill']} data-active={scope === 'window'} onClick={() => changeScope('window')}>
               ±15s
             </button>
           </div>
-          <Button size="sm" variant="ghost" busy={loading} icon={<Icon name="refresh" size="xs" />} onClick={onRebuild}>
+          <Button size="sm" variant="ghost" busy={loading} icon={<Icon name="refresh" size="xs" />} onClick={rebuild}>
             {t('player2.rebuildIndex')}
           </Button>
         </div>
 
         {status !== null && (
-          <p className={styles['chRange']} style={{ marginBottom: 8 }}>
+          <p className={shared['chRange']} style={{ marginBottom: 8 }}>
             {t('player2.backlinksStatus', { scanned: status.scanned, skipped: status.skipped, broken: status.broken })}
             {status.truncated ? t('player2.backlinksTruncated') : ''}
           </p>
         )}
 
-        {error !== null && <p className={styles['modalError']} role="alert">{error}</p>}
+        {error !== null && <p className={shared['modalError']} role="alert">{error}</p>}
 
         {hits.length === 0 && !loading ? (
-          <p className={styles['empty']}>{t('player2.backlinksEmpty')}</p>
+          <p className={shared['empty']}>{t('player2.backlinksEmpty')}</p>
         ) : (
           hits.map((hit, idx) => (
-            <div key={`${hit.noteId}:${hit.line}:${idx}`} className={styles['listItem']}>
-              <button
-                type="button"
-                className={styles['listJump']}
-                onClick={() => onOpenFile(hit.path, hit.line)}
-              >
-                <div className={styles['listHead']}>
-                  <span className={styles['listTitle']}>
+            <div key={`${hit.noteId}:${hit.line}:${idx}`} className={shared['listItem']}>
+              <button type="button" className={shared['listJump']} onClick={() => openFile(hit.path, { focus: true, line: hit.line })}>
+                <div className={shared['listHead']}>
+                  <span className={shared['listTitle']}>
                     {hit.title}
                     {hit.heading ? ` · ${hit.heading}` : ''}
                     {hit.isDraft ? t('player2.draftSuffix') : ''}
@@ -172,33 +135,41 @@ export function VideoBacklinksTab(props: VideoBacklinksTabProps) {
           ))
         )}
 
-        <div className={styles['popDivider']} style={{ margin: '12px 0 8px' }} />
+        <div className={shared['popDivider']} style={{ margin: '12px 0 8px' }} />
         <div style={{ display: 'flex', gap: 6, marginBottom: 8 }}>
           <input
             type="text"
-            className={styles['searchInput']}
+            className={shared['searchInput']}
             value={query}
             placeholder={t('player2.possibleSourcesPlaceholder')}
-            onChange={event => onQueryChange(event.target.value)}
+            onChange={event => changeQuery(event.target.value)}
             onKeyDown={event => {
-              if (event.key === 'Enter') {
-                event.preventDefault()
-                onSearchPossible()
-              }
+              if (event.key !== 'Enter') return
+              event.preventDefault()
+              searchPossible()
             }}
           />
-          <Button size="sm" variant="secondary" onClick={onSearchPossible}>{t('player2.search')}</Button>
+          <Button size="sm" variant="secondary" onClick={searchPossible}>{t('player2.search')}</Button>
         </div>
         {possible.map((hit, idx) => (
-          <div key={`pos:${idx}`} className={styles['listItem']}>
-            <div className={styles['listJump']} style={{ cursor: 'default' }}>
-              <span className={styles['listTitle']}>{t('player2.possibleSourceTitle', { title: hit.title })}</span>
+          <div key={`pos:${idx}`} className={shared['listItem']}>
+            <div className={shared['listJump']} style={{ cursor: 'default' }}>
+              <span className={shared['listTitle']}>{t('player2.possibleSourceTitle', { title: hit.title })}</span>
               <span className={styles['listSub']}>{hit.snippet}</span>
             </div>
           </div>
         ))}
       </div>
-      <SubtitleScrollbar scrollerRef={scrollerRef} landmarks={[]} onJumpLandmark={() => undefined} contentKey={`${hits.length}:${possible.length}`} />
+      <SubtitleScrollbar
+        scrollerRef={scrollerRef}
+        landmarks={NO_LANDMARKS}
+        onJumpLandmark={ignoreLandmark}
+        contentKey={`${hits.length}:${possible.length}`}
+      />
     </div>
   )
+})
+
+function CurrentScopeLabel({ playback }: { playback: Playback }) {
+  return t('player2.backlinksScopeCurrent', { time: usePlaybackClock(playback) })
 }

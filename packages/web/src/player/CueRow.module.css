@@ -1,0 +1,259 @@
+.cueEditBox {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+}
+
+.cueEditActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-1-5);
+}
+
+/* Sticky opaque chapter header (no ghost bleed behind!) */
+.chHeader {
+  position: sticky;
+  top: 0;
+  z-index: var(--z-sticky);
+  margin: 0 calc(-1 * var(--space-1)) var(--space-1);
+  padding: var(--space-2-5) var(--space-2) var(--space-1-5);
+  background: var(--bg-app);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.chJump {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+  text-align: left;
+  cursor: pointer;
+}
+
+.chTitle {
+  font-size: var(--fs-small);
+  font-weight: var(--fw-semibold);
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Cue Row — pure borderless wash fill (ZERO border-left crescent!) */
+.row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1-5);
+  padding: var(--space-1-5) var(--space-2);
+  margin: 2px 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  scroll-margin-top: 44px;
+  transition: background var(--dur-fast) var(--ease-out);
+}
+
+.row:hover {
+  background: var(--bg-chrome);
+}
+
+.row[data-active='true'] {
+  background: var(--accent-soft);
+}
+
+.row[data-flash='true'] {
+  animation: vpCueFlash 1.2s var(--ease-out);
+}
+
+.rowCheck {
+  margin-top: var(--space-0-5);
+  flex: none;
+  accent-color: var(--accent-default);
+}
+
+.rowBody {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+}
+
+.rowHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-height: 18px;
+}
+
+.rowStamp {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--fs-label);
+  font-weight: var(--fw-medium);
+  color: var(--text-meta);
+  flex: none;
+}
+
+.row[data-active='true'] .rowStamp {
+  color: var(--accent-link);
+  font-weight: var(--fw-semibold);
+}
+
+.eqBars {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: var(--space-0-5);
+  height: 9px;
+}
+
+.eqBars i {
+  display: block;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--accent-default);
+  height: 4px;
+}
+
+.eqBars i:nth-child(2) {
+  height: 8px;
+}
+
+.eqBars i:nth-child(3) {
+  height: 5px;
+}
+
+.eqBars[data-playing='true'] i:nth-child(1) {
+  animation: vpEq 0.72s var(--ease-in-out) infinite alternate;
+}
+
+.eqBars[data-playing='true'] i:nth-child(2) {
+  animation: vpEq 0.56s var(--ease-in-out) infinite alternate-reverse;
+}
+
+.eqBars[data-playing='true'] i:nth-child(3) {
+  animation: vpEq 0.84s var(--ease-in-out) infinite alternate;
+}
+
+.rowActs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+
+.row:hover .rowActs,
+.row[data-active='true'] .rowActs,
+.row:focus-within .rowActs {
+  opacity: 1;
+}
+
+.rowAct {
+  height: 19px;
+  padding: 0 var(--space-1);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--fs-label);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0-5);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
+.rowAct:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.row[data-active='true'] .rowAct:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent-default) 16%, transparent);
+  color: var(--accent-link);
+}
+
+.cueJump {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  min-width: 0;
+  cursor: pointer;
+  outline: none;
+}
+
+.cueJump:focus-visible {
+  outline: 2px solid var(--accent-default);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+
+.rowText {
+  width: 100%;
+  font-size: var(--fs-ui);
+  line-height: 1.56;
+  color: var(--text-reading);
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+}
+
+.rowText[data-changed='true'] {
+  color: var(--status-success);
+}
+
+.rowText mark {
+  background: var(--search-match-bg);
+  color: inherit;
+  border-radius: var(--radius-xs);
+  padding: 0 1px;
+}
+
+.cueEdit {
+  width: 100%;
+  min-height: 44px;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--accent-default);
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: var(--fs-ui);
+  line-height: 1.52;
+  resize: vertical;
+  outline: none;
+}
+
+@keyframes vpEq {
+  from {
+    height: 3px;
+  }
+  to {
+    height: 9px;
+  }
+}
+
+@keyframes vpCueFlash {
+  0% {
+    background: color-mix(in srgb, var(--accent-default) 24%, transparent);
+  }
+  100% {
+    background: var(--accent-soft);
+  }
+}
+
+@supports (corner-shape: superellipse(1.25)) {
+  .row {
+    corner-shape: superellipse(1.25);
+  }
+}
