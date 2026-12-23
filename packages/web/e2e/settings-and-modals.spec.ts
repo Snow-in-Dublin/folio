@@ -77,8 +77,7 @@ test.describe('UI revision regressions', () => {
     await openSettings(page)
     for (const [w, h] of [[899, 800], [600, 800], [390, 844]] as const) {
       await page.setViewportSize({ width: w, height: h })
-      const navCount = await page.locator('[data-testid="settings-nav-bar"]:visible, [data-testid="settings-nav-side"]:visible').count()
-      expect(navCount).toBe(1)
+      await expect(page.locator('[data-testid="settings-nav-bar"]:visible, [data-testid="settings-nav-side"]:visible')).toHaveCount(1)
     }
   })
 

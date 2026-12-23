@@ -84,8 +84,7 @@ test.describe('empty explorer', () => {
 
   test('the empty open-folder button uses the same list when the system dialog is off', async ({ app: page }) => {
     await page.setViewportSize({ width: 390, height: 700 })
-    const expandSide = page.getByRole('button', { name: '展开侧栏' })
-    if (await expandSide.isVisible()) await expandSide.click()
+    await page.getByRole('button', { name: '展开侧栏' }).click()
     const open = page.getByTestId('empty-open-folder')
     await expect(page.getByTestId('empty-new-file')).toBeVisible()
     await expect(open).toBeVisible()
@@ -103,8 +102,7 @@ test.describe('empty explorer', () => {
 
 test('fits the folder dialog at 390px', async ({ app: page }) => {
   await page.setViewportSize({ width: 390, height: 700 })
-  const expandSide = page.getByRole('button', { name: '展开侧栏' })
-  if (await expandSide.isVisible()) await expandSide.click()
+  await page.getByRole('button', { name: '展开侧栏' }).click()
   await page.getByRole('button', { name: '切换文件夹' }).click()
   await page.getByRole('menuitem', { name: '打开文件夹…' }).click()
   const dialog = page.getByRole('dialog', { name: '打开文件夹' })

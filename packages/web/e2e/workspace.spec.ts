@@ -233,25 +233,15 @@ test.describe('settings', () => {
     await page.getByRole('button', { name: '重启', exact: true }).click()
     await expect(status).toHaveAttribute('data-status', 'running')
 
-    const selectSection = async (name: string) => {
-      const sideBtn = page.getByRole('button', { name })
-      if (await sideBtn.isVisible()) {
-        await sideBtn.click()
-      } else {
-        await page.getByRole('combobox', { name: '设置分类' }).click()
-        await page.getByRole('listbox', { name: '设置分类' }).getByRole('option', { name }).click()
-      }
-    }
-
     // Tool policy is editable: choosing 拒绝 writes the user settings and survives a reload.
-    await selectSection('工具审批')
+    await page.getByRole('button', { name: '工具审批' }).click()
     const writeRow = page.getByRole('radiogroup', { name: 'write 的审批方式' })
     await expect(writeRow.getByRole('radio', { name: '询问' })).toHaveAttribute('aria-checked', 'true')
     await writeRow.getByRole('radio', { name: '拒绝' }).click()
     await expect(writeRow.getByRole('radio', { name: '拒绝' })).toHaveAttribute('aria-checked', 'true')
     await page.reload()
     await page.getByRole('button', { name: '设置', exact: true }).click()
-    await selectSection('工具审批')
+    await page.getByRole('button', { name: '工具审批' }).click()
     await expect(page.getByRole('radiogroup', { name: /write/ }).getByRole('radio', { name: '拒绝' })).toHaveAttribute('aria-checked', 'true')
   })
 })
