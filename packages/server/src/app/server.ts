@@ -411,6 +411,7 @@ export async function createWorkbenchServer(config: ServerConfig, options: Creat
         await pluginManager.dispose()
         await services.close()
         gateway.close()
+        await gateway.drain()
         await gateway.preprocessClosed
         await mcp.close()
         for (const client of wss.clients) client.terminate()

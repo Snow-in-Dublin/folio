@@ -679,6 +679,7 @@ export const gatewayRequestSchemas = {
     knownRevision: z.number().int().nonnegative().optional(),
     visible: z.boolean().optional(),
     replay: z.boolean().optional(),
+    resetSession: z.boolean().optional(),
   }),
   'conversation/detach': workspaceStampSchema.extend({
     requestId: z.string().min(1).max(128),

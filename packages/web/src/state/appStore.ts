@@ -80,6 +80,8 @@ export function createAppStore({ client, docs, editors, videos }: AppRuntime) {
   }
   let media = actionsFor(0)
   // Only unsent text survives a round trip to another folder or conversation, in this window's memory.
+  const DEFAULT_CONV_KEY = '__default__'
+  const convStateKey = (convId: string | null) => convId ?? DEFAULT_CONV_KEY
   const composerDrafts = new Map<string, string>()
   const conversationStates = new Map<string, ChatState>()
   let currentConvKey: string | null = null
@@ -95,7 +97,7 @@ export function createAppStore({ client, docs, editors, videos }: AppRuntime) {
     }
     const next = chatReducer(chat, action)
     if (next !== chat) {
-      if (currentConvKey !== null) conversationStates.set(currentConvKey, next)
+      conversationStates.set(convStateKey(currentConvKey), next)
       setState({ chat: next })
     }
   }
@@ -115,10 +117,25 @@ export function createAppStore({ client, docs, editors, videos }: AppRuntime) {
     configOptions: ConfigOption[] = [],
     options: { incompleteReplay?: boolean } = {},
   ) {
-    if (currentConvKey !== null) conversationStates.set(currentConvKey, getState().chat)
+    const current = getState().chat
+    const sameLiveSession =
+      nextConvId === currentConvKey
+      && sessionId !== null
+      && current.phase === 'ready'
+      && current.sessionId === sessionId
+    if (sameLiveSession) {
+      let nextState = chatReducer(current, { type: 'config/updated', configOptions })
+      if (options.incompleteReplay === true) {
+        nextState = chatReducer(nextState, { type: 'replay/incomplete' })
+      }
+      conversationStates.set(convStateKey(nextConvId), nextState)
+      if (nextState !== current) setState({ chat: nextState })
+      return
+    }
+    conversationStates.set(convStateKey(currentConvKey), current)
     currentConvKey = nextConvId
     chat = chatActions()
-    const cached = nextConvId !== null ? conversationStates.get(nextConvId) : undefined
+    const cached = conversationStates.get(convStateKey(nextConvId))
     let nextState = cached ?? initialChatState
     if (sessionId !== null) {
       nextState = chatReducer(nextState, { type: 'session/created', sessionId, configOptions })
@@ -126,7 +143,7 @@ export function createAppStore({ client, docs, editors, videos }: AppRuntime) {
         nextState = chatReducer(nextState, { type: 'replay/incomplete' })
       }
     }
-    if (nextConvId !== null) conversationStates.set(nextConvId, nextState)
+    conversationStates.set(convStateKey(nextConvId), nextState)
     setState({ chat: nextState })
   }
 

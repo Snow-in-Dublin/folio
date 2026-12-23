@@ -61,6 +61,7 @@ export interface AiAndReviewDeps {
   readonly stream: <M extends StreamingMethod>(conn: GatewayConnection, method: M, params: WbParams<M>) => Promise<WbResult<M>>
   readonly streamLearningComplete: (conn: GatewayConnection, params: WbParams<typeof FOLIO_METHODS.complete>) => Promise<WbResult<typeof FOLIO_METHODS.complete>>
   readonly streamLearningTask: (conn: GatewayConnection, params: WbParams<typeof FOLIO_METHODS.task>) => Promise<WbResult<typeof FOLIO_METHODS.task>>
+  readonly onSessionPrompted?: (sessionId: string) => Promise<void>
   readonly log: (message: string) => void
 }
 
@@ -78,9 +79,9 @@ export function createAiAndReviewRoutes(deps: AiAndReviewDeps): RouteHandlers<Ai
         throw error
       }
     },
-    'session/prompt': (conn, params) => {
+    'session/prompt': async (conn, params) => {
       deps.subscribe(conn, params.sessionId)
-      return deps.sessions.prompt(params, {
+      const result = await deps.sessions.prompt(params, {
         onAccepted: messageId => {
           if (params.submissionId === undefined) return
           deps.send(conn, {
@@ -91,6 +92,8 @@ export function createAiAndReviewRoutes(deps: AiAndReviewDeps): RouteHandlers<Ai
           })
         },
       })
+      await deps.onSessionPrompted?.(params.sessionId).catch(() => undefined)
+      return result
     },
     'session/close': async (_conn, params) => {
       await deps.sessions.close?.(params.sessionId)

@@ -35,6 +35,10 @@ interface LearningPresetOption {
   description?: string
 }
 
+function isExpiredSessionError(message: string): boolean {
+  return /unknown session|session not found|thread not found|requires (?:an idle, )?(?:a )?persisted session|had no messages yet/i.test(message)
+}
+
 export function AgentPanel() {
   const {
     app,
@@ -88,13 +92,17 @@ export function AgentPanel() {
     )
   }, [client, connection, scopeOpen])
   const [convError, setConvError] = useState<{ conversationId: string; title: string; message: string } | null>(null)
+  const convErrorRef = useRef(convError)
+  convErrorRef.current = convError
   const [convRetryTick, setConvRetryTick] = useState(0)
+  const lastHandledRetryTickRef = useRef(0)
   const activationSeqRef = useRef(0)
   const currentConvIdRef = useRef<string | null>(activeConversationId)
   currentConvIdRef.current = activeConversationId
   const lastBoundVideoRef = useRef<string | null>(null)
+  const activeConvSourceRef = useRef<'none' | 'video' | 'manual'>('none')
 
-  const activateConversation = useCallback(async (conversationId: string, title: string, replay = false) => {
+  const activateConversation = useCallback(async (conversationId: string, title: string, replay = false, resetSession = false) => {
     const stamp = workspaceStamp
     if (stamp === null) return
     const prevId = currentConvIdRef.current
@@ -118,6 +126,7 @@ export function AgentPanel() {
         seq,
         visible: layout.agentOpen,
         replay,
+        ...(resetSession ? { resetSession: true } : {}),
       })
       if (seq !== activationSeqRef.current) return
       if (res.state === 'ready') {
@@ -125,6 +134,7 @@ export function AgentPanel() {
           incompleteReplay: res.incompleteReplay,
         })
       } else if (res.state === 'needs_attention') {
+        app.activateConversationState(conversationId, null)
         setConvError({ conversationId, title, message: res.message ?? res.reason ?? t('agent.convErrorDefault') })
       } else {
         if (!layout.agentOpen) lastBoundVideoRef.current = null
@@ -151,7 +161,18 @@ export function AgentPanel() {
     const mat = materials.byPath.get(activeFile)
     if (mat === undefined) return
     const key = `${workspaceStamp.workspaceId}:${mat.id}`
-    if (lastBoundVideoRef.current === key && convRetryTick === 0) return
+    const retryTriggered = convRetryTick !== lastHandledRetryTickRef.current
+    if (!retryTriggered) {
+      if (lastBoundVideoRef.current === key) return
+      const currentChat = app.store.getState().chat
+      const hasPendingPermission = currentChat.items.some(item => item.type === 'permission' && item.state !== 'resolved')
+      // Never hijack an in-flight turn, pending approval, manually chosen conversation, or
+      // active reader conversation with messages merely because focus moved to a video pane.
+      if (currentChat.running || hasPendingPermission) return
+      if (activeConvSourceRef.current === 'manual') return
+      if (currentConvIdRef.current === null && currentChat.items.length > 0) return
+    }
+    lastHandledRetryTickRef.current = convRetryTick
     lastBoundVideoRef.current = key
     const seq = ++activationSeqRef.current
     void client
@@ -165,6 +186,16 @@ export function AgentPanel() {
       })
       .then(resolved => {
         if (seq !== activationSeqRef.current) return
+        if (
+          !retryTriggered
+          && resolved.conversation.id === currentConvIdRef.current
+          && app.store.getState().chat.phase === 'ready'
+          && convErrorRef.current === null
+        ) {
+          activeConvSourceRef.current = 'video'
+          return
+        }
+        activeConvSourceRef.current = 'video'
         void activateConversation(resolved.conversation.id, resolved.conversation.title, false)
       })
       .catch(cause => {
@@ -174,6 +205,7 @@ export function AgentPanel() {
   }, [
     activateConversation,
     activeFile,
+    app,
     client,
     connection,
     convRetryTick,
@@ -187,6 +219,9 @@ export function AgentPanel() {
 
   useEffect(() => {
     lastBoundVideoRef.current = null
+    activeConvSourceRef.current = 'none'
+    lastHandledRetryTickRef.current = 0
+    setConvRetryTick(0)
     setConvTitle(null)
     setConvError(null)
   }, [workspaceId])
@@ -205,6 +240,7 @@ export function AgentPanel() {
         title: t('agent.newConversation'),
       })
       setHistoryOpen(false)
+      activeConvSourceRef.current = 'manual'
       await activateConversation(created.conversation.id, created.conversation.title, false)
     } catch (cause) {
       toast(describeError(cause), 'error')
@@ -213,7 +249,12 @@ export function AgentPanel() {
 
   const selectHistoryRow = useCallback((row: ConversationListRow) => {
     setHistoryOpen(false)
-    if (row.video && workspaceId !== null) lastBoundVideoRef.current = `${workspaceId}:${row.video.materialId}`
+    if (row.video && workspaceId !== null) {
+      lastBoundVideoRef.current = `${workspaceId}:${row.video.materialId}`
+      activeConvSourceRef.current = 'video'
+    } else {
+      activeConvSourceRef.current = 'manual'
+    }
     void activateConversation(row.conversation.id, row.conversation.title, false)
   }, [activateConversation, workspaceId])
 
@@ -234,7 +275,7 @@ export function AgentPanel() {
   const { agent } = LAYOUT_LIMITS
   const models = modelSelect(state.configOptions)
   const efforts = effortSelect(state.configOptions)
-  const ready = state.phase === 'ready' && backendRunning && app.chat.isCurrent() && !app.chat.needsRecovery()
+  const ready = convError === null && state.phase === 'ready' && backendRunning && app.chat.isCurrent() && !app.chat.needsRecovery()
   const status = backend?.status ?? 'stopped'
   const needsSetup = backend?.authRequired === true || status === 'crashed'
 
@@ -345,15 +386,16 @@ export function AgentPanel() {
       </div>
     )
   } else if (convError !== null) {
+    const expired = isExpiredSessionError(convError.message)
     notice = (
       <div className={styles['notice']} role="alert" data-testid="conversation-needs-attention">
         <p>
-          {/unknown session/i.test(convError.message)
+          {expired
             ? t('agent.convExpired', { title: convError.title })
             : t('agent.convResumeFailed', { title: convError.title, message: convError.message })}
         </p>
         <div className={styles['noticeActions']}>
-          <Button size="sm" onClick={() => void activateConversation(convError.conversationId, convError.title, false)}>
+          <Button size="sm" onClick={() => void activateConversation(convError.conversationId, convError.title, false, expired)}>
             {t('common.retry')}
           </Button>
           <Button size="sm" variant="ghost" onClick={() => setHistoryOpen(true)}>
@@ -527,6 +569,7 @@ export function AgentPanel() {
                 setConvTitle(null)
                 setConvError(null)
                 lastBoundVideoRef.current = null
+                activeConvSourceRef.current = 'none'
                 app.activateConversationState(id, null)
               }
             }}

@@ -73,4 +73,37 @@ describe('ReaderStateStore', () => {
     expect(store.dropValue('s99')).toBe(true)
     expect(store.get('s99')).toBeUndefined()
   })
+
+  it('refreshes live session bindings in place with updated TTL and allowedTools scope', () => {
+    let clock = 50_000
+    const store = new ReaderStateStore({ bindingTtlMs: 2_000, now: () => clock })
+    const expected = { workspaceId: 'ws-1', workspaceEpoch: 1, backendInstanceId: 'bi-1', generation: 1 }
+
+    store.bind('k-live', 's-live', {
+      ...expected,
+      driverId: 'codex',
+      allowedTools: new Set(['folio_note_read']),
+    })
+
+    expect(store.authorizeCall('k-live', 'folio_note_read', expected)).toMatchObject({ ok: true, sessionId: 's-live' })
+    expect(store.authorizeCall('k-live', 'folio_propose_note_edit', expected)).toMatchObject({ ok: false })
+
+    // Advance near expiry, then refresh with a new allowedTools set and extended TTL.
+    clock += 1_500
+    const refreshed = store.refreshSession('s-live', {
+      ...expected,
+      driverId: 'codex',
+      allowedTools: new Set(['folio_note_read', 'folio_propose_note_edit']),
+    })
+    expect(refreshed).toBe(true)
+
+    // Still valid 1.5s later (past the original 2s TTL) and now allows the updated tool set.
+    clock += 1_500
+    expect(store.authorizeCall('k-live', 'folio_propose_note_edit', expected)).toMatchObject({ ok: true, sessionId: 's-live' })
+
+    // Once expired, refreshSession prunes the stale binding and returns false.
+    clock += 2_500
+    expect(store.refreshSession('s-live')).toBe(false)
+    expect(store.authorizeCall('k-live', 'folio_note_read', expected)).toMatchObject({ ok: false })
+  })
 })

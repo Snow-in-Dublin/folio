@@ -30,6 +30,8 @@ export const conversationSchema = z.object({
   effort: z.string().max(64).optional(),
   presetId: z.string().max(128).optional(),
   uncertainCreate: z.boolean().optional(),
+  /** True once at least one prompt turn succeeded on the current backend session. */
+  hasPrompted: z.boolean().optional(),
 })
 export type Conversation = z.infer<typeof conversationSchema>
 

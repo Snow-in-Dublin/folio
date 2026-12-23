@@ -66,8 +66,10 @@ describe('MCP endpoint', () => {
     expect(status.status).toBe(401)
   })
 
-  it('lists all Folio MCP tools including controlled note read and proposal tools', async () => {
-    const body = (await listTools(t)) as { result: { tools: { name: string }[] } }
+  it('lists all Folio MCP tools including controlled note read and proposal tools with MCP annotations', async () => {
+    const body = (await listTools(t)) as {
+      result: { tools: { name: string; annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean; openWorldHint?: boolean } }[] }
+    }
     expect(body.result.tools.map(tool => tool.name).sort()).toEqual([
       'folio_book_read',
       'folio_capture_frame',
@@ -79,5 +81,14 @@ describe('MCP endpoint', () => {
       'folio_propose_note_edit',
       'folio_reader_state',
     ])
+    for (const tool of body.result.tools) {
+      expect(tool.annotations?.destructiveHint).toBe(false)
+      expect(tool.annotations?.openWorldHint).toBe(false)
+      if (tool.name === 'folio_propose_note_edit') {
+        expect(tool.annotations?.readOnlyHint).toBe(false)
+      } else {
+        expect(tool.annotations?.readOnlyHint).toBe(true)
+      }
+    }
   })
 })

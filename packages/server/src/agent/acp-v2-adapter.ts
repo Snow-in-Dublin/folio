@@ -27,6 +27,15 @@ export class AcpV2SessionAdapter implements AgentSessionPort {
   readonly #getExtraPresetFiles?: () => Promise<PresetFile[]>
   readonly #getPluginMcpTools?: () => readonly { fullName: string; riskLevel?: 'read' | 'write' }[]
   readonly #getPluginWidgetTemplates?: () => readonly { id: string; title: string; hint: string }[]
+  /** Sessions currently open in this backend generation, so switching back avoids redundant `session/resume` reloads. */
+  readonly #live = new Map<
+    string,
+    {
+      generation: number
+      workspaceKey: string
+      configOptions: GatewayResult<'session/new'>['configOptions']
+    }
+  >()
 
   constructor(
     backend: AiBackend,
@@ -95,8 +104,25 @@ export class AcpV2SessionAdapter implements AgentSessionPort {
     return [...core, ...pluginTools]
   }
 
+  #workspaceKey(stamp: { workspaceId: string; workspaceEpoch: number; backendInstanceId: string }): string {
+    return `${stamp.workspaceId}:${stamp.workspaceEpoch}:${stamp.backendInstanceId}`
+  }
+
+  #rememberLive(
+    sessionId: string,
+    generation: number,
+    workspaceKey: string,
+    configOptions: GatewayResult<'session/new'>['configOptions'],
+  ): void {
+    for (const [id, entry] of this.#live) {
+      if (entry.generation !== generation) this.#live.delete(id)
+    }
+    this.#live.set(sessionId, { generation, workspaceKey, configOptions })
+  }
+
   async create(params: GatewayParams<'session/new'>): Promise<GatewayResult<'session/new'>> {
     const { client, stamp, bridge, request, driverId, settingsView } = await this.#prepare(params)
+    const generation = this.#backend.generation
     const response = await client.newSession(request)
     this.#scope.assertStamp(stamp)
     bridge.bind(response.sessionId)
@@ -133,6 +159,12 @@ export class AcpV2SessionAdapter implements AgentSessionPort {
         })
       }
     }
+    this.#rememberLive(
+      response.sessionId,
+      generation,
+      this.#workspaceKey(stamp),
+      configOptions as GatewayResult<'session/new'>['configOptions'],
+    )
     this.#onConfigOptions?.(driverId, configOptions)
     return {
       sessionId: response.sessionId,
@@ -153,14 +185,54 @@ export class AcpV2SessionAdapter implements AgentSessionPort {
     sessionId: string,
     options: { replayFrom?: { type: 'start' } } = {},
   ): Promise<GatewayResult<'session/load'> & { incompleteReplay?: boolean }> {
-    const { client, stamp, bridge, request } = await this.#prepare({}, true)
+    const stamp = this.#scope.stamp
+    const generation = this.#backend.generation
+    const workspaceKey = this.#workspaceKey(stamp)
+    const state = this.#backend.state()
+    // When switching back to a session that is already live in this backend process (without a
+    // full replay), refresh its existing MCP binding in place instead of calling `session/resume`,
+    // which would force codex-acp to reload `mcpServers` and fail on unpersisted/busy threads.
+    if (options.replayFrom === undefined) {
+      const live = this.#live.get(sessionId)
+      if (live !== undefined && live.generation === generation && live.workspaceKey === workspaceKey) {
+        this.#backend.clientV2()
+        const settingsView = await this.#settings?.view()
+        this.#scope.assertStamp(stamp)
+        if (this.#backend.generation === generation && this.#live.get(sessionId) === live) {
+          const effectivePolicy = settingsView?.effective.toolPolicy ?? {}
+          const driverId = state.driverId ?? 'codex'
+          const refreshed = this.#bridge.refreshSession(sessionId, state.capabilities?.mcpCapabilities?.http === true, {
+            workspaceStamp: stamp,
+            driverId,
+            generation,
+            allowedTools: this.#allowedTools(effectivePolicy),
+          })
+          if (refreshed) {
+            return {
+              configOptions: live.configOptions,
+              incompleteReplay: false,
+            }
+          }
+        }
+      }
+    }
+
+    const { client, stamp: preparedStamp, bridge, request, driverId } = await this.#prepare({}, true)
+    const resumeGeneration = this.#backend.generation
     bridge.bind(sessionId)
-    const response = await client.resumeSession({
-      sessionId,
-      ...request,
-      ...(options.replayFrom === undefined ? {} : { replayFrom: options.replayFrom }),
-    })
-    this.#scope.assertStamp(stamp)
+    let response
+    try {
+      response = await client.resumeSession({
+        sessionId,
+        ...request,
+        ...(options.replayFrom === undefined ? {} : { replayFrom: options.replayFrom }),
+      })
+    } catch (error) {
+      bridge.revoke()
+      this.#live.delete(sessionId)
+      throw error
+    }
+    this.#scope.assertStamp(preparedStamp)
     const incompleteReplay = !response.receivedSnapshot || response.truncated === true
     if (!response.receivedSnapshot) {
       this.#log(`ACP v2 session/resume (${sessionId}) returned without a post-replay state_update snapshot`)
@@ -169,7 +241,13 @@ export class AcpV2SessionAdapter implements AgentSessionPort {
       this.#log(`ACP v2 session/resume (${sessionId}) replay ended without replay_complete`)
     }
     const configOptions = normalizeV2ConfigOptions(response.configOptions)
-    this.#onConfigOptions?.(this.#backend.state().driverId ?? 'codex', configOptions)
+    this.#rememberLive(
+      sessionId,
+      resumeGeneration,
+      this.#workspaceKey(preparedStamp),
+      configOptions as GatewayResult<'session/load'>['configOptions'],
+    )
+    this.#onConfigOptions?.(driverId, configOptions)
     return {
       configOptions: configOptions as GatewayResult<'session/load'>['configOptions'],
       ...(incompleteReplay ? { incompleteReplay: true } : {}),
@@ -201,6 +279,10 @@ export class AcpV2SessionAdapter implements AgentSessionPort {
         : { sessionId, configId, type: 'id', value }
     const response = await client.setConfigOption(payload)
     const configOptions = normalizeV2ConfigOptions(response.configOptions)
+    const live = this.#live.get(sessionId)
+    if (live !== undefined && live.generation === this.#backend.generation) {
+      live.configOptions = configOptions as GatewayResult<'session/set_config_option'>['configOptions']
+    }
     this.#onConfigOptions?.(this.#backend.state().driverId ?? 'codex', configOptions)
     return {
       configOptions: configOptions as GatewayResult<'session/set_config_option'>['configOptions'],
@@ -212,6 +294,7 @@ export class AcpV2SessionAdapter implements AgentSessionPort {
   }
 
   async close(sessionId: string): Promise<void> {
+    this.#live.delete(sessionId)
     await this.#backend.clientV2().closeSession(sessionId)
   }
 

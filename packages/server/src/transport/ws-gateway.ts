@@ -62,9 +62,123 @@ type StreamingMethod = typeof FOLIO_METHODS.complete | typeof FOLIO_METHODS.task
 type Connection = GatewayConnection
 
 interface PendingPermission {
+  readonly sessionId: string
+  readonly isMcpTool: boolean
+  readonly approvalKey: string
+  readonly persistableToolKey?: string
   readonly recipients: Set<Connection>
+  readonly options: ReadonlyArray<{ readonly optionId: string; readonly kind: string }>
   readonly optionIds: ReadonlySet<string>
   finish(outcome: 'selected' | 'cancelled', optionId?: string): void
+}
+
+interface PermissionToolInfo {
+  readonly isMcpTool: boolean
+  readonly rawName: string
+  readonly mcpServer?: string
+  readonly mcpTool?: string
+  readonly approvalKey: string
+  readonly persistableToolKey?: string
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined
+}
+
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined
+}
+
+function parseMcpToolInfo(tc: {
+  name?: unknown
+  title?: string | null
+  rawInput?: unknown
+  _meta?: unknown
+}): PermissionToolInfo {
+  const meta = asRecord(tc._meta)
+  const rawInput = asRecord(tc.rawInput)
+  const explicitName = nonEmptyString(tc.name)
+  const title = nonEmptyString(tc.title)
+  const rawName = explicitName ?? (title !== undefined ? (title.split(/\s+/)[0] ?? '') : '')
+
+  let parsedServer: string | undefined
+  let parsedTool: string | undefined
+  if (rawName.startsWith('mcp__')) {
+    const parts = rawName.split('__')
+    if (parts.length >= 3 && parts[1] && parts[2]) {
+      parsedServer = parts[1]
+      parsedTool = parts.slice(2).join('__')
+    }
+  }
+  const mcpServer =
+    nonEmptyString(meta?.['mcpServer'])
+    ?? nonEmptyString(meta?.['serverName'])
+    ?? nonEmptyString(rawInput?.['server'])
+    ?? nonEmptyString(rawInput?.['serverName'])
+    ?? parsedServer
+  const mcpTool =
+    nonEmptyString(meta?.['toolName'])
+    ?? nonEmptyString(rawInput?.['tool'])
+    ?? nonEmptyString(rawInput?.['toolName'])
+    ?? parsedTool
+    ?? (explicitName?.startsWith('folio_') ? explicitName : undefined)
+  const isMcpTool =
+    meta?.['is_mcp_tool_approval'] === true
+    || meta?.['is_mcp_tool_call'] === true
+    || parsedServer !== undefined
+    || mcpServer !== undefined
+    || explicitName?.startsWith('folio_') === true
+    || title === 'Run MCP tool?'
+    || title === 'MCP tool call approval'
+
+  const approvalKey = isMcpTool
+    ? mcpTool !== undefined
+      ? `mcp:${mcpServer ?? 'default'}:${mcpTool}`
+      : mcpServer !== undefined
+        ? `mcp:${mcpServer}`
+        : 'mcp'
+    : rawName
+  const persistableToolKey = !isMcpTool
+    ? undefined
+    : mcpTool?.startsWith('folio_')
+      ? mcpTool
+      : mcpServer !== undefined && mcpTool !== undefined
+        ? `mcp__${mcpServer}__${mcpTool}`
+        : 'mcp'
+
+  return {
+    isMcpTool,
+    rawName,
+    ...(mcpServer === undefined ? {} : { mcpServer }),
+    ...(mcpTool === undefined ? {} : { mcpTool }),
+    approvalKey,
+    ...(persistableToolKey === undefined ? {} : { persistableToolKey }),
+  }
+}
+
+function resolvePermissionPolicyAction(policy: Readonly<Record<string, 'allow' | 'ask' | 'deny'>>, info: PermissionToolInfo): 'allow' | 'ask' | 'deny' {
+  if (!info.isMcpTool) {
+    return info.rawName !== '' ? resolveToolAction(policy, info.rawName) : 'ask'
+  }
+  if (info.rawName !== '' && Object.hasOwn(policy, info.rawName)) return policy[info.rawName]!
+  if (info.mcpTool !== undefined && Object.hasOwn(policy, info.mcpTool)) return policy[info.mcpTool]!
+  if (info.mcpTool !== undefined && (info.mcpServer === 'wb' || info.mcpServer === 'folio')) {
+    const folioAlias = `mcp__folio__${info.mcpTool}`
+    if (Object.hasOwn(policy, folioAlias)) return policy[folioAlias]!
+  }
+  if (info.mcpServer !== undefined && info.mcpTool !== undefined) {
+    const qualified = `mcp__${info.mcpServer}__${info.mcpTool}`
+    if (Object.hasOwn(policy, qualified)) return policy[qualified]!
+  }
+  if (Object.hasOwn(policy, 'mcp')) return policy['mcp']!
+  return info.rawName !== '' ? resolveToolAction(policy, info.rawName) : 'ask'
+}
+
+function pickAutoAllowOptionId(options: ReadonlyArray<{ readonly optionId: string; readonly kind: string }>): string | undefined {
+  return (
+    options.find(o => o.kind === 'allow_once')?.optionId
+    ?? options.find(o => o.kind === 'allow_always')?.optionId
+  )
 }
 
 export interface GatewayOptions extends CoordinatorOptions {
@@ -205,6 +319,11 @@ export class Gateway implements AcpClientHooks {
   /** Backend-side request id -> who asked, for `_folio/*` streams. */
   readonly #streams = new Map<string, { conn: Connection; clientRequestId: string }>()
   readonly #permissions = new Map<string, PendingPermission>()
+  /** Session-scoped MCP approvals remembered when the user selects "Allow for this session". */
+  readonly #sessionApprovals = new Map<string, Set<string>>()
+  /** Process-wide MCP approvals remembered when the user selects "Always allow" (also persisted to user settings). */
+  readonly #alwaysApprovals = new Set<string>()
+  readonly #pendingPolicyWrites = new Set<Promise<void>>()
   readonly #handlers: Handlers
   readonly #stopStateEffect: () => void
   readonly #stopPingEffect: () => void
@@ -291,6 +410,7 @@ export class Gateway implements AcpClientHooks {
       }
       if (state.status !== 'running') {
         this.#cancelAllPermissions()
+        this.#sessionApprovals.clear()
         this.#reviews.invalidateAll('Agent 后端已停止或重启，旧提议已失效')
       }
     })
@@ -421,7 +541,14 @@ export class Gateway implements AcpClientHooks {
     this.#reviews.invalidateAll('服务器正在关闭，未审批提议已取消')
     this.#scope.close()
     this.#cancelAllPermissions()
+    this.#sessionApprovals.clear()
     for (const conn of [...this.#connections]) conn.ws.close(1001, 'server shutting down')
+  }
+
+  async drain(): Promise<void> {
+    while (this.#pendingPolicyWrites.size > 0) {
+      await Promise.allSettled([...this.#pendingPolicyWrites])
+    }
   }
 
   #onClose(conn: Connection): void {
@@ -618,6 +745,10 @@ export class Gateway implements AcpClientHooks {
         stream: (conn, method, params) => this.#stream(conn, method, params),
         streamLearningComplete: (conn, params) => this.#streamLearningComplete(conn, params),
         streamLearningTask: (conn, params) => this.#streamLearningTask(conn, params),
+        onSessionPrompted: async sessionId => {
+          if (this.#isUnbound() || this.#conversations === undefined) return
+          await this.#conversations.recordSessionPrompted(this.#scope.stamp.workspaceId, sessionId)
+        },
         log: message => this.#log(message),
       }),
       ...this.#scope.routes(),
@@ -630,7 +761,10 @@ export class Gateway implements AcpClientHooks {
         ...(this.#conversations === undefined ? {} : { conversations: this.#conversations }),
         ...(this.#fileCatalog === undefined ? {} : { fileCatalog: this.#fileCatalog }),
         settingsView: mutate => this.#settingsView(mutate),
-        ...(this.#onSettingsChanged === undefined ? {} : { onSettingsChanged: this.#onSettingsChanged }),
+        onSettingsChanged: effective => {
+          this.#alwaysApprovals.clear()
+          this.#onSettingsChanged?.(effective)
+        },
         pushRoles: roles => this.#pushRoles(roles),
         enrichBackendState: state => this.#enrichBackendState(state),
         send: (conn, message) => this.#send(conn, message),
@@ -817,26 +951,24 @@ export class Gateway implements AcpClientHooks {
   }
 
   /**
-   * `session/request_permission`: auto-allows safe read-only / explicitly allowed non-mutating
-   * tools (and rejects explicitly denied ones) per effective policy. File writes, edits, diffs,
-   * deletions, shell executions, and ambiguous tools are forwarded to connected clients.
+   * `session/request_permission`: auto-allows safe read-only / explicitly allowed tools (including
+   * default-allowed MCP tools) and rejects explicitly denied ones per effective policy. File writes,
+   * edits, diffs, deletions, shell executions, and tools set to `ask` are forwarded to connected clients.
    */
   async requestPermission(params: RequestPermissionRequest, signal: AbortSignal): Promise<RequestPermissionResponse> {
     const tc = params.toolCall as unknown as {
       name?: unknown
       title?: string | null
       kind?: string | null
+      rawInput?: unknown
+      _meta?: unknown
       content?: readonly { type?: string }[] | null
     }
     const hasDiff = Array.isArray(tc.content) && tc.content.some(c => c?.type === 'diff')
-    const rawName = typeof tc.name === 'string' && tc.name.trim() !== ''
-      ? tc.name.trim()
-      : typeof tc.title === 'string' && tc.title.trim() !== ''
-        ? (tc.title.trim().split(/\s+/)[0] ?? '')
-        : ''
+    const info = parseMcpToolInfo(tc)
     const isMutatingKind = tc.kind === 'edit' || tc.kind === 'delete' || tc.kind === 'move' || tc.kind === 'execute'
     const looksMutating = /(?:^|[_:/.-])(?:write|edit|delete|remove|unlink|rm|bash|shell|exec|terminal|cmd|patch|rename|move|create|apply|commit|push|put|post|update|insert|append|replace|modify)(?:$|[_:/.-])/i.test(
-      `${rawName} ${typeof tc.title === 'string' ? tc.title : ''}`,
+      `${info.rawName} ${typeof tc.title === 'string' ? tc.title : ''}`,
     )
 
     let policy = DEFAULT_TOOL_POLICY
@@ -850,16 +982,26 @@ export class Gateway implements AcpClientHooks {
         // Fall back to DEFAULT_TOOL_POLICY safely
       }
     }
-    const action = rawName !== '' ? resolveToolAction(policy, rawName) : 'ask'
+    const action = resolvePermissionPolicyAction(policy, info)
 
     if (action === 'deny') {
       return { outcome: { outcome: 'cancelled' } }
     }
-    const canAutoAllow = !hasDiff && !isMutatingKind && !looksMutating && action === 'allow'
+    const sessionApproved = info.isMcpTool && (
+      this.#sessionApprovals.get(params.sessionId)?.has(info.approvalKey) === true
+      || (info.mcpServer !== undefined && this.#sessionApprovals.get(params.sessionId)?.has(`mcp:${info.mcpServer}`) === true)
+    )
+    const alwaysApproved = info.isMcpTool && (
+      this.#alwaysApprovals.has(info.approvalKey)
+      || (info.mcpServer !== undefined && this.#alwaysApprovals.has(`mcp:${info.mcpServer}`))
+    )
+    const canAutoAllow = info.isMcpTool
+      ? !hasDiff && (action === 'allow' || sessionApproved || alwaysApproved)
+      : !hasDiff && !isMutatingKind && !looksMutating && action === 'allow'
     if (canAutoAllow) {
-      const allowOnce = params.options.find(o => o.kind === 'allow_once')
-      if (allowOnce !== undefined) {
-        return { outcome: { outcome: 'selected', optionId: allowOnce.optionId } }
+      const optionId = pickAutoAllowOptionId(params.options)
+      if (optionId !== undefined) {
+        return { outcome: { outcome: 'selected', optionId } }
       }
     }
 
@@ -868,7 +1010,12 @@ export class Gateway implements AcpClientHooks {
     return new Promise<RequestPermissionResponse>(resolve => {
       const requestId = `perm-${++this.#nextPermissionId}`
       const pending: PendingPermission = {
+        sessionId: params.sessionId,
+        isMcpTool: info.isMcpTool,
+        approvalKey: info.approvalKey,
+        ...(info.persistableToolKey === undefined ? {} : { persistableToolKey: info.persistableToolKey }),
         recipients,
+        options: params.options.map(o => ({ optionId: o.optionId, kind: o.kind })),
         optionIds: new Set(params.options.map(o => o.optionId)),
         finish: (outcome, optionId) => {
           if (!this.#permissions.delete(requestId)) return
@@ -888,6 +1035,53 @@ export class Gateway implements AcpClientHooks {
     })
   }
 
+  #rememberMcpApproval(pending: PendingPermission, optionId: string): void {
+    if (!pending.isMcpTool) return
+    const isSessionScope = optionId === 'allow_session' || optionId === 'allow_for_session' || optionId === 'allow_permissions_session'
+    const isAlwaysScope = optionId === 'allow_always'
+    if (!isSessionScope && !isAlwaysScope) return
+
+    if (isSessionScope) {
+      let set = this.#sessionApprovals.get(pending.sessionId)
+      if (set === undefined) {
+        set = new Set()
+        this.#sessionApprovals.set(pending.sessionId, set)
+      }
+      set.add(pending.approvalKey)
+    } else if (isAlwaysScope) {
+      this.#alwaysApprovals.add(pending.approvalKey)
+      if (this.#settings !== undefined && pending.persistableToolKey !== undefined) {
+        const key = pending.persistableToolKey
+        const write = this.#settings
+          .set('user', { toolPolicy: { [key]: 'allow' } })
+          .then(
+            view => {
+              this.#onSettingsChanged?.(view.effective)
+            },
+            error => {
+              this.#log(`failed to persist always-allow MCP policy (${key}): ${String(error)}`)
+            },
+          )
+          .finally(() => {
+            this.#pendingPolicyWrites.delete(write)
+          })
+        this.#pendingPolicyWrites.add(write)
+      }
+    }
+
+    // Also approve any concurrently queued MCP requests matching the newly approved scope.
+    for (const other of [...this.#permissions.values()]) {
+      if (!other.isMcpTool) continue
+      if (isSessionScope && other.sessionId !== pending.sessionId) continue
+      const matches =
+        other.approvalKey === pending.approvalKey
+        || (pending.approvalKey.split(':').length === 2 && other.approvalKey.startsWith(`${pending.approvalKey}:`))
+      if (!matches) continue
+      const autoOption = pickAutoAllowOptionId(other.options)
+      if (autoOption !== undefined) other.finish('selected', autoOption)
+    }
+  }
+
   #onPermissionResponse(conn: Connection, requestId: string, optionId: string | undefined): void {
     const pending = this.#permissions.get(requestId)
     if (pending === undefined || !pending.recipients.has(conn)) return // already settled, or not asked
@@ -897,6 +1091,7 @@ export class Gateway implements AcpClientHooks {
       return
     }
     pending.finish('selected', optionId)
+    this.#rememberMcpApproval(pending, optionId)
   }
 
   #cancelAllPermissions(): void {

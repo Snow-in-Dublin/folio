@@ -180,6 +180,7 @@ function bridgeV2UpdateToGateway(sessionId: string, update: AcpV2SessionUpdateLi
             ...(tc.rawOutput !== undefined ? { rawOutput: tc.rawOutput } : {}),
             ...(tc.locations !== undefined ? { locations: tc.locations } : {}),
             ...(tc.content !== undefined ? { content: tc.content } : {}),
+            ...(tc._meta !== undefined && tc._meta !== null ? { _meta: tc._meta } : {}),
           } as unknown as V1SessionNotification['update'],
         },
       ]
@@ -188,6 +189,34 @@ function bridgeV2UpdateToGateway(sessionId: string, update: AcpV2SessionUpdateLi
     default:
       return []
   }
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined
+}
+
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined
+}
+
+function parseMcpQualifiedName(name: string): { server: string; tool: string } | undefined {
+  if (!name.startsWith('mcp__')) return undefined
+  const parts = name.split('__')
+  if (parts.length < 3 || !parts[1] || !parts[2]) return undefined
+  return { server: parts[1], tool: parts.slice(2).join('__') }
+}
+
+function parseServerToolTitle(title: string | undefined): { server: string; tool: string } | undefined {
+  if (title === undefined) return undefined
+  const match = /^([A-Za-z0-9_.-]+):\s*([A-Za-z0-9_.:/-]+)$/.exec(title.trim())
+  if (match === null || !match[1] || !match[2]) return undefined
+  return { server: match[1], tool: match[2] }
+}
+
+function parseDescriptionToolName(description: string | undefined): string | undefined {
+  if (description === undefined) return undefined
+  const match = /\btool\s+["'`]?([A-Za-z0-9_.:-]+)["'`]?/i.exec(description)
+  return match?.[1]
 }
 
 function bridgeV2PermissionToV1(params: V2PermissionRequest, state?: AcpV2EntityState): V1PermissionRequest {
@@ -218,8 +247,45 @@ function bridgeV2PermissionToV1(params: V2PermissionRequest, state?: AcpV2Entity
   const locations = Array.isArray(tc?.['locations']) ? tc['locations'] : existing?.locations
   const kind = (typeof tc?.['kind'] === 'string' ? tc['kind'] : existing?.kind) ?? (subjectRecord?.['type'] === 'command' ? 'execute' : undefined)
   const title = params.title || (typeof tc?.['title'] === 'string' ? tc['title'] : existing?.title ?? '')
-  const rawName = typeof tc?.['name'] === 'string' && tc['name'].trim() !== '' ? tc['name'].trim() : undefined
-  const toolCall: V1PermissionRequest['toolCall'] & { name?: string } = {
+
+  // Correlate MCP tool identity from the prior `tool_call_update` entity (`McpToolReporter`
+  // populates `title: "<server>: <tool>"`, `rawInput: { server, tool }`, `_meta.is_mcp_tool_call`)
+  // and from `params._meta.is_mcp_tool_approval` so policy resolution and PermissionCard see it.
+  const rawInputRec = asRecord(rawInput)
+  const paramsMeta = asRecord(params._meta)
+  const existingMeta = asRecord(existing?.meta)
+  const tcName = nonEmptyString(tc?.['name']) ?? nonEmptyString(existing?.name)
+  const parsedName = tcName !== undefined ? parseMcpQualifiedName(tcName) : undefined
+  const fromTitle = parseServerToolTitle(nonEmptyString(existing?.title) ?? nonEmptyString(tc?.['title']))
+  const mcpServer =
+    nonEmptyString(rawInputRec?.['server'])
+    ?? nonEmptyString(rawInputRec?.['serverName'])
+    ?? parsedName?.server
+    ?? fromTitle?.server
+  const mcpTool =
+    nonEmptyString(rawInputRec?.['tool'])
+    ?? nonEmptyString(rawInputRec?.['toolName'])
+    ?? parsedName?.tool
+    ?? fromTitle?.tool
+    ?? parseDescriptionToolName(nonEmptyString(rawInputRec?.['description']) ?? nonEmptyString(params.description))
+  const isMcpApproval =
+    paramsMeta?.['is_mcp_tool_approval'] === true
+    || existingMeta?.['is_mcp_tool_call'] === true
+    || parsedName !== undefined
+    || mcpServer !== undefined
+    || title.trim() === 'Run MCP tool?'
+  const rawName =
+    tcName
+    ?? (mcpServer !== undefined && mcpTool !== undefined ? `mcp__${mcpServer}__${mcpTool}` : mcpTool)
+  const mergedMeta: Record<string, unknown> = {
+    ...(existingMeta ?? {}),
+    ...(paramsMeta ?? {}),
+    ...(mcpServer === undefined ? {} : { mcpServer }),
+    ...(mcpTool === undefined ? {} : { toolName: mcpTool }),
+    ...(isMcpApproval ? { is_mcp_tool_approval: true } : {}),
+  }
+
+  const toolCall: V1PermissionRequest['toolCall'] & { name?: string; _meta?: Record<string, unknown> } = {
     toolCallId,
     title,
     ...(rawName === undefined ? {} : { name: rawName }),
@@ -227,6 +293,7 @@ function bridgeV2PermissionToV1(params: V2PermissionRequest, state?: AcpV2Entity
     ...(locations === undefined ? {} : { locations: locations as V1PermissionRequest['toolCall']['locations'] }),
     ...(rawInput === undefined ? {} : { rawInput }),
     ...(content === undefined ? {} : { content: content as V1PermissionRequest['toolCall']['content'] }),
+    ...(Object.keys(mergedMeta).length === 0 ? {} : { _meta: mergedMeta }),
   }
   return {
     sessionId: params.sessionId,

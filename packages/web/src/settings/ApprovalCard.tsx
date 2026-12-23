@@ -46,6 +46,7 @@ const TOOL_LABEL_KEYS: Record<string, MessageKey> = {
   list_mcp_resources: 'set2.tool.list_mcp_resources',
   list_mcp_resource_templates: 'set2.tool.list_mcp_resource_templates',
   read_mcp_resource: 'set2.tool.read_mcp_resource',
+  mcp: 'set2.tool.mcp',
 }
 
 const UNREGISTERED_TOOLS = new Set(['folio_render_page'])

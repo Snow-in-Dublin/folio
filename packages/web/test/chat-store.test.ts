@@ -262,3 +262,38 @@ it('只在保存通过后清空，回答未结束时已经可以写下一问', a
   fail(new Error('发送失败'))
   expect(await result).toBe(false)
 })
+
+describe('conversation state preservation across focus and switches', () => {
+  it('preserves default (null) conversation messages when switching to a video conversation and back', async () => {
+    const { app, state, request, report } = setup()
+    await app.chat.createSession()
+    request.mockResolvedValueOnce({ stopReason: 'end_turn' })
+    await app.chat.send('reader question', () => undefined, report)
+    expect(state().items).toHaveLength(1)
+
+    app.activateConversationState('conv-video-1', 's-video', [])
+    expect(state().sessionId).toBe('s-video')
+    expect(state().items).toHaveLength(0)
+
+    app.activateConversationState(null, 's1', session.configOptions)
+    expect(state().sessionId).toBe('s1')
+    expect(state().items).toMatchObject([{ type: 'user', text: 'reader question' }])
+  })
+
+  it('keeps the active chat actions instance intact when re-activating the same ready conversation session', async () => {
+    const { app, state, request, report } = setup()
+    app.activateConversationState('conv-1', 's1', session.configOptions)
+    const activeChat = app.chat
+    const turn = deferred<GatewayResult<'session/prompt'>>()
+    request.mockReturnValueOnce(turn.promise)
+    const sending = activeChat.send('in flight', () => undefined, report)
+    await vi.waitFor(() => expect(state().running).toBe(true))
+
+    // Re-activating the same ready conversation+sessionId must not kill the in-flight send.
+    app.activateConversationState('conv-1', 's1', session.configOptions)
+    expect(app.chat).toBe(activeChat)
+    turn.resolve({ stopReason: 'end_turn' })
+    expect(await sending).toBe(true)
+    expect(state().running).toBe(false)
+  })
+})

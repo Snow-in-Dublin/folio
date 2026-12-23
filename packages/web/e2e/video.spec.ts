@@ -277,6 +277,31 @@ test.describe('video player', () => {
       return node !== null && node.readyState >= 1 && Math.abs(node.currentTime - 8) < 0.8
     })
   })
+
+  test('switching focus between a reader note and a video preserves an active reader conversation', async ({ server, app: page }) => {
+    const bytes = await (await import('node:fs/promises')).readFile(clip)
+    await writeFile(join(server.dir, 'demo.mp4'), bytes)
+    await writeFile(join(server.dir, 'demo.srt'), SRT)
+    await page.reload()
+
+    // Start chatting while focused on the reader note (`welcome.md`).
+    await page.getByRole('treeitem', { name: 'welcome.md' }).click()
+    const agent = page.getByRole('complementary', { name: 'Agent' })
+    const composer = agent.getByRole('textbox', { name: '给 Agent 的消息' })
+    await expect(composer).toBeEnabled()
+    await composer.fill('reader focus preserved')
+    await composer.press('Enter')
+    await expect(agent.getByRole('log')).toContainText('reader focus preserved')
+    await expect(agent.getByRole('button', { name: '停止' })).toHaveCount(0)
+
+    // Focus the video tab, then focus back to the reader tab — the active conversation stays intact.
+    await page.getByRole('treeitem', { name: 'demo.mp4' }).click()
+    await expect(page.getByTestId('video-player')).toBeVisible()
+    await expect(agent.getByRole('log')).toContainText('reader focus preserved')
+
+    await page.getByRole('treeitem', { name: 'welcome.md' }).click()
+    await expect(agent.getByRole('log')).toContainText('reader focus preserved')
+  })
 })
 
 test.describe('subtitle overlay and playback rate', () => {

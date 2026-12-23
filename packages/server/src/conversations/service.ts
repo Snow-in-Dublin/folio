@@ -148,6 +148,10 @@ export class ConversationService {
     })
   }
 
+  recordSessionPrompted(workspaceId: string, sessionId: string): Promise<boolean> {
+    return this.store.markSessionPrompted(workspaceId, sessionId)
+  }
+
   recordSessionFailed(
     workspaceId: string,
     conversationId: string,

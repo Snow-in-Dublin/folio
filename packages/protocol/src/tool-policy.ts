@@ -52,6 +52,7 @@ export const DEFAULT_TOOL_POLICY: Readonly<ToolPolicy> = Object.freeze({
   list_mcp_resources: 'allow',
   list_mcp_resource_templates: 'allow',
   read_mcp_resource: 'allow',
+  mcp: 'allow',
   write: 'ask',
   edit: 'ask',
   bash: 'ask',

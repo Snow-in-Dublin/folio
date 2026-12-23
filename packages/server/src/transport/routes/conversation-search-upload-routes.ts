@@ -41,6 +41,26 @@ export interface ConversationSearchUploadDeps {
   readonly unsubscribe: (conn: GatewayConnection, sessionId: string) => void
 }
 
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/** True when the backend explicitly reports the thread has no persisted turns yet (safe to recreate). */
+function isUnpersistedSessionError(error: unknown): boolean {
+  const message = errorText(error)
+  return /requires (?:an idle, )?(?:a )?persisted session/i.test(message) || /had no messages yet and was lost/i.test(message)
+}
+
+/** True when the backend no longer has the stored session id (retrying the same id can never succeed). */
+function isSessionNotFoundError(error: unknown): boolean {
+  const message = errorText(error)
+  if (/session not found|unknown session|thread not found/i.test(message)) return true
+  if (typeof error === 'object' && error !== null && 'code' in error && (error as { code: unknown }).code === -32002) {
+    return true
+  }
+  return false
+}
+
 export function createConversationSearchUploadRoutes(
   deps: ConversationSearchUploadDeps,
 ): RouteHandlers<ConversationSearchUploadMethod> {
@@ -103,8 +123,9 @@ export function createConversationSearchUploadRoutes(
       let task = deps.conversationInFlight.get(key) as Promise<GatewayResult<'conversation/activate'>> | undefined
       if (task === undefined) {
         task = (async (): Promise<GatewayResult<'conversation/activate'>> => {
+          let replacingDeadSession = false
           try {
-            if (conv.sessionId !== undefined) {
+            if (conv.sessionId !== undefined && params.resetSession !== true) {
               const alreadySubscribed = conn.sessions.has(conv.sessionId)
               deps.subscribe(conn, conv.sessionId)
               try {
@@ -126,8 +147,16 @@ export function createConversationSearchUploadRoutes(
                   subs?.delete(conn)
                   if (subs?.size === 0) deps.subscribers.delete(conv.sessionId)
                 }
-                throw loadError
+                const autoRecreate =
+                  isUnpersistedSessionError(loadError)
+                  || (isSessionNotFoundError(loadError) && conv.hasPrompted !== true)
+                if (!autoRecreate) throw loadError
+                replacingDeadSession = true
+                await deps.sessions.close?.(conv.sessionId).catch(() => undefined)
               }
+            } else if (conv.sessionId !== undefined && params.resetSession === true) {
+              replacingDeadSession = true
+              await deps.sessions.close?.(conv.sessionId).catch(() => undefined)
             }
             const created = await deps.sessions.create({
               ...(conv.presetId === undefined ? {} : { preset: conv.presetId }),
@@ -144,7 +173,7 @@ export function createConversationSearchUploadRoutes(
               configOptions: created.configOptions,
             }
           } catch (error) {
-            const reason = conv.sessionId !== undefined ? 'resume_failed' : 'uncertain_create'
+            const reason = conv.sessionId !== undefined && !replacingDeadSession ? 'resume_failed' : 'uncertain_create'
             await deps.conversations!.recordSessionFailed(deps.scope.stamp.workspaceId, conv.id, reason)
             return {
               seq: params.seq,

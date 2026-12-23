@@ -241,6 +241,35 @@ export class ReaderStateStore {
     return true
   }
 
+  /**
+   * Refreshes TTL and security scope for existing active MCP key bindings of `sessionId`.
+   * Returns true if at least one live binding was refreshed (so the session keeps its MCP key).
+   */
+  refreshSession(sessionId: string, scope?: McpBindingScope): boolean {
+    const keys = this.#keysBySession.get(sessionId)
+    if (keys === undefined || keys.size === 0) return false
+    const now = this.#now()
+    let refreshed = false
+    for (const key of [...keys]) {
+      const binding = this.#bindings.get(key)
+      if (binding === undefined) {
+        this.#unlinkKey(key, sessionId)
+        continue
+      }
+      if (now > binding.expiresAt) {
+        this.#bindings.delete(key)
+        this.#unlinkKey(key, sessionId)
+        this.#recordTombstone(key)
+        continue
+      }
+      touch(this.#bindings, key)
+      binding.expiresAt = now + this.#bindingTtlMs
+      if (scope !== undefined) binding.scope = scope
+      refreshed = true
+    }
+    return refreshed
+  }
+
   /** Revokes every MCP key binding pointing to `sessionId`, keeping or dropping reading values separately. */
   unbindSession(sessionId: string): number {
     const keys = this.#keysBySession.get(sessionId)

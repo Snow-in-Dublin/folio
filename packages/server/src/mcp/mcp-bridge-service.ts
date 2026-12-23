@@ -36,19 +36,28 @@ export class McpBridgeService {
     return this.#reader.revokeGeneration(generation)
   }
 
+  #scopeFor(options: PrepareMcpOptions): McpBindingScope | undefined {
+    return options.workspaceStamp === undefined
+      ? undefined
+      : {
+          workspaceId: options.workspaceStamp.workspaceId,
+          workspaceEpoch: options.workspaceStamp.workspaceEpoch,
+          backendInstanceId: options.workspaceStamp.backendInstanceId,
+          driverId: options.driverId ?? 'unknown',
+          generation: options.generation ?? 0,
+          ...(options.allowedTools === undefined ? {} : { allowedTools: new Set(options.allowedTools) }),
+        }
+  }
+
+  /** Refreshes existing MCP key bindings for `sessionId` in place, keeping its header key unchanged. */
+  refreshSession(sessionId: string, http: boolean, options: PrepareMcpOptions = {}): boolean {
+    if (!http) return true
+    return this.#reader.refreshSession(sessionId, this.#scopeFor(options))
+  }
+
   prepare(http: boolean, options: PrepareMcpOptions = {}) {
     const key = randomUUID()
-    const scope: McpBindingScope | undefined =
-      options.workspaceStamp === undefined
-        ? undefined
-        : {
-            workspaceId: options.workspaceStamp.workspaceId,
-            workspaceEpoch: options.workspaceStamp.workspaceEpoch,
-            backendInstanceId: options.workspaceStamp.backendInstanceId,
-            driverId: options.driverId ?? 'unknown',
-            generation: options.generation ?? 0,
-            ...(options.allowedTools === undefined ? {} : { allowedTools: new Set(options.allowedTools) }),
-          }
+    const scope = this.#scopeFor(options)
     return {
       key,
       servers: http ? this.#mcpServers(key) : [],

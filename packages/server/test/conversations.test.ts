@@ -609,4 +609,44 @@ describe('R3 Conversations store & service', () => {
     unsub()
     service.dispose()
   })
+
+  it('tracks hasPrompted per backend session id and resets it when replaced by a new session', async () => {
+    const configDir = await makeTemp('folio-conv-prompted-')
+    const wsId = workspaceIdForRoot('/fake/workspace/prompted')
+    const store = new ConversationStore({ configDir })
+    const service = new ConversationService({ store })
+
+    const revisions: number[] = []
+    const unsub = service.onChanged(revision => revisions.push(revision))
+
+    const conv = await service.createOrdinary({
+      workspaceId: wsId,
+      title: 'Prompted Chat',
+      driverId: 'codex',
+      profileKey: 'default',
+      requestId: 'prompted-1',
+    })
+    await service.recordSessionCreated(wsId, conv.id, 'sess-1')
+    expect((await service.get(wsId, conv.id))?.hasPrompted).toBeUndefined()
+
+    // First successful prompt marks hasPrompted: true.
+    await service.recordSessionPrompted(wsId, 'sess-1')
+    expect((await service.get(wsId, conv.id))?.hasPrompted).toBe(true)
+    const revAfterFirstPrompt = revisions.length
+
+    // Second prompt on the same session is an idempotent no-op (no redundant revision/write).
+    await service.recordSessionPrompted(wsId, 'sess-1')
+    expect(revisions.length).toBe(revAfterFirstPrompt)
+
+    // Re-attaching the same sessionId preserves hasPrompted.
+    await service.recordSessionCreated(wsId, conv.id, 'sess-1')
+    expect((await service.get(wsId, conv.id))?.hasPrompted).toBe(true)
+
+    // Replacing with a new sessionId clears hasPrompted.
+    await service.recordSessionCreated(wsId, conv.id, 'sess-2')
+    expect((await service.get(wsId, conv.id))?.hasPrompted).toBeUndefined()
+
+    unsub()
+    service.dispose()
+  })
 })

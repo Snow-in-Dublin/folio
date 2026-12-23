@@ -185,6 +185,7 @@ function pickConversation(conv: Conversation): Conversation {
     ...(conv.effort === undefined ? {} : { effort: conv.effort }),
     ...(conv.presetId === undefined ? {} : { presetId: conv.presetId }),
     ...(conv.uncertainCreate === undefined ? {} : { uncertainCreate: conv.uncertainCreate }),
+    ...(conv.hasPrompted === undefined ? {} : { hasPrompted: conv.hasPrompted }),
   }
 }
 
@@ -903,7 +904,9 @@ export class ConversationStore {
       if (conv === undefined) {
         throw new ConversationConflictError('找不到目标对话', data.revision)
       }
+      const replacedSession = conv.sessionId !== cleanSessionId
       conv.sessionId = cleanSessionId
+      if (replacedSession) delete conv.hasPrompted
       delete conv.uncertainCreate
       conv.state = nextState
       conv.lastUsedAt = this.#now()
@@ -916,6 +919,22 @@ export class ConversationStore {
         changed: true,
         result: { revision: data.revision, conversation: pickConversation(conv) },
       }
+    })
+  }
+
+  /** Marks the conversation currently bound to `sessionId` as having completed at least one prompt turn. */
+  async markSessionPrompted(workspaceId: string, sessionId: string): Promise<boolean> {
+    assertSafeWorkspaceId(workspaceId)
+    return this.#mutate(workspaceId, data => {
+      const conv = data.conversations.find(c => c.sessionId === sessionId)
+      if (conv === undefined || conv.hasPrompted === true) {
+        return { changed: false, result: false }
+      }
+      conv.hasPrompted = true
+      conv.lastUsedAt = this.#now()
+      conv.revision += 1
+      data.revision += 1
+      return { changed: true, result: true }
     })
   }
 
