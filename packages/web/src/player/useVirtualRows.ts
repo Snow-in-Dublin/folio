@@ -70,10 +70,10 @@ export function useVirtualRows({
     return () => observer.disconnect()
   }, [scrollerRef, mounted, visible])
 
-  // Unfolding mounts a new scroller at the top without a scroll event.
+  // Unfolding or showing a hidden tab can leave the scroller at a different scrollTop without a scroll event.
   useLayoutEffect(() => {
-    if (mounted && scrollerRef.current !== null) setScrollTop(scrollerRef.current.scrollTop)
-  }, [scrollerRef, mounted])
+    if (mounted && visible && scrollerRef.current !== null) setScrollTop(scrollerRef.current.scrollTop)
+  }, [scrollerRef, mounted, visible])
 
   useEffect(() => () => {
     if (measureFrame.current !== undefined) cancelAnimationFrame(measureFrame.current)

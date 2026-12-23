@@ -42,7 +42,7 @@ export function usePlayerShortcuts({
 }): void {
   const run = (shortcut: PlayerShortcut, video: HTMLVideoElement): void => {
     switch (shortcut.type) {
-      case 'insertTime': return commands.insertTime(video.currentTime)
+      case 'insertTime': return commands.insertTime(playback.currentTime())
       case 'togglePlay': return playback.togglePlay()
       case 'seekBy': return playback.seekBy(shortcut.seconds)
       case 'step': return playback.seekBy(shortcut.direction * seekStep)

@@ -10,10 +10,12 @@ export function useTranscriptSearch(cues: readonly Cue[], onMatch: (row: number)
   const [query, setQuery] = useState('')
   const [position, setPosition] = useState(0)
   const matches = useMemo(() => findCues(cues, query), [cues, query])
+  const clampedPosition = matches.length === 0 ? 0 : Math.min(position, matches.length - 1)
 
   const show = useEvent((): void => setOpen(true))
   const close = useEvent((): void => {
     setQuery('')
+    setPosition(0)
     setOpen(false)
   })
   const changeQuery = useEvent((next: string): void => {
@@ -24,7 +26,7 @@ export function useTranscriptSearch(cues: readonly Cue[], onMatch: (row: number)
   })
   const step = useEvent((direction: 1 | -1): void => {
     if (matches.length === 0) return
-    const next = (position + direction + matches.length) % matches.length
+    const next = (clampedPosition + direction + matches.length) % matches.length
     setPosition(next)
     onMatch(matches[next]!)
   })
@@ -35,8 +37,8 @@ export function useTranscriptSearch(cues: readonly Cue[], onMatch: (row: number)
   })
 
   return useMemo(
-    () => ({ inputRef, open, query, position, matches, show, close, changeQuery, step, select }),
-    [open, query, position, matches, show, close, changeQuery, step, select],
+    () => ({ inputRef, open, query, position: clampedPosition, matches, show, close, changeQuery, step, select }),
+    [open, query, clampedPosition, matches, show, close, changeQuery, step, select],
   )
 }
 

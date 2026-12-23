@@ -70,17 +70,29 @@ export const ReadingPane = memo(forwardRef<ReadingPaneHandle, ReadingPaneProps>(
     if (next === 'subtitles') view.rows.scrollTo(top)
     else if (scrollers[next].current !== null) scrollers[next].current.scrollTop = top
   })
+  const { playerSideTabs } = pluginSnapshot
+  const pluginTabs = useMemo(
+    () => playerSideTabs.map(plugin => ({ key: `${plugin.pluginId}:${plugin.tabId}`, label: plugin.title, plugin })),
+    [playerSideTabs],
+  )
+  const activePlugin = pluginTabs.find(item => item.key === pluginTab)?.plugin
+  const selected = activePlugin === undefined ? tab : `${activePlugin.pluginId}:${activePlugin.tabId}`
+
   const view = useTranscriptView({
-    playback, source, editing, outline, scrollerRef: transcriptRef, mounted: !folded, visible: tab === 'subtitles',
+    playback, source, editing, outline, scrollerRef: transcriptRef, mounted: !folded, visible: selected === 'subtitles',
   })
-  const backlinks = useBacklinks(material.id, playback, tab === 'backlinks')
+  const backlinks = useBacklinks(material.id, playback, selected === 'backlinks')
   const { search } = view
   const { batch, busy } = editing
 
   const selectTab = useEvent((next: TabId): void => {
-    if (next === 'backlinks' && tab !== 'backlinks') backlinks.anchorHere()
+    if (next === 'backlinks' && selected !== 'backlinks') backlinks.anchorHere()
     select(next)
     if (folded) toggleFold()
+  })
+  const selectPluginTab = useEvent((key: string): void => {
+    selectPlugin(key)
+    if (folded) unfold()
   })
   const openSearch = useEvent((): void => {
     // The input must exist before this returns, or the next keys typed go to whatever had the focus.
@@ -100,7 +112,10 @@ export const ReadingPane = memo(forwardRef<ReadingPaneHandle, ReadingPaneProps>(
     }
   })
   const toggleBatch = useEvent((): void => {
-    if (!batch.active) showSubtitles()
+    if (!batch.active) {
+      unfold()
+      showSubtitles()
+    }
     view.toggleBatch()
   })
   const toggleKeyPoints = useEvent((): void => {
@@ -109,20 +124,13 @@ export const ReadingPane = memo(forwardRef<ReadingPaneHandle, ReadingPaneProps>(
   })
   useImperativeHandle(ref, () => ({ openSearch, toggleBatch }), [openSearch, toggleBatch])
 
-  const { playerSideTabs } = pluginSnapshot
-  const pluginTabs = useMemo(
-    () => playerSideTabs.map(plugin => ({ key: `${plugin.pluginId}:${plugin.tabId}`, label: plugin.title, plugin })),
-    [playerSideTabs],
-  )
-  const activePlugin = pluginTabs.find(item => item.key === pluginTab)?.plugin
-  const selected = activePlugin === undefined ? tab : `${activePlugin.pluginId}:${activePlugin.tabId}`
   // Plugins mount again whenever this object changes, so it must outlive playback ticks.
   const pluginContext = useMemo(
     () => ({ materialId: material.id, currentTime: playback.currentTime, seek: (seconds: number) => playback.seek(seconds) }),
     [material.id, playback],
   )
 
-  const searchable = tab === 'subtitles' && source.list.length > 0
+  const searchable = selected === 'subtitles' && source.list.length > 0
 
   return (
     <section className={styles['pane']}>
@@ -137,7 +145,7 @@ export const ReadingPane = memo(forwardRef<ReadingPaneHandle, ReadingPaneProps>(
         batchActive={searchable && source.revision !== undefined ? batch.active : undefined}
         batchDisabled={busy}
         onSelect={selectTab}
-        onSelectPlugin={selectPlugin}
+        onSelectPlugin={selectPluginTab}
         onToggleSearch={toggleSearch}
         onToggleBatch={toggleBatch}
         onToggleFold={toggleFold}

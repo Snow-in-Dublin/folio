@@ -73,7 +73,11 @@ export function useTranscriptView({
       return
     }
     for (const [row, chapter] of chapterRows) {
-      if (chapter.id === target.id) rows.scrollToRow(row, 6)
+      if (chapter.id === target.id) {
+        follow.stop()
+        rows.scrollToRow(row, 6)
+        return
+      }
     }
   })
 
@@ -82,9 +86,9 @@ export function useTranscriptView({
     const node = scrollerRef.current
     if (batch.active) {
       batch.exit()
-      if (node !== null) node.scrollTop = topBeforeBatch.current
+      if (node !== null) rows.scrollTo(topBeforeBatch.current)
     } else {
-      topBeforeBatch.current = node?.scrollTop ?? 0
+      if (mounted && visible && node !== null) topBeforeBatch.current = node.scrollTop
       follow.stop()
       batch.enter()
     }

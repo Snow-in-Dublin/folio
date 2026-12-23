@@ -24,7 +24,10 @@ function SpeedMenu({ playback, onClose }: { playback: Playback; onClose: () => v
   const [invalid, setInvalid] = useState(false)
 
   // The `[` and `]` keys change the rate while the menu is open.
-  useEffect(() => setDraft(String(rate)), [rate])
+  useEffect(() => {
+    setDraft(String(rate))
+    setInvalid(false)
+  }, [rate])
 
   const apply = (next: number): void => {
     playback.applyPrefs({ rate: next })

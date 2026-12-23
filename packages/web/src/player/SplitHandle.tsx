@@ -38,6 +38,7 @@ export const SplitHandle = memo(function SplitHandle({
       }}
       onPointerUp={() => { drag.current = null }}
       onPointerCancel={() => { drag.current = null }}
+      onLostPointerCapture={() => { drag.current = null }}
       onKeyDown={event => {
         if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
         event.preventDefault()

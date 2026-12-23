@@ -90,7 +90,7 @@ export function createPlayback(getDeps: () => PlaybackDeps) {
   let rememberedAt = 0
   let stallTimer: ReturnType<typeof setTimeout> | undefined
 
-  const currentTime = (): number => videoRef.current?.currentTime ?? store.getState().time
+  const currentTime = (): number => earlySeek ?? videoRef.current?.currentTime ?? store.getState().time
 
   function remember(seconds: number): void {
     const { media, video } = getDeps()
@@ -136,7 +136,7 @@ export function createPlayback(getDeps: () => PlaybackDeps) {
   function seekBy(delta: number): void {
     const video = videoRef.current
     if (video === null) return
-    const target = video.currentTime + delta
+    const target = currentTime() + delta
     seek(delta < 0 ? Math.max(0, target) : Math.min(Number.isFinite(video.duration) ? video.duration : target, target))
   }
 
@@ -151,8 +151,9 @@ export function createPlayback(getDeps: () => PlaybackDeps) {
   function applyPrefs(patch: PlaybackPatch): void {
     const { media, video } = getDeps()
     if (!media.isCurrent()) return
-    if (patch.rate === undefined) media.setPrefs(patch)
-    else media.setRate(video.materialId, patch.rate)
+    const { rate, ...sharedPrefs } = patch
+    if (rate !== undefined) media.setRate(video.materialId, rate)
+    if (sharedPrefs.volume !== undefined || sharedPrefs.muted !== undefined) media.setPrefs(sharedPrefs)
     store.setState(patch)
     syncElement()
   }
@@ -162,6 +163,7 @@ export function createPlayback(getDeps: () => PlaybackDeps) {
     const video = videoRef.current
     if (video === null) return
     const { rate, volume, muted } = store.getState()
+    video.defaultPlaybackRate = rate
     video.playbackRate = rate
     video.volume = volume
     video.muted = muted
@@ -179,8 +181,9 @@ export function createPlayback(getDeps: () => PlaybackDeps) {
       if (now >= stopAt) {
         const end = stopAt
         stopAt = undefined
-        video.pause()
         video.currentTime = end
+        store.setState({ time: end })
+        video.pause()
         return
       }
     } else {
@@ -251,13 +254,20 @@ export function createPlayback(getDeps: () => PlaybackDeps) {
     onTimeUpdate,
     onLoadedMetadata,
     onRateChange(): void {
-      const next = videoRef.current?.playbackRate
+      const video = videoRef.current
+      // Ignore resets triggered by unloading a detached video without a source.
+      if (video === null || !video.getAttribute('src')) return
+      const next = video.playbackRate
       // The element also reports the rate it was given. Storing that would give every opened video a rate of its own.
-      if (next !== undefined && Number.isFinite(next) && next !== store.getState().rate) applyPrefs({ rate: next })
+      if (Number.isFinite(next) && next !== store.getState().rate) applyPrefs({ rate: next })
     },
     onVolumeChange(): void {
       const video = videoRef.current
-      if (video !== null) applyPrefs({ volume: video.volume, muted: video.muted })
+      if (video === null || !video.getAttribute('src')) return
+      const state = store.getState()
+      if (video.volume !== state.volume || video.muted !== state.muted) {
+        applyPrefs({ volume: video.volume, muted: video.muted })
+      }
     },
     onLoadedData: clearStall,
     onWaiting: armStall,
@@ -285,7 +295,7 @@ export function createPlayback(getDeps: () => PlaybackDeps) {
     },
     /** Replaces a failed `<video>` with a fresh one, which starts paused. */
     retry(): void {
-      store.setState(state => ({ error: null, playing: false, sourceVersion: state.sourceVersion + 1 }))
+      store.setState(state => ({ error: null, playing: false, duration: 0, bufferedEnd: 0, sourceVersion: state.sourceVersion + 1 }))
     },
     listen(listener: PlaybackListener): () => void {
       listeners.add(listener)
@@ -298,6 +308,7 @@ export function createPlayback(getDeps: () => PlaybackDeps) {
       touched = false
       resumed = false
       earlySeek = undefined
+      stopAt = undefined
       rememberedAt = 0
     },
     /** Lets anchors and the chat reach this player; returns the detach function. */

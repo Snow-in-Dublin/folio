@@ -44,13 +44,13 @@ export function usePlayback({
   }, [playback, registered])
 
   useEffect(() => {
-    playback.syncElement()
-  }, [playback, sourceVersion])
+    if (registered) playback.syncElement()
+  }, [playback, registered, sourceVersion])
 
   // Declared before the attach effect: attaching can run a pending jump, which must survive the reset.
   useEffect(() => {
-    playback.resetSource()
-  }, [playback, path, material.id, sourceVersion])
+    if (registered) playback.resetSource()
+  }, [playback, path, material.id, registered, sourceVersion])
 
   useEffect(
     () => playback.attach(() => transcriptRef.current),

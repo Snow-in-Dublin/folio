@@ -66,15 +66,22 @@ describe('ticks', () => {
     expect(media.read().lastVideo?.t).toBe(4)
   })
 
-  it('stop at the end of a clip once, then play on', () => {
-    const { playback, element, tickTo } = setup()
+  it('stop at the end of a clip once, sync store time, and clear stopAt on resetSource', () => {
+    const { playback, element, tickTo, state } = setup()
     playback.seek(10, 20)
     void element.play()
     tickTo(20.2)
     expect(element.paused).toBe(true)
     expect(element.currentTime).toBe(20)
+    expect(state().time).toBe(20)
     void element.play()
     tickTo(21)
+    expect(element.paused).toBe(false)
+
+    playback.seek(10, 25)
+    playback.resetSource()
+    void element.play()
+    tickTo(26)
     expect(element.paused).toBe(false)
   })
 
@@ -104,15 +111,18 @@ describe('seeking', () => {
     expect(element.currentTime).toBe(100)
   })
 
-  it('before the metadata arrived is applied once the video can seek', () => {
+  it('before the metadata arrived is applied once the video can seek and respected by currentTime/seekBy', () => {
     const { playback, element, media } = setup()
     media.remember({ materialId: 'm1', title: 'A', path: 'a.mp4', t: 40, sourceVersion: 'f1' })
     element.readyState = 0
     playback.seek(12)
+    expect(playback.currentTime()).toBe(12)
+    playback.seekBy(5)
+    expect(playback.currentTime()).toBe(17)
     expect(element.currentTime).toBe(0)
     element.readyState = 1
     playback.videoEvents.onLoadedMetadata()
-    expect(element.currentTime).toBe(12)
+    expect(element.currentTime).toBe(17)
   })
 
   it('gives way to an anchor opened after it', () => {
@@ -150,15 +160,21 @@ describe('resuming', () => {
 })
 
 describe('the element', () => {
-  it('gets rate and volume, and reports changes made elsewhere', () => {
+  it('gets rate and volume, persists combined patches, and ignores rate resets after unload', () => {
     const { playback, element, media, state } = setup()
-    playback.applyPrefs({ rate: 1.5 })
-    playback.applyPrefs({ volume: 0.4, muted: true })
+    playback.applyPrefs({ rate: 1.5, volume: 0.4, muted: true })
     expect(element).toMatchObject({ playbackRate: 1.5, volume: 0.4, muted: true })
     expect(media.rateFor('m1')).toBe(1.5)
+    expect(media.read().prefs).toMatchObject({ volume: 0.4, muted: true })
     element.playbackRate = 2
     playback.videoEvents.onRateChange()
     expect(state().rate).toBe(2)
+    // Unloading removes src and calls load(), which resets playbackRate to 1; that must not overwrite user rate.
+    playback.unload()
+    element.playbackRate = 1
+    playback.videoEvents.onRateChange()
+    expect(state().rate).toBe(2)
+    expect(media.rateFor('m1')).toBe(2)
   })
 
   it('does not store the shared rate as the rate of one video', () => {
