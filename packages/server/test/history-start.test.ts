@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -256,6 +256,29 @@ describe('S1–S3 Start page & global history (H01–H08)', () => {
     // MUST NOT resurrect legacy entries from workspaces.json.recent on recovery.
     expect(after.total).toBe(0)
   })
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'H06b: refuses to overwrite an unreadable history.json with empty history',
+    async () => {
+      const cfgDir = await makeTemp('folio-h06b-cfg-')
+      const wsDir = await makeTemp('folio-h06b-ws-')
+      const regFile = join(cfgDir, 'workspaces.json')
+      const histFile = join(cfgDir, 'history.json')
+      const registry = new WorkspaceRegistry({ file: regFile })
+      const store = new HistoryStore({ file: histFile, registry })
+      await store.recordWorkspaceOpened(wsDir)
+      const before = await readFile(histFile, 'utf8')
+      await chmod(histFile, 0o000)
+      try {
+        await expect(store.recordWorkspaceOpened('/tmp/other-ws')).rejects.toThrow()
+        await store.updateFilePosition({ workspaceId: workspaceIdForRoot(wsDir), relativePath: 'a.md', sourceVersion: 'v1', lastLine: 2 })
+        await chmod(histFile, 0o600)
+        expect(await readFile(histFile, 'utf8')).toBe(before)
+      } finally {
+        await chmod(histFile, 0o600).catch(() => undefined)
+      }
+    },
+  )
 
   it('H07: fs/rename (file and dir) and fs/delete sync history entries', async () => {
     const cfgDir = await makeTemp('folio-h07-cfg-')

@@ -67,21 +67,20 @@ export async function assertRealFolioWritable(workspaceRoot: string, segments: s
   }
   const lexical = path.join(workspaceRoot, ...segments)
   const presets = path.join(workspaceRoot, FOLIO_DIR, 'presets')
-  let cursor = path.join(workspaceRoot, FOLIO_DIR)
-  for (const segment of ['presets', ...segments.slice(2)]) {
+  let cursor = await deepestRealPath(workspaceRoot)
+  for (const segment of [FOLIO_DIR, 'presets', ...segments.slice(2)]) {
     cursor = path.join(cursor, segment)
     const linked = await fs.lstat(cursor).catch(() => undefined)
     if (linked === undefined) break
     if (linked.isSymbolicLink()) throw new WorkspaceError('read_only', '.folio/presets contains a symlink')
   }
-  const realPresets = await fs.realpath(presets).catch(() => presets)
+  const realPresets = await deepestRealPath(presets)
   const real = await deepestRealPath(lexical)
   if (!isStrictlyInside(realPresets, real)) throw new WorkspaceError('read_only', '.folio is read-only except presets')
 }
 
 export async function isInsideRealFolio(workspaceRoot: string, realPath: string): Promise<boolean> {
-  const folioDir = path.join(workspaceRoot, FOLIO_DIR)
-  const realFolio = await fs.realpath(folioDir).catch(() => folioDir)
+  const realFolio = await deepestRealPath(path.join(workspaceRoot, FOLIO_DIR))
   return isSameOrInside(realFolio, realPath)
 }
 

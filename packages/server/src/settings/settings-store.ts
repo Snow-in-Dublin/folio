@@ -45,6 +45,10 @@ interface LoadedFile {
   /** Keys the schema does not know, so a later write can put them back. */
   raw: Record<string, unknown>
   error?: string
+  /** True only when the file was read from disk and failed YAML/schema parsing. */
+  corrupt?: boolean
+  /** Underlying I/O error (e.g. EACCES, EMFILE, EISDIR). Writers must throw instead of overwriting. */
+  readError?: unknown
 }
 
 const EMPTY_FILE: LoadedFile = { settings: EMPTY_SETTINGS, raw: {} }
@@ -115,14 +119,14 @@ async function readFile(file: string): Promise<LoadedFile> {
     text = await fs.readFile(file, 'utf8')
   } catch (error) {
     if (isErrno(error, 'ENOENT')) return { ...EMPTY_FILE }
-    return { ...EMPTY_FILE, error: error instanceof Error ? error.message : String(error) }
+    return { ...EMPTY_FILE, error: error instanceof Error ? error.message : String(error), readError: error }
   }
   try {
     const { settings, raw } = parseSettings(text)
     return { settings, raw }
   } catch (error) {
     const message = error instanceof SettingsParseError ? error.message : error instanceof Error ? error.message : String(error)
-    return { ...EMPTY_FILE, error: message }
+    return { ...EMPTY_FILE, error: message, corrupt: true }
   }
 }
 
@@ -210,15 +214,22 @@ export class SettingsStore {
   }
 
   async #readWorkspaceFile(): Promise<LoadedFile> {
+    let content: string
     try {
       const file = await this.#workspace.read(SETTINGS_FILE)
-      const { settings, raw } = parseSettings(file.content)
-      return { settings, raw }
+      content = file.content
     } catch (error) {
       const code = error instanceof Error && 'code' in error ? String((error as { code: unknown }).code) : ''
       if (code === 'not_found') return { ...EMPTY_FILE }
       const message = error instanceof Error ? error.message : String(error)
-      return { ...EMPTY_FILE, error: message }
+      return { ...EMPTY_FILE, error: message, readError: error }
+    }
+    try {
+      const { settings, raw } = parseSettings(content)
+      return { settings, raw }
+    } catch (error) {
+      const message = error instanceof SettingsParseError ? error.message : error instanceof Error ? error.message : String(error)
+      return { ...EMPTY_FILE, error: message, corrupt: true }
     }
   }
 
@@ -335,9 +346,10 @@ export class SettingsStore {
 
   async #setUser(patch: Settings): Promise<void> {
     const current = await readFile(this.#userFile)
+    if (current.readError !== undefined) throw current.readError
     const next = applySettingsPatch(current.raw, patch)
-    // Settings can hold an API key and hand-written keys: an unusable file is kept, not overwritten.
-    if (current.error !== undefined) await setCorruptFileAside(this.#userFile)
+    // Settings can hold an API key and hand-written keys: an unparseable file is kept, not overwritten.
+    if (current.corrupt === true) await setCorruptFileAside(this.#userFile)
     await writePrivateFileAtomic(this.#userFile, stringifySettings(next))
   }
 
@@ -345,6 +357,7 @@ export class SettingsStore {
     const user = await readFile(this.#userFile)
     // Read even in an untrusted folder: its keys do not count there, but a write must keep them.
     const current = await this.#readWorkspaceFile()
+    if (current.readError !== undefined) throw current.readError
     const merged = settingsSchema.parse(deepMerge(current.settings, patch))
     const { settings: kept, errors } = constrainWorkspaceSettings(merged, user.settings)
     this.#pendingErrors = errors.map(message => ({ scope: 'workspace' as const, message }))
@@ -362,7 +375,7 @@ export class SettingsStore {
       if (patch.privacy.pluginInventory !== undefined) dropped('privacy', 'pluginInventory', kept.privacy?.pluginInventory !== undefined)
     }
     if (patch.ai !== undefined) delete next['ai']
-    if (current.error !== undefined) await this.#workspace.rename(SETTINGS_FILE, corruptNameOf(SETTINGS_FILE))
+    if (current.corrupt === true) await this.#workspace.rename(SETTINGS_FILE, corruptNameOf(SETTINGS_FILE))
     await this.#workspace.write(SETTINGS_FILE, stringifySettings(next), { createDirs: true })
   }
 }

@@ -95,12 +95,30 @@ export async function readTrashEntry(
   onNotFound: (id: string) => Error,
 ): Promise<{ entryDir: string; payloadPath: string; meta: TrashEntry }> {
   if (!TRASH_ID_PATTERN.test(id)) throw onInvalidId(id)
-  const entryDir = path.join(await trashRootOf(workspaceRoot), id)
-  const raw = await fs.readFile(path.join(entryDir, 'meta.json'), 'utf8').catch((error: unknown) => {
+  const entryDir = await assertNoSymlinkInside(workspaceRoot, `${FOLIO_DIR}/trash/${id}`, {
+    symlink: 'symlink is not allowed for the trash',
+    outside: 'the trash leaves the workspace',
+  })
+  const entryStat = await fs.lstat(entryDir).catch((error: unknown) => {
     if (isErrno(error, 'ENOENT')) throw onNotFound(id)
     throw error
   })
-  const parsed = trashEntrySchema.safeParse(JSON.parse(raw))
+  if (entryStat.isSymbolicLink() || !entryStat.isDirectory()) throw onNotFound(id)
+  const metaPath = await assertNoSymlinkInside(workspaceRoot, `${FOLIO_DIR}/trash/${id}/meta.json`, {
+    symlink: 'symlink is not allowed for the trash',
+    outside: 'the trash leaves the workspace',
+  })
+  const raw = await fs.readFile(metaPath, 'utf8').catch((error: unknown) => {
+    if (isErrno(error, 'ENOENT')) throw onNotFound(id)
+    throw error
+  })
+  let json: unknown
+  try {
+    json = JSON.parse(raw)
+  } catch {
+    throw onNotFound(id)
+  }
+  const parsed = trashEntrySchema.safeParse(json)
   if (!parsed.success) throw onNotFound(id)
   return {
     entryDir,

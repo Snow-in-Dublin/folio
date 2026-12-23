@@ -181,7 +181,12 @@ describe('normalizeProbe', () => {
     expect(pick(['eng', 'chi'], preferred)).toBe(1)
     expect(pick(['eng', 'zho'], preferred)).toBe(1)
     expect(pick(['eng', 'zh-TW'], preferred)).toBe(1)
+    expect(pick(['eng', 'zh_TW'], preferred)).toBe(1)
+    expect(pick(['eng', 'cht'], preferred)).toBe(1)
+    expect(pick(['eng', 'cmn-Hans'], preferred)).toBe(1)
     expect(pick(['chi', 'jpn', 'eng'], ['en', 'ja'])).toBe(2)
+    expect(pick(['en-US', 'en-GB'], ['en-GB', 'en-US'])).toBe(1)
+    expect(pick(['en-US', 'jpn'], ['en-GB', 'ja'])).toBe(1)
     expect(pick(['fre', 'ger'], preferred)).toBe(0)
   })
 

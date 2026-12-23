@@ -42,6 +42,7 @@ export interface ContainmentMessages {
  */
 export async function assertNoSymlinkInside(root: string, relPath: string, messages: ContainmentMessages): Promise<string> {
   const outside = (): WorkspaceError => new WorkspaceError('outside_workspace', `${messages.outside}: ${relPath}`)
+  if (relPath.includes('\\') || relPath.includes('\0')) throw outside()
   const realRoot = await deepestRealPath(root)
   const segments = relPath.split('/').filter(segment => segment !== '' && segment !== '.')
   if (relPath.startsWith('/') || path.isAbsolute(relPath) || segments.includes('..')) throw outside()

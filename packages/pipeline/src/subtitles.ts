@@ -13,16 +13,42 @@ export interface SubtitleChoice {
 
 const TEXT_CODECS = new Set(['subrip', 'ass', 'ssa', 'webvtt', 'mov_text', 'text', 'srt'])
 
+const PRIMARY_LANGUAGE_ALIAS: Record<string, string> = {
+  chi: 'zh',
+  zho: 'zh',
+  cmn: 'zh',
+  chs: 'zh',
+  cht: 'zh',
+  eng: 'en',
+  jpn: 'ja',
+  jp: 'ja',
+}
+
+function canonicalLanguageTag(tag: string): string {
+  const parts = tag.toLowerCase().replaceAll('_', '-').split('-').filter(Boolean)
+  if (parts.length === 0) return ''
+  parts[0] = PRIMARY_LANGUAGE_ALIAS[parts[0]!] ?? parts[0]!
+  return parts.join('-')
+}
+
+function languageMatchesPreference(language: string, preference: string): boolean {
+  const cand = canonicalLanguageTag(language)
+  const want = canonicalLanguageTag(preference)
+  if (cand === '' || want === '') return false
+  if (cand === want || cand.startsWith(`${want}-`)) return true
+  if (want.startsWith('zh-')) {
+    return normalizeLanguageTag(language) === normalizeLanguageTag(preference)
+  }
+  return false
+}
+
 /**
  * Position in the user's order of preference. Containers use three-letter codes (`chi`), presets
  * two-letter ones (`zh`). Sidecar ranking in `@folio/shared` differs on purpose: it only asks hit or miss.
  */
 function languageRank(language: string | undefined, preferred: readonly string[]): number {
   if (language === undefined) return preferred.length
-  const tag = language.toLowerCase()
-  const normalized = normalizeLanguageTag(language)
-  const index = preferred.findIndex(item =>
-    tag.startsWith(`${item.toLowerCase()}-`) || normalized === normalizeLanguageTag(item))
+  const index = preferred.findIndex(item => languageMatchesPreference(language, item))
   return index < 0 ? preferred.length + 1 : index
 }
 

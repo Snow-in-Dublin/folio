@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -26,6 +26,27 @@ describe('workspace registry', () => {
     const [aside = ''] = (await readdir(dir)).filter(name => name.startsWith('workspaces.json.corrupt-'))
     expect(await readFile(join(dir, aside), 'utf8')).toBe('{')
   })
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'refuses to overwrite or move an unreadable workspaces.json aside',
+    async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'wb-reg-unreadable-'))
+      dirs.push(dir)
+      const file = join(dir, 'workspaces.json')
+      const original = JSON.stringify({ version: 1, recent: [], trusted: ['/keep'] })
+      await writeFile(file, original)
+      await chmod(file, 0o000)
+      try {
+        const registry = new WorkspaceRegistry({ file })
+        await expect(registry.remember('/tmp/new', false)).rejects.toThrow()
+        expect((await readdir(dir)).filter(name => name.startsWith('workspaces.json.corrupt-'))).toEqual([])
+        await chmod(file, 0o600)
+        expect(await readFile(file, 'utf8')).toBe(original)
+      } finally {
+        await chmod(file, 0o600).catch(() => undefined)
+      }
+    },
+  )
 
   it('parses a valid document and ignores odd rows', () => {
     const data = parseWorkspaceRegistry(JSON.stringify({ version: 1, recent: [{ path: '/a', lastOpened: 1 }, { path: 2 }], trusted: ['/a', 3] }))

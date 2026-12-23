@@ -678,24 +678,26 @@ export class PluginManager {
       if (p?.source === 'builtin') {
         throw new Error('内置示例插件不可卸载，但可以停用')
       }
-      const entry = this.#registry.installs.find(i => i.id === id)
+      let entry = this.#registry.installs.find(i => i.id === id)
       await this.#updateRegistry(registry => {
+        entry = registry.installs.find(i => i.id === id) ?? entry
         registry.installs = registry.installs.filter(i => i.id !== id)
         registry.trustedCode = registry.trustedCode.filter(x => x !== id)
         registry.enabled = registry.enabled.filter(x => x !== id)
         registry.disabled = registry.disabled.filter(x => x !== id)
       })
+      const removedEntry = entry
       await this.#deactivateOne(id)
       this.#lastErrors.delete(id)
-      if (entry?.mode === 'managed') {
+      if (removedEntry?.mode === 'managed') {
         const realRoot = await fs.realpath(this.store.installRoot).catch(() => path.resolve(this.store.installRoot))
-        const realTarget = await fs.realpath(entry.path).catch(() => path.resolve(entry.path))
+        const realTarget = await fs.realpath(removedEntry.path).catch(() => path.resolve(removedEntry.path))
         if (isStrictlyInside(realRoot, realTarget)) {
           await fs.rm(realTarget, { recursive: true, force: true }).catch(() => undefined)
         }
       }
       await this.#rediscoverAndSync()
-      return p !== undefined || entry !== undefined
+      return p !== undefined || removedEntry !== undefined
     })
   }
 

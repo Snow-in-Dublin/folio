@@ -172,7 +172,7 @@ export class HistoryStore {
     return updateFileExclusively(this.#file, work)
   }
 
-  async #load(): Promise<{ data: HistoryFileData; corrupt: boolean; error?: string }> {
+  async #load(): Promise<{ data: HistoryFileData; corrupt: boolean; error?: string; readError?: unknown }> {
     let raw: string
     try {
       raw = await fs.readFile(this.#file, 'utf8')
@@ -180,7 +180,7 @@ export class HistoryStore {
       if (isErrno(error, 'ENOENT')) {
         return { data: await this.#fromRegistry(), corrupt: false }
       }
-      return { data: emptyHistory(), corrupt: false, error: (error as Error).message }
+      return { data: emptyHistory(), corrupt: false, error: (error as Error).message, readError: error }
     }
     try {
       const data = parseHistory(raw)
@@ -249,7 +249,7 @@ export class HistoryStore {
   async getLastActiveWorkspace(): Promise<WorkspaceHistoryEntry | undefined> {
     return this.#read(async () => {
       const loaded = await this.#load()
-      if (loaded.corrupt || loaded.data.lastActiveId === null) return undefined
+      if (loaded.corrupt || loaded.readError !== undefined || loaded.data.lastActiveId === null) return undefined
       return loaded.data.workspaces.find(w => w.workspaceId === loaded.data.lastActiveId)
     })
   }
@@ -339,6 +339,7 @@ export class HistoryStore {
   async recordWorkspaceOpened(canonicalRoot: string): Promise<{ revision: number; workspaceId: string }> {
     return this.#change(async () => {
       const loaded = await this.#load()
+      if (loaded.readError !== undefined) throw loaded.readError
       if (loaded.corrupt) throw new HistoryCorruptError(loaded.error ?? 'history.json 已损坏，请先执行恢复')
       const data = loaded.data
       const now = this.#now()
@@ -379,6 +380,7 @@ export class HistoryStore {
   }): Promise<{ revision: number }> {
     return this.#change(async () => {
       const loaded = await this.#load()
+      if (loaded.readError !== undefined) throw loaded.readError
       if (loaded.corrupt) throw new HistoryCorruptError(loaded.error ?? 'history.json 已损坏')
       const data = loaded.data
       if (data.appliedRequestIds.includes(input.requestId)) {
@@ -429,7 +431,7 @@ export class HistoryStore {
   }): Promise<void> {
     await this.#change(async () => {
       const loaded = await this.#load()
-      if (loaded.corrupt) return
+      if (loaded.corrupt || loaded.readError !== undefined) return
       const normRel = input.relativePath.replaceAll('\\', '/')
       const entry = loaded.data.files.find(f => f.workspaceId === input.workspaceId && f.relativePath === normRel)
       if (entry === undefined) return
@@ -446,7 +448,7 @@ export class HistoryStore {
   async syncRename(workspaceId: string, fromRel: string, toRel: string): Promise<{ revision: number; changed: boolean }> {
     return this.#change(async () => {
       const loaded = await this.#load()
-      if (loaded.corrupt) return { revision: loaded.data.revision, changed: false }
+      if (loaded.corrupt || loaded.readError !== undefined) return { revision: loaded.data.revision, changed: false }
       const fromNorm = fromRel.replaceAll('\\', '/').replace(/\/+$/, '')
       const toNorm = toRel.replaceAll('\\', '/').replace(/\/+$/, '')
       let changed = false
@@ -472,7 +474,7 @@ export class HistoryStore {
   async syncDelete(workspaceId: string, relPath: string): Promise<{ revision: number; changed: boolean }> {
     return this.#change(async () => {
       const loaded = await this.#load()
-      if (loaded.corrupt) return { revision: loaded.data.revision, changed: false }
+      if (loaded.corrupt || loaded.readError !== undefined) return { revision: loaded.data.revision, changed: false }
       const target = relPath.replaceAll('\\', '/').replace(/\/+$/, '')
       const before = loaded.data.files.length
       loaded.data.files = loaded.data.files.filter(f => {
@@ -492,6 +494,7 @@ export class HistoryStore {
   async applyEdit(edit: HistoryEdit, activeWorkspaceId?: string): Promise<{ revision: number; affectedPath?: string }> {
     return this.#change(async () => {
       const loaded = await this.#load()
+      if (loaded.readError !== undefined) throw loaded.readError
       if (loaded.corrupt) throw new HistoryCorruptError(loaded.error ?? 'history.json 已损坏，请先执行恢复')
       const data = loaded.data
       if (data.appliedRequestIds.includes(edit.requestId)) {
@@ -568,12 +571,12 @@ export class HistoryStore {
   async recoverCorrupt(): Promise<{ revision: number; backupPath?: string }> {
     return this.#change(async () => {
       let backupPath: string | undefined
+      const candidate = `${this.#file}.corrupt-${this.#now()}`
       try {
-        await fs.access(this.#file)
-        backupPath = `${this.#file}.corrupt-${this.#now()}`
-        await fs.rename(this.#file, backupPath)
-      } catch {
-        // missing file is fine
+        await fs.rename(this.#file, candidate)
+        backupPath = candidate
+      } catch (error) {
+        if (!isErrno(error, 'ENOENT')) throw error
       }
       const fresh = emptyHistory()
       fresh.migratedFromRegistry = true

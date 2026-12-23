@@ -38,7 +38,7 @@ const MAX_SEGMENT_LENGTH = 255
 const IGNORED_WATCH_PATH = /(^|\/)(\.git(\/|$)|\.folio-tmp-)/
 /** Pipeline output. `.folio/presets` and `settings.yml` are still reported. */
 /** Lock files include `.lock.<pid>.<random>` temps and `.lock.reclaim.*` sidecars, so the prefix covers all of them. */
-const IGNORED_WATCH_PREFIXES = ['.folio/materials.json.lock', '.folio/materials/', '.folio/trash', '.folio/materials-trash']
+const IGNORED_WATCH_PREFIXES = ['.folio/materials.json.lock', '.folio/materials/', '.folio/trash', '.folio/materials-trash', '.folio/annotations/', '.folio/collections.json.lock']
 const IGNORED_WATCH_EXACT = new Set(['.folio/materials.json'])
 
 /**

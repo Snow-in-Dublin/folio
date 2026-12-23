@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { assertNoSymlinkInside, deepestRealPath, isSameOrInside, isStrictlyInside, writeFileInside, writeJsonInside } from '../src/fs/containment.ts'
+import { corruptNameOf } from '../src/fs/corrupt-file.ts'
 import { writePrivateFileAtomic } from '../src/fs/atomic-write.ts'
 import { linkDirectory, tryLinkFile } from './fs-fixtures.ts'
 
@@ -73,8 +74,13 @@ describe('assertNoSymlinkInside', () => {
     expect(await assertNoSymlinkInside(path.join(base, 'alias'), 'dir/f', MESSAGES)).toBe(path.join(root, 'dir', 'f'))
   })
 
-  it.each(['..', '../root-other/x', 'dir/../../x', 'dir/../x', '/etc/passwd', '', '.'])('refuses %j', async rel => {
+  it.each(['..', '../root-other/x', 'dir/../../x', 'dir/../x', '/etc/passwd', '', '.', 'dir\\x', 'dir/f\0.json'])('refuses %j', async rel => {
     await expect(assertNoSymlinkInside(root, rel, MESSAGES)).rejects.toMatchObject({ code: 'outside_workspace', message: `leaves root: ${rel}` })
+  })
+
+  it('gives consecutive corrupt backup names unique suffixes', () => {
+    const names = new Set(Array.from({ length: 10 }, () => corruptNameOf('/tmp/settings.yml')))
+    expect(names.size).toBe(10)
   })
 
   it('resolves the existing part of a missing path', async () => {

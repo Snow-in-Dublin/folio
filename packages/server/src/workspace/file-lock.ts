@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto'
 import * as fs from 'node:fs/promises'
 import * as os from 'node:os'
 import path from 'node:path'
+import { deepestRealPath } from '../fs/containment.ts'
 import { errnoOf } from '../fs/errno.ts'
 
 export class MaterialStoreError extends Error {
@@ -116,48 +117,75 @@ async function processStartTime(pid: number): Promise<string> {
 }
 
 /**
+ * Checks whether the lock is stale, returning the raw lock text observed when stale so `reclaim`
+ * can verify the file has not already been replaced by a live contender.
  * A lock is stale only when its owner is gone, its pid was reused, its heartbeat stopped,
  * or the body cannot be parsed and the file is older than the grace period.
  * Age of mtime alone never makes a live holder's lock stale.
  */
-async function isStale(lockPath: string, staleMs: number): Promise<boolean> {
+async function staleSnapshot(lockPath: string, staleMs: number): Promise<string | undefined> {
   let stat: Awaited<ReturnType<typeof fs.stat>>
   let text: string
   try {
     stat = await fs.lstat(lockPath)
     text = await fs.readFile(lockPath, 'utf8')
   } catch {
-    return false
+    return undefined
   }
   const body = parseLock(text)
   if (body === undefined) {
     const ageSec = Math.floor(Date.now() / 1000) - Math.floor(stat.mtimeMs / 1000)
-    return ageSec > UNPARSEABLE_GRACE_MS / 1000
+    return ageSec > UNPARSEABLE_GRACE_MS / 1000 ? text : undefined
   }
   if (body.hostname !== '' && body.hostname !== os.hostname()) {
-    return mono() - body.heartbeatAt > staleMs
+    return mono() - body.heartbeatAt > staleMs ? text : undefined
   }
-  if (!pidAlive(body.pid)) return true
+  if (!pidAlive(body.pid)) return text
   const [liveStart, liveBoot] = await Promise.all([processStartTime(body.pid), bootId()])
   if (body.startTime !== '' && liveStart !== '' && body.startTime !== liveStart) {
-    return true
+    return text
   }
-  if (body.bootId !== '' && liveBoot !== '' && body.bootId !== liveBoot) return true
+  if (body.bootId !== '' && liveBoot !== '' && body.bootId !== liveBoot) return text
   const age = mono() - body.heartbeatAt
   // A heartbeat from the future was written before the last boot. Only Linux has a boot id to tell that by.
-  return age > staleMs || age < -FUTURE_TOLERANCE_MS
+  return age > staleMs || age < -FUTURE_TOLERANCE_MS ? text : undefined
 }
 
-/** Moves a stale lock aside under a unique name, then deletes that name. Two reclaimers cannot both succeed. */
-async function reclaim(lockPath: string): Promise<void> {
-  const aside = `${lockPath}.reclaim.${process.pid}.${randomBytes(4).toString('hex')}`
+const RECLAIM_LOCK_STALE_MS = 5_000
+
+/**
+ * Serializes stale lock reclamation and re-checks that the file still contains the exact stale
+ * body observed before moving it aside. Prevents two reclaimers from racing and deleting a live
+ * contender's newly acquired lock.
+ */
+async function reclaim(lockPath: string, expectedText: string): Promise<void> {
+  const guardPath = `${lockPath}.reclaim-lock`
+  let guardHandle: Awaited<ReturnType<typeof fs.open>> | undefined
   try {
-    await fs.rename(lockPath, aside)
+    guardHandle = await fs.open(guardPath, 'wx')
   } catch (error) {
-    if (errnoOf(error) === 'ENOENT') return
-    throw error
+    if (errnoOf(error) !== 'EEXIST') return
+    const stat = await fs.lstat(guardPath).catch(() => undefined)
+    if (stat !== undefined && Date.now() - stat.mtimeMs > RECLAIM_LOCK_STALE_MS) {
+      await fs.unlink(guardPath).catch(() => undefined)
+    }
+    return
   }
-  await fs.unlink(aside).catch(() => undefined)
+  try {
+    const currentText = await fs.readFile(lockPath, 'utf8').catch(() => undefined)
+    if (currentText === undefined || currentText !== expectedText) return
+    const aside = `${lockPath}.reclaim.${process.pid}.${randomBytes(4).toString('hex')}`
+    try {
+      await fs.rename(lockPath, aside)
+    } catch (error) {
+      if (errnoOf(error) === 'ENOENT') return
+      throw error
+    }
+    await fs.unlink(aside).catch(() => undefined)
+  } finally {
+    await guardHandle.close().catch(() => undefined)
+    await fs.unlink(guardPath).catch(() => undefined)
+  }
 }
 
 /** Publishes a complete lock body. `link` is atomic; some filesystems fall back to a guarded `rename`. */
@@ -231,7 +259,7 @@ export async function withFileLock<T>(lockPath: string, fn: () => Promise<T>, op
   const waitMs = options.waitMs ?? DEFAULT_WAIT_MS
   const staleMs = options.staleMs ?? DEFAULT_STALE_MS
   const heartbeatMs = options.heartbeatMs ?? HEARTBEAT_MS
-  const resolved = path.resolve(lockPath)
+  const resolved = await deepestRealPath(path.resolve(lockPath))
   if ((held.get(resolved) ?? 0) > 0) {
     throw new MaterialStoreError('conflict', `lock ${path.basename(lockPath)} is already held by this process`)
   }
@@ -261,8 +289,9 @@ export async function withFileLock<T>(lockPath: string, fn: () => Promise<T>, op
         mapLockError(error)
       }
       if (outcome === 'acquired') break
-      if (await isStale(lockPath, staleMs)) {
-        await reclaim(lockPath)
+      const staleText = await staleSnapshot(lockPath, staleMs)
+      if (staleText !== undefined) {
+        await reclaim(lockPath, staleText)
         continue
       }
       const current = parseLock(await fs.readFile(lockPath, 'utf8').catch(() => ''))
@@ -274,10 +303,33 @@ export async function withFileLock<T>(lockPath: string, fn: () => Promise<T>, op
     }
     acquired = true
     let released = false
+    let lockLost = false
+    let inFlightBeat: Promise<void> | undefined
     const beat = setInterval(() => {
-      if (released) return
-      body.heartbeatAt = mono()
-      void fs.writeFile(lockPath, `${JSON.stringify(body)}\n`).catch(() => undefined)
+      if (released || lockLost || inFlightBeat !== undefined) return
+      inFlightBeat = (async () => {
+        const before = parseLock(await fs.readFile(lockPath, 'utf8').catch(() => ''))
+        if (released || before === undefined || !sameBody(before, body)) {
+          if (!released) lockLost = true
+          return
+        }
+        body.heartbeatAt = mono()
+        const tmp = `${lockPath}.hb.${process.pid}.${randomBytes(4).toString('hex')}`
+        try {
+          await fs.writeFile(tmp, `${JSON.stringify(body)}\n`, { flag: 'wx' })
+          if (released) return
+          const latest = parseLock(await fs.readFile(lockPath, 'utf8').catch(() => ''))
+          if (latest === undefined || !sameBody(latest, body)) {
+            lockLost = true
+            return
+          }
+          await fs.rename(tmp, lockPath)
+        } finally {
+          await fs.unlink(tmp).catch(() => undefined)
+        }
+      })().catch(() => undefined).finally(() => {
+        inFlightBeat = undefined
+      })
     }, heartbeatMs)
     beat.unref()
     try {
@@ -285,8 +337,11 @@ export async function withFileLock<T>(lockPath: string, fn: () => Promise<T>, op
     } finally {
       released = true
       clearInterval(beat)
-      const current = parseLock(await fs.readFile(lockPath, 'utf8').catch(() => ''))
-      if (current !== undefined && sameBody(current, body)) await fs.unlink(lockPath).catch(() => undefined)
+      if (inFlightBeat !== undefined) await inFlightBeat
+      if (!lockLost) {
+        const current = parseLock(await fs.readFile(lockPath, 'utf8').catch(() => ''))
+        if (current !== undefined && sameBody(current, body)) await fs.unlink(lockPath).catch(() => undefined)
+      }
     }
   } finally {
     const left = (held.get(resolved) ?? 1) - 1

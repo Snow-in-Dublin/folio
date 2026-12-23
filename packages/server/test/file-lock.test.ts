@@ -5,6 +5,7 @@ import { chmod, lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from '
 import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it, vi } from 'vitest'
+import { updateFileExclusively } from '../src/fs/exclusive-update.ts'
 import { MaterialStore } from '../src/media/materials.ts'
 import { withFileLock } from '../src/workspace/file-lock.ts'
 import { Workspace } from '../src/workspace/workspace.ts'
@@ -268,4 +269,40 @@ describe('file lock', () => {
     expect(Date.now() - started).toBeLessThan(1_000)
     expect(await lstat(lock).catch(() => undefined)).toBeUndefined()
   })
+
+  it.skipIf(process.platform === 'win32')(
+    'serializes symlinked path aliases without self-deadlock and never recreates the lock via heartbeat after release',
+    async () => {
+      const root = await temp()
+      const realDir = join(root, 'real')
+      const aliasDir = join(root, 'alias')
+      await mkdir(realDir)
+      await symlink(realDir, aliasDir)
+      const realFile = join(realDir, 'state.json')
+      const aliasFile = join(aliasDir, 'state.json')
+      const order: string[] = []
+      await Promise.all([
+        updateFileExclusively(realFile, async () => {
+          order.push('a:start')
+          await new Promise(resolve => setTimeout(resolve, 40))
+          order.push('a:end')
+        }),
+        updateFileExclusively(aliasFile, async () => {
+          order.push('b:start')
+          await new Promise(resolve => setTimeout(resolve, 10))
+          order.push('b:end')
+        }),
+      ])
+      expect(order).toEqual(['a:start', 'a:end', 'b:start', 'b:end'])
+
+      const lock = join(realDir, 'hb.lock')
+      for (let i = 0; i < 10; i++) {
+        await withFileLock(lock, async () => {
+          await new Promise(resolve => setTimeout(resolve, 15))
+        }, { heartbeatMs: 5 })
+      }
+      await new Promise(resolve => setTimeout(resolve, 30))
+      expect(await lstat(lock).catch(() => undefined)).toBeUndefined()
+    },
+  )
 })

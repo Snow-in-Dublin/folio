@@ -36,6 +36,11 @@ export interface RegistryRead {
   error?: string
 }
 
+interface InternalRegistryRead extends RegistryRead {
+  corrupt?: boolean
+  readError?: unknown
+}
+
 /** Windows paths compare case-insensitively. Everywhere else the comparison is exact. */
 export function samePath(a: string, b: string, platform = process.platform): boolean {
   if (platform === 'win32') return a.toLowerCase() === b.toLowerCase()
@@ -75,7 +80,10 @@ export class WorkspaceRegistry {
   }
 
   read(): Promise<RegistryRead> {
-    return readAfterUpdates(this.#file, () => this.#read())
+    return readAfterUpdates(this.#file, async () => {
+      const { data, error } = await this.#read()
+      return error === undefined ? { data } : { data, error }
+    })
   }
 
   remember(realPath: string, trusted: boolean): Promise<WorkspaceRegistryData> {
@@ -124,30 +132,31 @@ export class WorkspaceRegistry {
     })
   }
 
-  /** Applies `next` to the file on disk. An unusable file is kept under another name, because it lists the trusted folders. */
+  /** Applies `next` to the file on disk. An unparseable file is kept under another name; unreadable files fail without overwriting. */
   #change(next: (current: WorkspaceRegistryData) => WorkspaceRegistryData): Promise<WorkspaceRegistryData> {
     return updateFileExclusively(this.#file, async () => {
       const current = await this.#read()
+      if (current.readError !== undefined) throw current.readError
       const data = next(current.data)
-      if (current.error !== undefined) await setCorruptFileAside(this.#file)
+      if (current.corrupt === true) await setCorruptFileAside(this.#file)
       await writePrivateFileAtomic(this.#file, `${JSON.stringify(data, null, 2)}\n`)
       return data
     })
   }
 
-  async #read(): Promise<RegistryRead> {
+  async #read(): Promise<InternalRegistryRead> {
     let text: string
     try {
       text = await fs.readFile(this.#file, 'utf8')
     } catch (error) {
       if (isErrno(error, 'ENOENT')) return { data: emptyRegistry() }
-      return { data: emptyRegistry(), error: '最近打开的文件夹列表无法读取，已按空列表处理' }
+      return { data: emptyRegistry(), error: '最近打开的文件夹列表无法读取，已按空列表处理', readError: error }
     }
     if (text.trim() === '') return { data: emptyRegistry() }
     try {
       return { data: parseWorkspaceRegistry(text) }
     } catch {
-      return { data: emptyRegistry(), error: '最近打开的文件夹列表已损坏，已按空列表处理' }
+      return { data: emptyRegistry(), error: '最近打开的文件夹列表已损坏，已按空列表处理', corrupt: true }
     }
   }
 }

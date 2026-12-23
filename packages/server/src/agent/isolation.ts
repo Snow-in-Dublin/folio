@@ -66,7 +66,7 @@ function canonicalOrResolve(target: string): string {
 }
 
 /** True when one of the two directories contains the other, or both are the same, after resolving symlinks. */
-function realPathsOverlap(a: string, b: string): boolean {
+export function realPathsOverlap(a: string, b: string): boolean {
   const realA = canonicalOrResolve(a)
   const realB = canonicalOrResolve(b)
   return isSameOrInside(realA, realB) || isSameOrInside(realB, realA)

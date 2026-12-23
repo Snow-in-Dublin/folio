@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
@@ -111,6 +111,35 @@ describe('settings gateway', () => {
       await t.stop()
     }
   })
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'refuses to overwrite or move an unreadable settings file aside',
+    async () => {
+      const original = 'asr:\n  apiKey: sk-keep-me\n'
+      const t = await startTestServer({ files: { '.folio/settings.yml': 'theme: dark\n' } })
+      const userFile = join(t.dir, '..', 'user-settings.yml')
+      const wsFile = join(t.dir, '.folio', 'settings.yml')
+      try {
+        await writeFile(userFile, original)
+        await chmod(userFile, 0o000)
+        await chmod(wsFile, 0o000)
+        const client = await t.connect()
+        await expect(client.call('settings/set', { scope: 'user', patch: { privacy: { pluginInventory: false } } })).rejects.toThrow()
+        await expect(client.call('settings/set', { scope: 'workspace', patch: { toolPolicy: { edit: 'deny' } } })).rejects.toThrow()
+        expect((await readdir(join(t.dir, '..'))).filter(name => name.startsWith('user-settings.yml.corrupt-'))).toEqual([])
+        expect((await readdir(join(t.dir, '.folio'))).filter(name => name.startsWith('settings.yml.corrupt-'))).toEqual([])
+        await chmod(userFile, 0o600)
+        await chmod(wsFile, 0o600)
+        expect(await readFile(userFile, 'utf8')).toBe(original)
+        expect(await readFile(wsFile, 'utf8')).toBe('theme: dark\n')
+        await client.close()
+      } finally {
+        await chmod(userFile, 0o600).catch(() => undefined)
+        await chmod(wsFile, 0o600).catch(() => undefined)
+        await t.stop()
+      }
+    },
+  )
 
   it('keeps the keys of an untrusted workspace file when it is changed', async () => {
     const t = await startTestServer({ trustInitialWorkspace: false, files: { '.folio/settings.yml': 'theme: dark\ntoolPolicy:\n  edit: deny\n' } })

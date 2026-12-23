@@ -84,6 +84,7 @@ export class WorkspaceServices {
   async close(): Promise<void> {
     const mounted = this.#mounted
     if (mounted === undefined) return
+    this.#mounted = undefined
     mounted.stopEvents()
     await mounted.uploads.dispose()
     mounted.fileCatalog.dispose()

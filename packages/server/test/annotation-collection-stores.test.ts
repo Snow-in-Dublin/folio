@@ -1,10 +1,10 @@
-import { lstat, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { AnnotationStore } from '../src/workspace/annotations.ts'
 import { CollectionStore } from '../src/workspace/collections.ts'
-import { listTrashEntries, softDeleteToTrash } from '../src/workspace/trash.ts'
+import { listTrashEntries, readTrashEntry, softDeleteToTrash } from '../src/workspace/trash.ts'
 
 /** Conflict markers are the realistic way a synced or versioned workspace file breaks. */
 const CONFLICT = '<<<<<<< HEAD\n{"version": 1}\n=======\n'
@@ -62,6 +62,40 @@ describe('annotation and collection stores', () => {
       await expect(listTrashEntries(root)).rejects.toMatchObject(refused)
       expect(await readFile(note, 'utf8')).toBe('text')
       expect(await readdir(outside)).toEqual([])
+    } finally {
+      await rm(outside, { recursive: true, force: true })
+    }
+  })
+
+  it('keep parallel additions across separate store instances', async () => {
+    const a1 = new AnnotationStore(root)
+    const a2 = new AnnotationStore(root)
+    await Promise.all([
+      ...Array.from({ length: 5 }, (_v, n) => a1.add({ path: 'a.pdf', kind: 'pdf', quote: `a1-${n}` })),
+      ...Array.from({ length: 5 }, (_v, n) => a2.add({ path: 'a.pdf', kind: 'pdf', quote: `a2-${n}` })),
+    ])
+    expect(await a1.list('a.pdf')).toHaveLength(10)
+    const c1 = new CollectionStore(root)
+    const c2 = new CollectionStore(root)
+    await Promise.all([
+      ...Array.from({ length: 5 }, (_v, n) => c1.save({ name: `c1-${n}`, paths: [] })),
+      ...Array.from({ length: 5 }, (_v, n) => c2.save({ name: `c2-${n}`, paths: [] })),
+    ])
+    expect(await c1.list()).toHaveLength(10)
+  })
+
+  it.skipIf(process.platform === 'win32')('refuses symlinked trash entries and handles corrupt trash metadata', async () => {
+    const outside = await mkdtemp(path.join(tmpdir(), 'folio-trash-outside-'))
+    try {
+      await mkdir(path.join(root, '.folio', 'trash', 'bad-json'), { recursive: true })
+      await writeFile(path.join(root, '.folio', 'trash', 'bad-json', 'meta.json'), '{corrupt')
+      await writeFile(path.join(outside, 'meta.json'), JSON.stringify({ id: 'linked', originalPath: 'a.md', type: 'file', deletedAt: 1, size: 1 }))
+      await symlink(outside, path.join(root, '.folio', 'trash', 'linked'))
+
+      const notFound = (id: string) => Object.assign(new Error(`missing ${id}`), { code: 'not_found' })
+      const invalid = (id: string) => Object.assign(new Error(`invalid ${id}`), { code: 'invalid_path' })
+      await expect(readTrashEntry(root, 'linked', invalid, notFound)).rejects.toMatchObject({ code: 'outside_workspace' })
+      await expect(readTrashEntry(root, 'bad-json', invalid, notFound)).rejects.toMatchObject({ code: 'not_found' })
     } finally {
       await rm(outside, { recursive: true, force: true })
     }

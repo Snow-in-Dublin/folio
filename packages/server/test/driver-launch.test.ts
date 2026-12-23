@@ -1,4 +1,4 @@
-import { mkdir, readdir, rm } from 'node:fs/promises'
+import { mkdir, readdir, rm, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { AgentDriverRegistry } from '../src/agent/agent-driver.ts'
@@ -109,10 +109,27 @@ describe('DriverLauncher', () => {
     const args = wrapped.args.join(' ')
     expect(args).toContain(`--ro-bind ${root} ${root}`)
     expect(args).toContain(`--bind ${path.join(base, 'state', 'agy-bridge-state')}`)
+    expect((await stat(path.join(base, 'state', 'agy-bridge-state'))).isDirectory()).toBe(true)
     expect(args.endsWith(`--chdir ${root} -- /opt/driver --run`)).toBe(true)
     expect(instance.isolation?.active).toBe(true)
     expect(await readdir(path.join(base, 'state', 'agent-sandbox-home'))).toEqual(['agy'])
     expect((await instance.resolveTask()).launch.command).toBe('/opt/driver')
+
+    // An explicit command with driverId='agy' does not bind agy-bridge-state.
+    const explicitAgy = launcher({ cli: { command: 'my-agy', args: [] }, driverId: 'agy' }).instance
+    explicitAgy.setIsolation(SUPPORTED)
+    const explicitWrapped = await explicitAgy.resolveBackend()
+    expect(explicitWrapped.command).toBe('/usr/bin/bwrap')
+    expect(explicitWrapped.args.join(' ')).not.toContain('agy-bridge-state')
+
+    // Overlapping workspaceRoot and bridgeStateDir skips binding agy-bridge-state instead of throwing.
+    const nestedWs = path.join(base, 'state', 'agy-bridge-state', 'nested-ws')
+    await mkdir(nestedWs, { recursive: true })
+    const overlapping = launcher({ driverId: 'agy', workspaceRoot: () => nestedWs }).instance
+    overlapping.setIsolation(SUPPORTED)
+    const overlapWrapped = await overlapping.resolveBackend()
+    expect(overlapWrapped.command).toBe('/usr/bin/bwrap')
+    expect(overlapWrapped.args.join(' ')).not.toContain(`--bind ${path.join(base, 'state', 'agy-bridge-state')}`)
 
     const custom = launcher({ cli: { command: 'my-agent', args: [] } }).instance
     custom.setIsolation({ ...SUPPORTED, active: true })

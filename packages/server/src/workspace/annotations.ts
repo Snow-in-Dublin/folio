@@ -5,7 +5,7 @@ import { FOLIO_DIR, sha256Hex } from '@folio/shared'
 import { assertNoSymlinkInside, writeJsonInside } from '../fs/containment.ts'
 import { setCorruptFileAside } from '../fs/corrupt-file.ts'
 import { isErrno } from '../fs/errno.ts'
-import { KeyedQueue } from '../fs/keyed-queue.ts'
+import { readAfterUpdates, updateFileExclusively } from '../fs/exclusive-update.ts'
 import { isFolioInternalPath } from './guard.ts'
 import { WorkspaceError, parseRelativePath } from './workspace.ts'
 
@@ -33,7 +33,6 @@ const MESSAGES = { symlink: 'symlink is not allowed for annotations', outside: '
 
 export class AnnotationStore {
   readonly #root: string
-  readonly #queue = new KeyedQueue()
 
   constructor(workspaceRoot: string) {
     this.#root = workspaceRoot
@@ -64,7 +63,8 @@ export class AnnotationStore {
 
   async list(relPath: string): Promise<BookAnnotation[]> {
     const { file } = this.#fileFor(relPath)
-    return (await this.#read(file)).rows
+    const target = await assertNoSymlinkInside(this.#root, file, MESSAGES)
+    return readAfterUpdates(target, async () => (await this.#read(file)).rows)
   }
 
   async add(input: {
@@ -77,7 +77,8 @@ export class AnnotationStore {
     color?: 'yellow' | 'blue' | 'green'
   }): Promise<BookAnnotation> {
     const { normPath, file } = this.#fileFor(input.path)
-    return this.#queue.run(file, async () => {
+    const target = await assertNoSymlinkInside(this.#root, file, MESSAGES)
+    return updateFileExclusively(target, async () => {
       const { rows: existing, corrupt } = await this.#read(file)
       if (corrupt) await setCorruptFileAside(await assertNoSymlinkInside(this.#root, file, MESSAGES))
       const entry: BookAnnotation = {
@@ -102,7 +103,8 @@ export class AnnotationStore {
 
   async remove(relPath: string, id: string): Promise<{ removed: boolean }> {
     const { normPath, file } = this.#fileFor(relPath)
-    return this.#queue.run(file, async () => {
+    const target = await assertNoSymlinkInside(this.#root, file, MESSAGES)
+    return updateFileExclusively(target, async () => {
       const { rows: existing } = await this.#read(file)
       const filtered = existing.filter(a => a.id !== id)
       if (filtered.length === existing.length) return { removed: false }

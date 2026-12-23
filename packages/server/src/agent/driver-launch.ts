@@ -1,3 +1,4 @@
+import * as fs from 'node:fs/promises'
 import path from 'node:path'
 import type { Settings } from '@folio/shared'
 import type { BackendCommand } from '../app/config.ts'
@@ -7,6 +8,7 @@ import { buildChildEnv, envAllowlistForDriver } from './backend-process.ts'
 import {
   buildBwrapLaunch,
   collectDriverReadOnlyPaths,
+  realPathsOverlap,
   resolveDriverWritableDirs,
   verifyReadOnlyWorkspaceMount,
 } from './isolation.ts'
@@ -61,8 +63,8 @@ export class DriverLauncher {
 
   /** The long-lived backend process. Records the settings it is started with. */
   async resolveBackend(): Promise<AgentDriverLaunch> {
-    const spec = await this.#resolve({ preferredProtocol: 2 }, true)
-    const wrapped = await this.#isolate(spec)
+    const { spec, useBridgeState } = await this.#resolve({ preferredProtocol: 2 }, true)
+    const wrapped = await this.#isolate(spec, useBridgeState)
     return {
       ...spec,
       ...wrapped,
@@ -73,14 +75,14 @@ export class DriverLauncher {
 
   /** A background task process. The task runner builds its own sandbox, without the workspace. */
   async resolveTask(): Promise<{ driverId: string; launch: AgentDriverLaunch }> {
-    const launch = await this.#resolve({ purpose: 'task' }, false)
+    const { spec: launch } = await this.#resolve({ purpose: 'task' }, false)
     return { driverId: launch.driverId, launch }
   }
 
   async #resolve(
     context: Pick<AgentDriverContext, 'preferredProtocol' | 'purpose'>,
     recordApplied: boolean,
-  ): Promise<AgentDriverLaunch> {
+  ): Promise<{ spec: AgentDriverLaunch; useBridgeState: boolean }> {
     const { settings, drivers, driverId } = this.#options
     const launch = await settings.launch()
     this.#options.onEffectiveSettings((await settings.view()).effective)
@@ -89,25 +91,29 @@ export class DriverLauncher {
     if (launch.explicitCommand !== undefined) {
       const id = driverId ?? 'custom'
       return {
-        driverId: id,
-        command: launch.explicitCommand.command,
-        args: launch.explicitCommand.args,
-        env,
-        ...(isProductionDriver(id) ? { envAllowlist: envAllowlistForDriver(id) } : {}),
-        preferredProtocol: 2,
-        strictV2: true,
+        spec: {
+          driverId: id,
+          command: launch.explicitCommand.command,
+          args: launch.explicitCommand.args,
+          env,
+          ...(isProductionDriver(id) ? { envAllowlist: envAllowlistForDriver(id) } : {}),
+          preferredProtocol: 2,
+          strictV2: true,
+        },
+        useBridgeState: false,
       }
     }
-    return drivers.select(launch.driverId).resolveLaunch({
+    const spec = await drivers.select(launch.driverId).resolveLaunch({
       cwd: this.#options.workspaceRoot(),
       env,
       ...(launch.agyPath === undefined ? {} : { agyPath: launch.agyPath }),
       bridgeStateDir: this.#bridgeStateDir,
       ...context,
     })
+    return { spec, useBridgeState: spec.driverId === 'agy' }
   }
 
-  async #isolate(spec: AgentDriverLaunch): Promise<Pick<AgentDriverLaunch, 'command' | 'args' | 'env'>> {
+  async #isolate(spec: AgentDriverLaunch, useBridgeState: boolean): Promise<Pick<AgentDriverLaunch, 'command' | 'args' | 'env'>> {
     const { driverId, command, args } = spec
     const env = spec.env ?? {}
     const isolation = this.#isolation
@@ -118,7 +124,11 @@ export class DriverLauncher {
     const root = this.#options.workspaceRoot()
     const childEnv = buildChildEnv(process.env, env, spec.envAllowlist ?? envAllowlistForDriver(driverId))
     const { writableHomeDir, extraWritableDirs } = resolveDriverWritableDirs(driverId, this.sandboxBaseDir, root, childEnv)
-    const bridgeDirs = driverId === 'agy' && path.resolve(this.#bridgeStateDir) !== root ? [this.#bridgeStateDir] : []
+    const bridgeDirs: string[] = []
+    if (useBridgeState && !realPathsOverlap(this.#bridgeStateDir, root)) {
+      await fs.mkdir(this.#bridgeStateDir, { recursive: true, mode: 0o700 })
+      bridgeDirs.push(this.#bridgeStateDir)
+    }
     const wrapped = buildBwrapLaunch({
       command,
       args,
