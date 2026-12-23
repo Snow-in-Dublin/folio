@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   check-and-test:
-    name: Typecheck, Build & Unit Tests
+    name: Lint, Typecheck, Build & Unit Tests
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -38,6 +38,9 @@ jobs:
       - name: Install system dependencies (ffmpeg)
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
 
+      - name: Lint
+        run: pnpm lint
+
       - name: Typecheck
         run: pnpm typecheck
 
@@ -47,8 +50,8 @@ jobs:
       - name: Unit tests
         run: pnpm test
 
-  e2e-core:
-    name: Playwright Core E2E
+  e2e:
+    name: Playwright E2E
     needs: check-and-test
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -83,15 +86,8 @@ jobs:
       - name: Build E2E bundle
         run: pnpm --filter @folio/web build:e2e
 
-      - name: Run core Playwright E2E suites
-        run: |
-          pnpm --filter @folio/web exec playwright test \
-            e2e/workspace.spec.ts \
-            e2e/workspace-open.spec.ts \
-            e2e/library.spec.ts \
-            e2e/import-material.spec.ts \
-            e2e/video.spec.ts \
-            e2e/start-and-notes.spec.ts
+      - name: Run Playwright E2E suites
+        run: pnpm --filter @folio/web exec playwright test
 
       - name: Upload Playwright failure artifacts
         if: failure()
