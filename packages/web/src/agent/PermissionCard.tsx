@@ -7,6 +7,7 @@ import { basename } from '../lib/files.ts'
 import { cx } from '../ui/cx.ts'
 import { UnifiedDiffView } from './DiffView.tsx'
 import { fileDiffs } from './fileDiffs.ts'
+import type { FileDiff } from './fileDiffs.ts'
 import { displayToolName, displayToolTitle } from './ToolCards.tsx'
 import styles from './PermissionCard.module.css'
 
@@ -80,8 +81,12 @@ function optionLabel(option: PermissionOption, duplicateKind: boolean): string {
 }
 
 /** Headline of the card: "修改 笔记.md", "新建 …", or the tool's own title. */
-export function permissionTitle(item: Pick<PermissionItem, 'title' | 'kind' | 'content'>, target?: string): string {
-  const diff = fileDiffs(item.content)[0]
+export function permissionTitle(
+  item: Pick<PermissionItem, 'title' | 'kind' | 'content'>,
+  target?: string,
+  firstDiff?: FileDiff | null,
+): string {
+  const diff = firstDiff === undefined ? fileDiffs(item.content)[0] : (firstDiff ?? undefined)
   if (diff !== undefined) {
     const file = target ?? basename(diff.path.replaceAll('\\', '/'))
     return t(`permission.${item.kind === 'delete' ? 'delete' : diff.operation}`, { file })
@@ -129,7 +134,7 @@ export function PermissionCard({ item, onAnswer, workspacePath }: PermissionCard
   const attached = item.attachedFile?.replaceAll('\\', '/')
   const pending = item.state === 'pending'
   const answering = item.state === 'answering'
-  const title = permissionTitle(item, targets[0])
+  const title = permissionTitle(item, targets[0], diffs[0] ?? null)
   const result = item.state === 'resolved' ? resolution(item) : null
   const options = [...item.options].sort((a, b) => KIND_ORDER[a.kind] - KIND_ORDER[b.kind])
   const kindCounts = new Map<PermissionOption['kind'], number>()
@@ -196,7 +201,12 @@ export function PermissionCard({ item, onAnswer, workspacePath }: PermissionCard
           {attached && targets[index] !== attached && (
             <span className={styles['mismatch']}>{t('permission.differentFile', { file: attached })}</span>
           )}
-          <UnifiedDiffView path={diff.path} diff={diff.diff} {...(expanded ? {} : { maxLines: COLLAPSED_LINES })} />
+          <UnifiedDiffView
+            path={diff.path}
+            diff={diff.diff}
+            {...(diff.lineEndingsOnly === true ? { lineEndingsOnly: true } : {})}
+            {...(expanded ? {} : { maxLines: COLLAPSED_LINES })}
+          />
         </div>
       ))}
       {(pending || answering) ? (

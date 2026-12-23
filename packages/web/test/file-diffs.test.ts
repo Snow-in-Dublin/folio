@@ -56,6 +56,7 @@ describe('parseGitPatch', () => {
   it('survives truncated and empty patches', () => {
     expect(parseGitPatch('')).toEqual([])
     expect(parseGitPatch('@@ -1,5 +1,5 @@\n a')[0]![0]!.lines).toHaveLength(1)
+    expect(parseGitPatch('@@ -1,5 +1,5 @@\n a\n')[0]![0]!.lines).toHaveLength(1)
   })
 })
 
@@ -91,6 +92,50 @@ describe('fileDiffs', () => {
     for (const block of [bridged, { type: 'diff', ...texts }]) {
       expect(fileDiffs(content(block))).toMatchObject([{ path: '/ws/a', operation: 'edit', diff: { added: 1, removed: 1 } }])
     }
+  })
+
+  it('matches multi-file ACP v2 patches by path even when ordered differently from changes', () => {
+    const patch = [
+      'diff --git a/b.md b/b.md',
+      '--- a/b.md',
+      '+++ b/b.md',
+      '@@ -1 +1 @@',
+      '-old-b',
+      '+new-b',
+      'diff --git a/a.md b/a.md',
+      '--- a/a.md',
+      '+++ b/a.md',
+      '@@ -1 +1,2 @@',
+      ' keep-a',
+      '+added-a',
+      '',
+    ].join('\n')
+    const diffs = fileDiffs(content(v2([
+      { operation: 'modify', path: '/ws/a.md' },
+      { operation: 'modify', path: '/ws/b.md' },
+    ], patch)))
+    expect(diffs[0]).toMatchObject({ path: '/ws/a.md', diff: { added: 1, removed: 0 } })
+    expect(diffs[1]).toMatchObject({ path: '/ws/b.md', diff: { added: 1, removed: 1 } })
+  })
+
+  it('marks added binary files unavailable and handles prototype-named operations safely', () => {
+    const binaryPatch = 'diff --git a/img.png b/img.png\nnew file mode 100644\nBinary files /dev/null and b/img.png differ\n'
+    expect(fileDiffs(content(v2([{ operation: 'add', path: '/ws/img.png' }], binaryPatch)))[0]!.diff).toBeNull()
+    expect(fileDiffs(content(v2([{ operation: 'toString', path: '/ws/a.md' }]))))
+      .toEqual([{ path: '/ws/a.md', operation: 'edit', diff: null }])
+    expect(permissionTitle({ title: 'Edit', kind: 'edit', content: content(v2([{ operation: 'toString', path: '/ws/a.md' }])) }))
+      .toBe('修改 a.md')
+  })
+
+  it('preserves line-ending-only diffs on ACP v1 and renders the line endings note', () => {
+    const block = { type: 'diff', path: '/ws/a.md', oldText: 'a\r\nb\r\n', newText: 'a\nb\n' }
+    expect(fileDiffs(content(block))[0]).toMatchObject({ lineEndingsOnly: true, diff: { identical: true } })
+    const html = renderToStaticMarkup(createElement(PermissionCard, {
+      item: { type: 'permission', key: 'p', requestId: 'p', toolCallId: 't', title: 'Edit', kind: 'edit', content: content(block), options: [], state: 'pending', outcome: null, optionId: null } as never,
+      workspacePath: '/ws',
+      onAnswer: () => undefined,
+    }))
+    expect(html).toContain('换行格式')
   })
 
   it('ignores blocks it cannot read', () => {

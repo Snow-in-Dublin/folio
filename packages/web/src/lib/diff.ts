@@ -151,24 +151,110 @@ export function unifiedDiffOfHunks(hunks: DiffHunk[], isNewFile: boolean): Unifi
 const HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/
 const KIND_BY_PREFIX: Record<string, DiffLineKind> = { ' ': 'context', '+': 'added', '-': 'removed' }
 
+export interface ParsedGitPatchFile {
+  oldPath: string | null
+  newPath: string | null
+  binary: boolean
+  hunks: DiffHunk[]
+}
+
+function unquotePatchPath(raw: string): string {
+  const trimmed = raw.trim()
+  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    try {
+      return JSON.parse(trimmed) as string
+    } catch {
+      return trimmed.slice(1, -1)
+    }
+  }
+  return trimmed
+}
+
+function stripDiffPrefix(raw: string, prefix: 'a/' | 'b/'): string | null {
+  // Strip optional trailing timestamp separated by tab (`--- a/foo.txt\t2026-...`).
+  const pathPart = unquotePatchPath(raw.split('\t')[0] ?? '')
+  if (pathPart === '' || pathPart === '/dev/null') return null
+  return pathPart.startsWith(prefix) ? pathPart.slice(2) : pathPart
+}
+
+function parseDiffGitLine(line: string): { oldPath: string | null; newPath: string | null } {
+  const rest = line.slice('diff --git '.length).trim()
+  if (rest.startsWith('"')) {
+    const match = /^("(?:\\.|[^"\\])*")\s+("(?:\\.|[^"\\])*")$/.exec(rest)
+    if (match !== null) {
+      return {
+        oldPath: stripDiffPrefix(match[1] ?? '', 'a/'),
+        newPath: stripDiffPrefix(match[2] ?? '', 'b/'),
+      }
+    }
+  }
+  const split = rest.indexOf(' b/')
+  if (split >= 0) {
+    return {
+      oldPath: stripDiffPrefix(rest.slice(0, split), 'a/'),
+      newPath: stripDiffPrefix(rest.slice(split + 1), 'b/'),
+    }
+  }
+  const parts = rest.split(' ')
+  if (parts.length === 2) {
+    return {
+      oldPath: stripDiffPrefix(parts[0] ?? '', 'a/'),
+      newPath: stripDiffPrefix(parts[1] ?? '', 'b/'),
+    }
+  }
+  return { oldPath: null, newPath: null }
+}
+
 /**
- * Hunks of every file in a Git patch, in patch order; a file without text changes (a pure
- * rename, an empty file) gets an empty list. Hunk bodies are read by the line counts in
- * their header, so content that looks like a header is not mistaken for one.
+ * Per-file hunks and header paths parsed from a Git patch, in patch order; a file without text
+ * changes (a pure rename, an empty file, or a binary change) gets an empty hunk list.
+ * Hunk bodies are read by the line counts in their header, so content that looks like a header is
+ * not mistaken for one.
  */
-export function parseGitPatch(patch: string): DiffHunk[][] {
-  const files: DiffHunk[][] = []
+export function parseGitPatchFiles(patch: string): ParsedGitPatchFile[] {
+  const files: ParsedGitPatchFile[] = []
   const lines = patch.replace(/\r\n/g, '\n').split('\n')
+  const trailingNewline = lines.length > 0 && lines[lines.length - 1] === ''
   let inGitHeader = false
+  const ensureFile = (): ParsedGitPatchFile => {
+    if (files.length === 0) files.push({ oldPath: null, newPath: null, binary: false, hunks: [] })
+    return files[files.length - 1] as ParsedGitPatchFile
+  }
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i] as string
     if (line.startsWith('diff --git ')) {
-      files.push([])
+      const { oldPath, newPath } = parseDiffGitLine(line)
+      files.push({ oldPath, newPath, binary: false, hunks: [] })
       inGitHeader = true
-    } else if (line.startsWith('--- ')) {
+      continue
+    }
+    if (line.startsWith('rename from ')) {
+      const file = ensureFile()
+      file.oldPath = unquotePatchPath(line.slice('rename from '.length))
+      continue
+    }
+    if (line.startsWith('rename to ')) {
+      const file = ensureFile()
+      file.newPath = unquotePatchPath(line.slice('rename to '.length))
+      continue
+    }
+    if (line.startsWith('--- ')) {
       // Patches without `diff --git` lines start a file here.
-      if (!inGitHeader) files.push([])
+      if (!inGitHeader) files.push({ oldPath: null, newPath: null, binary: false, hunks: [] })
+      const file = ensureFile()
+      file.oldPath = stripDiffPrefix(line.slice(4), 'a/')
       inGitHeader = false
+      continue
+    }
+    if (line.startsWith('+++ ')) {
+      const file = ensureFile()
+      file.newPath = stripDiffPrefix(line.slice(4), 'b/')
+      continue
+    }
+    if (line === 'GIT binary patch' || (line.startsWith('Binary files ') && line.endsWith(' differ'))) {
+      ensureFile().binary = true
+      inGitHeader = false
+      continue
     }
     const header = HUNK_HEADER.exec(line)
     if (header === null) continue
@@ -187,6 +273,8 @@ export function parseGitPatch(patch: string): DiffHunk[][] {
     const newEnd = newNo + hunk.newCount
     while (i + 1 < lines.length && (oldNo < oldEnd || newNo < newEnd)) {
       const next = lines[i + 1] as string
+      // Do not turn the split artifact after a final trailing newline into a phantom blank line.
+      if (trailingNewline && i + 1 === lines.length - 1 && next === '') break
       // Some tools drop the space of an empty context line.
       const kind = next === '' ? 'context' : KIND_BY_PREFIX[next[0] as string]
       if (kind === undefined && !next.startsWith('\\')) break
@@ -196,8 +284,15 @@ export function parseGitPatch(patch: string): DiffHunk[][] {
       if (kind !== 'added') oldNo++
       if (kind !== 'removed') newNo++
     }
-    if (files.length === 0) files.push([])
-    ;(files[files.length - 1] as DiffHunk[]).push(hunk)
+    ensureFile().hunks.push(hunk)
   }
   return files
+}
+
+/**
+ * Hunks of every file in a Git patch, in patch order; a file without text changes (a pure
+ * rename, an empty file) gets an empty list.
+ */
+export function parseGitPatch(patch: string): DiffHunk[][] {
+  return parseGitPatchFiles(patch).map(file => file.hunks)
 }

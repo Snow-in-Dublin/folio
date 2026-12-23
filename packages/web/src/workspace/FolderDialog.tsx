@@ -41,6 +41,7 @@ export function FolderDialog({ browse, createFolder, nativeUnavailable = false, 
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const loadSeq = useRef(0)
+  const userEdited = useRef(false)
   const pathInput = useRef<HTMLInputElement>(null)
   const optionRefs = useRef<(HTMLButtonElement | null)[]>([])
 
@@ -80,7 +81,7 @@ export function FolderDialog({ browse, createFolder, nativeUnavailable = false, 
   // The first listing fills the path field, which the user may already be in. Typing then replaces that path.
   const listed = current !== null
   useLayoutEffect(() => {
-    if (listed && document.activeElement === pathInput.current) pathInput.current?.select()
+    if (listed && !userEdited.current && document.activeElement === pathInput.current) pathInput.current?.select()
   }, [listed])
 
   const rawEntries = current?.entries
@@ -157,6 +158,7 @@ export function FolderDialog({ browse, createFolder, nativeUnavailable = false, 
             value={draft}
             spellCheck={false}
             onChange={event => {
+              userEdited.current = true
               loadSeq.current += 1
               setLoading(false)
               setError(null)

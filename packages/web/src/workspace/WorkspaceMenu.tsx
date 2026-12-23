@@ -44,9 +44,11 @@ export function WorkspaceMenu({ recent, error, onOpen, onForget, onRevokeTrust, 
   useEffect(() => {
     itemRefs.current[0]?.focus()
     const onKey = (event: KeyboardEvent): void => {
+      if (document.querySelector('dialog[open]') !== null) return
       if (event.key === 'Escape') onClose()
     }
     const onPointerDown = (event: PointerEvent): void => {
+      if (document.querySelector('dialog[open]') !== null) return
       const target = event.target as Node | null
       if (target !== null && menuRef.current?.contains(target)) return
       onClose()

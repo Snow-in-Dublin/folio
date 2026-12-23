@@ -145,7 +145,7 @@ function ToolRow({ tool, workspaceRoot }: { tool: ToolItem; workspaceRoot: strin
         <div className={styles['detail']}>
           {diffs.map(({ path, diff }, index) => (
             <p key={index} className={styles['diffLine']}>
-              {basename(path)}
+              {basename(path.replaceAll('\\', '/'))}
               {diff !== null && <> <span className={styles['plus']}>+{diff.added}</span> <span className={styles['minus']}>-{diff.removed}</span></>}
             </p>
           ))}

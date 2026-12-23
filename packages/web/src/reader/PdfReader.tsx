@@ -96,6 +96,7 @@ export function PdfReader({ path, workspaceId, materialId, initialPage, onPositi
   const textCacheRef = useRef(new Map<number, CachedPageText>())
   const visibleSetRef = useRef(new Set<number>())
   const currentPageRef = useRef(initialPage ?? saved.page)
+  const loadedKeyRef = useRef<string | null>(null)
   const ignoreScrollUntilRef = useRef(0)
   const feedbackTimerRef = useRef<number | null>(null)
   const initialJumpDoneRef = useRef(false)
@@ -147,6 +148,7 @@ export function PdfReader({ path, workspaceId, materialId, initialPage, onPositi
     textCacheRef.current.clear()
     pageNodesRef.current.clear()
     visibleSetRef.current.clear()
+    loadedKeyRef.current = null
     initialJumpDoneRef.current = false
     setSubmittedPassword(undefined)
     setPasswordDraft('')
@@ -183,6 +185,7 @@ export function PdfReader({ path, workspaceId, materialId, initialPage, onPositi
     let loadedDoc: PDFDocumentProxy | null = null
     let loadingTask: PDFDocumentLoadingTask | null = null
 
+    loadedKeyRef.current = null
     setLoading(true)
     setLoadProgress(null)
     setError(null)
@@ -242,6 +245,7 @@ export function PdfReader({ path, workspaceId, materialId, initialPage, onPositi
           await doc.loadingTask.destroy()
           return
         }
+        loadedKeyRef.current = storageKey
         setBaseSize(firstSize)
         setPageSizes(doc.numPages > 0 ? { 1: firstSize } : {})
         setPdf(doc)
@@ -291,7 +295,7 @@ export function PdfReader({ path, workspaceId, materialId, initialPage, onPositi
         void loadingTask.destroy()
       }
     }
-  }, [path, reloadSeq, submittedPassword])
+  }, [path, reloadSeq, submittedPassword, storageKey])
 
   const effectiveScale = useMemo(() => {
     if (fitWidth && viewportWidth > 0 && baseSize.width > 0) {
@@ -338,7 +342,7 @@ export function PdfReader({ path, workspaceId, materialId, initialPage, onPositi
 
   // Jump to initialPage / restored reading position once the PDF pages are mounted.
   useEffect(() => {
-    if (pdf === null || numPages <= 0 || initialJumpDoneRef.current) return
+    if (pdf === null || numPages <= 0 || initialJumpDoneRef.current || loadedKeyRef.current !== storageKey) return
     initialJumpDoneRef.current = true
     const target = clampPage(initialPage ?? saved.page, numPages)
     setCurrentPage(target)
@@ -349,17 +353,17 @@ export function PdfReader({ path, workspaceId, materialId, initialPage, onPositi
         scrollToPage(target, 'auto')
       })
     }
-  }, [pdf, numPages, initialPage, saved.page, scrollToPage])
+  }, [pdf, numPages, initialPage, saved.page, scrollToPage, storageKey])
 
   // Respond when parent changes initialPage dynamically (e.g., clicking a citation link).
   useEffect(() => {
-    if (pdf === null || numPages <= 0 || initialPage === undefined || !initialJumpDoneRef.current) return
+    if (pdf === null || numPages <= 0 || initialPage === undefined || !initialJumpDoneRef.current || loadedKeyRef.current !== storageKey) return
     scrollToPage(initialPage, 'smooth')
-  }, [pdf, numPages, initialPage, scrollToPage])
+  }, [pdf, numPages, initialPage, scrollToPage, storageKey])
 
   // Persist reading position & zoom after initial load.
   useEffect(() => {
-    if (pdf === null || numPages <= 0 || !initialJumpDoneRef.current) return
+    if (pdf === null || numPages <= 0 || !initialJumpDoneRef.current || loadedKeyRef.current !== storageKey) return
     writeJson(storageKey, {
       page: clampPage(currentPage, numPages),
       zoom: clampZoom(fitWidth ? zoom : effectiveScale),

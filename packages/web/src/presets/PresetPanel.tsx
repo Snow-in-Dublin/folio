@@ -38,7 +38,7 @@ async function checkPresetStatus(
 /** Lists chat presets, distinguishing "编辑预设" from "新会话使用" and syncing live DocumentStore override/draft badges. */
 export function PresetPanel() {
   useLocale()
-  const { app, client, connection, backend, workspaceStamp, dispatchEditor, layout, dispatchLayout, docs, toast, closeSettings } = useApp()
+  const { app, client, connection, backend, workspaceStamp, dispatchEditor, layout, dispatchLayout, docs, toast, closeSettings, setShellView } = useApp()
   const confirm = useConfirm()
   const documents = useStore(app.store, state => state.documents)
   const [presets, setPresets] = useState<ListedPreset[]>([])
@@ -78,12 +78,14 @@ export function PresetPanel() {
   const openPreset = (id: string): void => {
     docs.openPreset(id)
     dispatchEditor({ type: 'open', tab: presetTabId(id) })
+    setShellView('workbench')
     closeSettings()
   }
 
   const startSessionWith = (id: string): void => {
     if (!layout.agentOpen) dispatchLayout({ type: 'toggleAgent' })
     app.newSession(app.chat, id)
+    setShellView('workbench')
     closeSettings()
   }
 

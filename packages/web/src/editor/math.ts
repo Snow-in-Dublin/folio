@@ -321,7 +321,9 @@ function liftStyleAttributes(node: KatexNode): void {
     node.attributes = rest
     node.toNode = () => {
       const el = toNode() as HTMLElement | SVGElement
-      el.style.cssText = css
+      if ('style' in el && el.style !== undefined) {
+        el.style.cssText = el.style.cssText ? `${el.style.cssText};${css}` : css
+      }
       return el
     }
   }

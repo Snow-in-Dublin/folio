@@ -32,12 +32,16 @@ export interface UnifiedDiffViewProps {
   /** `null`: the changed text is not known. */
   diff: UnifiedDiff | null
   maxLines?: number
+  lineEndingsOnly?: boolean
 }
 
 /** Unified diff of one file: unchanged lines dimmed, added and removed lines tinted. */
-export function UnifiedDiffView({ path, diff, maxLines }: UnifiedDiffViewProps) {
+export function UnifiedDiffView({ path, diff, maxLines, lineEndingsOnly = false }: UnifiedDiffViewProps) {
   if (diff === null) return <DiffNote message="diff.unavailable" />
-  if (diff.identical) return <DiffNote message={diff.isNewFile ? 'diff.emptyFile' : 'diff.identical'} />
+  if (diff.identical) {
+    if (lineEndingsOnly) return <DiffNote message="diff.lineEndings" />
+    return <DiffNote message={diff.isNewFile ? 'diff.emptyFile' : 'diff.identical'} />
+  }
 
   let budget = maxLines ?? Number.POSITIVE_INFINITY
   let hidden = 0

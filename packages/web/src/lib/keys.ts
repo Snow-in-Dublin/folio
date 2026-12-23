@@ -1,5 +1,5 @@
 /** macOS and iPadOS, where Cmd takes the place of Ctrl. */
-export const IS_MAC = typeof document !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
+export const IS_MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
 
 const MAC_MODIFIERS = [['Alt', '⌥'], ['Shift', '⇧'], ['Ctrl', '⌘']] as const
 
@@ -7,17 +7,27 @@ const MAC_MODIFIERS = [['Alt', '⌥'], ['Shift', '⇧'], ['Ctrl', '⌘']] as con
 export function formatKeys(text: string, mac = IS_MAC): string {
   if (!mac) return text
   return text.replace(/((?:\b(?:Ctrl|Alt|Shift)\+)+)(?=(点击|click)?)/gi, (_match, run: string, click: string | undefined) => {
-    const symbols = MAC_MODIFIERS.filter(([name]) => run.includes(name)).map(([, symbol]) => symbol).join('')
+    const lower = run.toLowerCase()
+    const symbols = MAC_MODIFIERS.filter(([name]) => lower.includes(name.toLowerCase())).map(([, symbol]) => symbol).join('')
     return click === undefined ? symbols : `${symbols} `
   })
 }
 
 /**
  * Whether the letter or symbol key `char` was pressed. Option changes the typed character on
- * macOS (Option+B gives `∫`), so shortcuts with Alt also have to look at the physical key.
+ * macOS (Option+B gives `∫`), so shortcuts with Alt fall back to the physical key when `key` is
+ * not an ASCII letter and the combo is not Windows AltGr (`Ctrl+Alt`).
  */
-export function isKey(event: Pick<KeyboardEvent, 'key' | 'code' | 'altKey'>, char: string, code: string): boolean {
-  return event.key.toLowerCase() === char || (event.altKey && event.code === code)
+export function isKey(
+  event: Pick<KeyboardEvent, 'key' | 'code' | 'altKey'> & { readonly ctrlKey?: boolean },
+  char: string,
+  code: string,
+  mac = IS_MAC,
+): boolean {
+  if (event.key.toLowerCase() === char) return true
+  if (!event.altKey) return false
+  if (!mac && event.ctrlKey === true) return false
+  return !/^[a-z]$/i.test(event.key) && event.code === code
 }
 
 /** Whether typing goes into the element: inputs, text areas and editable content. */
