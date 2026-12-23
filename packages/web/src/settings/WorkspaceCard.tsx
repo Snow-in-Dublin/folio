@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { StartupMode } from '@folio/protocol'
 import { COMPLETION_CUSTOM_TOKENS_MAX, COMPLETION_CUSTOM_TOKENS_MIN } from '@folio/shared'
 import { useApp } from '../app/AppContext.tsx'
@@ -15,29 +15,20 @@ import styles from './SettingsView.module.css'
 export function WorkspaceCard({ selected }: { selected: boolean }) {
   const { client, toast, setVideoChatAutoSwitch, setAutoSaveMode, completionSettings, updateCompletionSettings } = useApp()
   const locale = useLocale()
-  const languageOptions = useMemo(
-    () => [
-      { value: 'zh-CN', label: t('settings.workspace.languageZh') },
-      { value: 'en-US', label: t('settings.workspace.languageEn') },
-    ],
-    [locale],
-  )
-  const startupOptions = useMemo(
-    () => [
-      { value: 'resume', label: t('settings.workspace.startupResume') },
-      { value: 'home', label: t('settings.workspace.startupHome') },
-    ],
-    [locale],
-  )
-  const autosaveOptions = useMemo(
-    () => [
-      { value: '1s', label: t('settings.workspace.autosave1s') },
-      { value: '3s', label: t('settings.workspace.autosave3s') },
-      { value: 'blur', label: t('settings.workspace.autosaveBlur') },
-      { value: 'off', label: t('settings.workspace.autosaveOff') },
-    ],
-    [locale],
-  )
+  const languageOptions = [
+    { value: 'zh-CN', label: t('settings.workspace.languageZh') },
+    { value: 'en-US', label: t('settings.workspace.languageEn') },
+  ]
+  const startupOptions = [
+    { value: 'resume', label: t('settings.workspace.startupResume') },
+    { value: 'home', label: t('settings.workspace.startupHome') },
+  ]
+  const autosaveOptions = [
+    { value: '1s', label: t('settings.workspace.autosave1s') },
+    { value: '3s', label: t('settings.workspace.autosave3s') },
+    { value: 'blur', label: t('settings.workspace.autosaveBlur') },
+    { value: 'off', label: t('settings.workspace.autosaveOff') },
+  ]
   const [startupMode, setStartupMode] = useState<StartupMode>('resume')
   const [autoSwitchVideoChat, setAutoSwitchVideoChat] = useState(true)
   const [autoSave, setAutoSave] = useState<'1s' | '3s' | 'blur' | 'off'>('1s')

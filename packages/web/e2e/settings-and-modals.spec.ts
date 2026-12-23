@@ -3,7 +3,7 @@ import { copyFile, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { expect, test } from './fixtures.ts'
+import { expect, openSettings, test } from './fixtures.ts'
 import { startServer } from './server.ts'
 
 const exec = promisify(execFile)
@@ -47,9 +47,11 @@ test.describe('UI revision regressions', () => {
     await server.write('a.md', 'alpha')
     await server.write('b.md', 'beta')
     await page.reload()
+    const split = page.getByRole('main').getByRole('button', { name: '拆分编辑器' })
     await page.getByRole('treeitem', { name: 'a.md' }).click()
+    await split.click()
+    // The new group is empty and focused, so the next file opens there.
     await page.getByRole('treeitem', { name: 'b.md' }).click()
-    await page.getByRole('banner').getByRole('button', { name: '拆分编辑器' }).click()
     await page.getByRole('region', { name: '编辑器分栏 2' }).getByRole('textbox', { name: '编辑器：b.md' }).click()
     const divider = page.getByRole('separator', { name: '调整编辑器分栏比例' })
     await divider.press('ArrowLeft')
@@ -63,8 +65,8 @@ test.describe('UI revision regressions', () => {
     await expect(page.getByRole('separator', { name: '调整编辑器分栏比例' })).toHaveAttribute('aria-valuenow', '0.48')
 
     // Unsplit and re-split to verify arbitrary runtime ID (3) still serializes as index 1.
-    await page.getByRole('banner').getByRole('button', { name: '合并编辑器分栏' }).click()
-    await page.getByRole('banner').getByRole('button', { name: '拆分编辑器' }).click()
+    await page.getByRole('main').getByRole('button', { name: '合并编辑器分栏' }).click()
+    await split.click()
     await page.waitForTimeout(700)
     await page.reload()
     await expect(page.getByRole('region', { name: /编辑器分栏/ })).toHaveCount(2)
@@ -72,7 +74,7 @@ test.describe('UI revision regressions', () => {
   })
 
   test('renders exactly one visible SettingsNav at 899, 600, and 390px', async ({ app: page }) => {
-    await page.getByRole('navigation', { name: '活动栏' }).getByRole('button', { name: '设置' }).click()
+    await openSettings(page)
     for (const [w, h] of [[899, 800], [600, 800], [390, 844]] as const) {
       await page.setViewportSize({ width: w, height: h })
       const navCount = await page.locator('[data-testid="settings-nav-bar"]:visible, [data-testid="settings-nav-side"]:visible').count()
@@ -83,8 +85,12 @@ test.describe('UI revision regressions', () => {
   test('keeps ImportDialog visible and interactive across 1440 -> 390 -> 1440 resize', async ({ app: page, server }) => {
     await copyFile(clip, join(server.dir, 'lesson.mp4'))
     await page.reload()
-    await page.getByRole('button', { name: '素材库' }).click()
-    await page.getByRole('button', { name: '导入素材' }).click()
+    const openImport = async () => {
+      await page.getByRole('tab', { name: '素材', exact: true }).click()
+      // An empty library offers a second button below the toolbar's.
+      await page.getByRole('button', { name: '导入素材' }).first().click()
+    }
+    await openImport()
     const dialog = page.getByRole('dialog', { name: '导入素材' })
     await expect(dialog).toBeVisible()
     await dialog.getByRole('checkbox', { name: /lesson\.mp4/ }).check()
@@ -95,17 +101,16 @@ test.describe('UI revision regressions', () => {
     await page.keyboard.press('Escape')
     await expect(dialog).toHaveCount(0)
     // Underlying page must remain clickable.
-    await page.getByRole('button', { name: '资源管理器' }).click()
+    await page.getByRole('button', { name: '展开侧栏' }).click()
+    await page.getByRole('tab', { name: '文件', exact: true }).click()
+    await expect(page.getByRole('treeitem', { name: 'lesson.mp4' })).toBeVisible()
     await page.setViewportSize({ width: 1440, height: 900 })
-    const libBtn = page.getByRole('button', { name: '素材库' })
-    await libBtn.click()
-    if (!(await page.getByRole('button', { name: '导入素材' }).isVisible())) await libBtn.click()
-    await page.getByRole('button', { name: '导入素材' }).click()
+    await openImport()
     await expect(dialog).toBeVisible()
   })
 
   test('Select supports keyboard navigation and returns focus to trigger on Escape', async ({ app: page }) => {
-    await page.getByRole('navigation', { name: '活动栏' }).getByRole('button', { name: '设置' }).click()
+    await openSettings(page)
     const trigger = page.getByTestId('agent-driver-select')
     await trigger.focus()
     await page.keyboard.press('ArrowDown')
@@ -143,33 +148,29 @@ test.describe('UI revision regressions', () => {
 
     // Single Ctrl+Z must undo ONLY the second insert (0:01), keeping 0:05!
     await content.click()
-    await page.keyboard.press('Control+z')
+    await page.keyboard.press('ControlOrMeta+z')
     await expect(content).toContainText('0:05')
     await expect(content).not.toContainText('0:01')
   })
 
-  test('opens Settings without error toast when backend lacks global model listing and links C4 to C3 diagnostics', async ({ page }) => {
+  test('opens model roles without an error when the backend lacks global model listing', async ({ page }) => {
     const srv = await startServer({ 'welcome.md': '# hi\n' }, { noWorkbench: true })
     try {
       await page.goto(srv.url)
       await expect(page.getByRole('tree', { name: '工作区文件' })).toBeVisible()
-      await page.getByRole('navigation', { name: '活动栏' }).getByRole('button', { name: '设置' }).click()
-      await page.getByRole('button', { name: '模型角色' }).click()
-      await expect(page.getByTestId('role-status-vision')).toHaveText('未就绪')
-      await expect(page.getByTestId('roles-task-footer')).toContainText('尚未通过无工具执行验证')
+      const settings = await openSettings(page, '模型角色')
+      // Candidates come from the current session instead.
+      await settings.getByTestId('role-select-vision').click()
+      await expect(page.getByRole('listbox', { name: '视觉理解' }).getByRole('option', { name: /Mock Large/ })).toBeVisible()
+      await page.keyboard.press('Escape')
+      await expect(settings.getByTestId('current-session-model-row')).toContainText('Mock Large')
       await expect(page.getByRole('alert')).toHaveCount(0)
-
-      // Clicking 查看诊断 navigates straight to AI 后端 with diagnostics expanded.
-      await page.getByTestId('roles-open-diagnostics').click()
-      await expect(page.getByTestId('backend-diagnostics-panel')).toBeVisible()
-      await expect(page.getByTestId('isolation-detail-flags')).toBeVisible()
-      await expect(page.getByTestId('run-learning-verify')).toBeVisible()
     } finally {
       await srv.stop()
     }
   })
 
-  test('renders compact C1 no-subtitle bar without duplicate preprocess button, removes context-pack UI, and opens note-draft modal', async ({ app: page, server }) => {
+  test('renders compact C1 no-subtitle bar without duplicate preprocess button, removes context-pack UI, and opens the note generation dialog', async ({ app: page, server }) => {
     await copyFile(clip, join(server.dir, 'nosub.mp4'))
     await page.reload()
     await page.getByRole('treeitem', { name: 'nosub.mp4' }).click()
@@ -186,23 +187,24 @@ test.describe('UI revision regressions', () => {
     // architecture-1221 explicitly removed the standalone context-pack button.
     await expect(page.getByTestId('open-context-pack')).toHaveCount(0)
 
-    // Note generation modal opens and honestly shows blocked reason when driver is unverified.
-    await page.getByTestId('open-note-draft').click()
-    const ndDialog = page.getByTestId('note-generate-dialog')
-    await expect(ndDialog).toBeVisible()
-    await page.getByTestId('note-gen-preview-btn').click()
-    await expect(page.getByTestId('note-plan-blocked')).toBeVisible()
+    // Generation needs a verified driver: the dialog says why it cannot start and stays open.
+    await page.getByRole('treeitem', { name: 'welcome.md' }).click()
+    await page.getByTestId('doc-more-btn').click()
+    await page.getByRole('menuitem', { name: 'AI 生成笔记…' }).click()
+    const generate = page.getByTestId('note-generate-modal')
+    await expect(generate).toBeVisible()
+    await generate.getByRole('button', { name: /^开始生成/ }).click()
+    await expect(generate.getByRole('alert')).toBeVisible()
     await page.keyboard.press('Escape')
-    await expect(ndDialog).toHaveCount(0)
+    await expect(generate).toHaveCount(0)
   })
 
   test('loads and edits learning presets via Folio LearningService even when backend has no _wb', async ({ page }) => {
     const srv = await startServer({ 'welcome.md': '# hi\n' }, { noWorkbench: true })
     try {
       await page.goto(srv.url)
-      await page.getByRole('button', { name: '预设' }).click()
-      await expect(page.getByRole('button', { name: /编辑预设/ }).first()).toBeVisible()
-      await page.getByRole('button', { name: /编辑预设/ }).first().click()
+      const settings = await openSettings(page, '提示词预设')
+      await settings.getByRole('button', { name: /编辑预设/ }).first().click()
       await expect(page.getByTestId('preset-editor')).toBeVisible()
     } finally {
       await srv.stop()

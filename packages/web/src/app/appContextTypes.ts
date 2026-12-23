@@ -1,3 +1,4 @@
+import type { Locale } from '../i18n/index.ts'
 import type { Dispatch } from 'react'
 import type { FileHistoryEntry, NoteJobSnapshot } from '@folio/protocol'
 import type { Anchor, CompletionSettings } from '@folio/shared'
@@ -148,4 +149,6 @@ export interface AppContextValue {
   canGoForward: boolean
   goBack(): void
   goForward(): void
+  /** Part of the value so that switching the language re-renders everything that reads the context. */
+  locale: Locale
 }

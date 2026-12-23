@@ -1,6 +1,6 @@
 import { expect, test } from './fixtures.ts'
 
-test('C5 start page navigation, search, filter, pin, and Agent draft preservation', async ({ app: page, server, problems }) => {
+test('C5 start page navigation, search, filter, pin, and Agent draft preservation', async ({ app: page, problems }) => {
   // Open welcome.md and type an unsent draft in Agent panel first.
   await page.getByRole('treeitem', { name: 'welcome.md' }).click()
   const agent = page.getByRole('complementary', { name: 'Agent' })
@@ -43,9 +43,9 @@ test('N0-N6 note sources drawer, history restore, and independent generation man
   await page.getByRole('treeitem', { name: 'welcome.md' }).click()
   const editor = page.getByRole('textbox', { name: '编辑器：welcome.md' })
   await editor.click()
-  await page.keyboard.press('Control+End')
+  await page.keyboard.press('ControlOrMeta+End')
   await page.keyboard.type('\n版本二内容\n')
-  await page.keyboard.press('Control+s')
+  await page.keyboard.press('ControlOrMeta+s')
   await expect.poll(() => server.read('welcome.md')).toContain('版本二内容')
 
   // Open Sources / History drawer.

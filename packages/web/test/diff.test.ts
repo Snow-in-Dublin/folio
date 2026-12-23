@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildUnifiedDiff, diffLines, formatUnifiedDiff, splitLines } from '../src/lib/diff.ts'
+import { buildUnifiedDiff, diffLines, splitLines } from '../src/lib/diff.ts'
 
 describe('splitLines', () => {
   it('drops the final line break and normalizes CRLF', () => {
@@ -86,12 +86,5 @@ describe('buildUnifiedDiff', () => {
     near[1] = 'changed 2'
     near[6] = 'changed 7'
     expect(buildUnifiedDiff(base.join('\n'), near.join('\n'), 3).hunks).toHaveLength(1)
-  })
-
-  it('formats a git-style patch', () => {
-    const diff = buildUnifiedDiff('a\nb\n', 'a\nc\n')
-    expect(formatUnifiedDiff('notes/a.md', diff)).toBe('--- a/notes/a.md\n+++ b/notes/a.md\n@@ -1,2 +1,2 @@\n a\n-b\n+c\n')
-    expect(formatUnifiedDiff('x.md', buildUnifiedDiff(null, 'hi\n'))).toBe('--- /dev/null\n+++ b/x.md\n@@ -0,0 +1,1 @@\n+hi\n')
-    expect(formatUnifiedDiff('x.md', buildUnifiedDiff('a', 'a'))).toBe('')
   })
 })

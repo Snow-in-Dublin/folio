@@ -6,11 +6,6 @@ import { Icon } from '../ui/Icon.tsx'
 import { IconButton } from '../ui/IconButton.tsx'
 import styles from './TitleBar.module.css'
 
-/** Name shown in the status pill: the backend's title, else its name. */
-export function backendDisplayName(backend: BackendState | null): string {
-  return backend?.agentInfo?.title ?? backend?.agentInfo?.name ?? t('backend.unnamed')
-}
-
 const STATE_KEYS: Record<BackendState['status'], MessageKey> = {
   running: 'backend.state.running',
   starting: 'backend.state.starting',

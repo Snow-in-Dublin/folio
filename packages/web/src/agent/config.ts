@@ -105,10 +105,3 @@ export function currentModelName(options: readonly ConfigOption[]): string | und
   return select?.choices.find(c => c.value === select.currentValue)?.name
 }
 
-/**
- * Reports image capability from explicit capability flags rather than guessing
- * from `description === 'image'`. Falls back to optional explicit `regionScreenshot`.
- */
-export function modelAcceptsImage(_options: readonly ConfigOption[], regionScreenshot?: boolean): boolean {
-  return regionScreenshot === true
-}

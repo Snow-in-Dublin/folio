@@ -3,7 +3,7 @@ import { copyFile, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { expect, test } from './fixtures.ts'
+import { expect, openSettings, test } from './fixtures.ts'
 
 const exec = promisify(execFile)
 
@@ -82,7 +82,8 @@ test.describe('architecture-1221 R0–R7 flows', () => {
     await expect(history).toContainText('alpha.mp4')
     await expect(history).toContainText('beta.mp4')
     await expect(history).toContainText('有草稿')
-    await history.getByRole('button', { name: '返回对话' }).click()
+    await page.getByRole('button', { name: '返回对话' }).click()
+    await expect(history).toHaveCount(0)
 
     expect(problems).toEqual([])
   })
@@ -108,7 +109,7 @@ test.describe('architecture-1221 R0–R7 flows', () => {
     await expect(composer).toHaveValue('看看 @notes/guide.md ')
 
     // Ctrl+Shift+F opens full-workspace search panel and finds needle.
-    await page.keyboard.press('Control+Shift+f')
+    await page.keyboard.press('ControlOrMeta+Shift+f')
     const searchPanel = page.getByTestId('workspace-search-panel')
     await expect(searchPanel).toBeVisible()
     await searchPanel.getByTestId('workspace-search-input').fill('FolioSearchNeedle')
@@ -119,7 +120,8 @@ test.describe('architecture-1221 R0–R7 flows', () => {
 
   test('narrow settings keeps rowMeta uncollapsed (390px E10)', async ({ app: page, problems }) => {
     await page.setViewportSize({ width: 390, height: 844 })
-    await page.getByRole('navigation', { name: '活动栏' }).getByRole('button', { name: '设置' }).click()
+    await expect(page.getByRole('button', { name: '展开侧栏' })).toBeVisible()
+    await openSettings(page)
     await page.getByTestId('settings-nav-bar').getByRole('combobox').click()
     await page.getByRole('option', { name: '工作区' }).click()
     const metaBox = await page.locator('#settings-workspace [class*="rowMeta"]').first().boundingBox()

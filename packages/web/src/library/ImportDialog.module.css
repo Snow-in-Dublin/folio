@@ -75,8 +75,6 @@
   color: var(--text-primary);
 }
 
-.storageInline,
-.hint,
 .count {
   margin: 0;
   color: var(--text-supporting);
@@ -227,17 +225,6 @@
   justify-content: center;
   padding: var(--space-2);
   border-top: 1px solid var(--border-subtle);
-}
-
-.untrustedNotice {
-  margin: var(--space-3) 0 0;
-  padding: var(--space-1-5) var(--space-2);
-  border-radius: var(--radius);
-  border: 1px solid var(--border-default);
-  background: var(--bg-input);
-  color: var(--status-warning);
-  font-size: var(--fs-small);
-  line-height: var(--lh-small);
 }
 
 .field,

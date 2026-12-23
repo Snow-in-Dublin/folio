@@ -5,69 +5,6 @@
   flex: 1;
 }
 
-.utilityBar {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 2px;
-  padding: var(--space-1) var(--space-1-5) var(--space-1) var(--space-2);
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.filterBar {
-  display: flex;
-  flex: 1;
-  min-width: 0;
-  align-items: center;
-  gap: var(--space-1);
-  height: 24px;
-  padding: 0 var(--space-1-5);
-  background: var(--bg-input);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius);
-}
-
-.filterBar:focus-within {
-  border-color: var(--accent-default);
-}
-
-.filterIcon {
-  flex: none;
-  color: var(--text-supporting);
-}
-
-.filterInput {
-  flex: 1;
-  min-width: 0;
-  height: 100%;
-  border: 0;
-  outline: none;
-  box-shadow: none;
-  background: transparent;
-  color: var(--text-primary);
-  font-size: var(--fs-small);
-}
-
-.filterInput:focus-visible {
-  outline: none;
-  border-color: transparent;
-  box-shadow: none;
-}
-
-.filterClose {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-  padding: 2px;
-  color: var(--text-secondary);
-  cursor: pointer;
-}
-
-.filterClose:hover {
-  color: var(--text-primary);
-}
-
 .scroll {
   flex: 1;
   min-height: 0;

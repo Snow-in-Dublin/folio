@@ -6,7 +6,8 @@ import type { Anchor } from '@folio/shared'
 import { formatTimestamp, parseTimestamp } from '@folio/shared'
 import { parseAnchorHref } from '../lib/anchors.ts'
 import { t } from '../i18n/index.ts'
-import { remarkMath, renderMathToHtml } from '../editor/math.ts'
+import { remarkMath } from '../editor/math.ts'
+import { MathView } from '../editor/MathView.tsx'
 import { FolioWidgetFrame } from '../widget/FolioWidgetFrame.tsx'
 import { AnchorChip } from './AnchorChip.tsx'
 import styles from './MarkdownText.module.css'
@@ -148,7 +149,7 @@ export function MarkdownText({ text, onOpenAnchor, citationMaterial, streaming =
             const latex = (rest as Record<string, unknown>)['data-math']
             if (typeof latex === 'string') {
               const display = (rest as Record<string, unknown>)['data-display'] === '1'
-              return <span dangerouslySetInnerHTML={{ __html: renderMathToHtml(latex, display) }} />
+              return <MathView latex={latex} display={display} />
             }
             return <span {...rest}>{children}</span>
           },

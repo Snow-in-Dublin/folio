@@ -261,12 +261,12 @@ export function AgentPanel() {
     }
   }, [activeFolioPreset, backendPreset, client, connection])
 
-  const copy = (text: string) => {
+  const copy = useCallback((text: string) => {
     return navigator.clipboard.writeText(text).then(
       () => true,
       () => { toast(t('agent.copyFailed'), 'error'); return false },
     )
-  }
+  }, [toast])
 
   const restartBackend = (): void => {
     client.request('backend/restart', {}).catch((error: unknown) => toast(describeError(error), 'error'))

@@ -124,9 +124,9 @@ describe('DocumentStore', { tags: ['r1-a'] }, () => {
     expect(store.save('a.md')).toBe(manual)
     const allowed = saveDirtyNotes(store)
     buffer = 'first and second'
-    expect(await allowed).toBe(false)
+    expect((await allowed).ok).toBe(false)
     expect(disk.writes).toHaveLength(1)
-    expect(await saveDirtyNotes(store)).toBe(true)
+    expect((await saveDirtyNotes(store)).ok).toBe(true)
     expect(disk.files.get('a.md')?.content).toBe(buffer)
   })
 

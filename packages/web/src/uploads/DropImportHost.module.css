@@ -22,16 +22,6 @@
   box-shadow: var(--shadow-popover);
 }
 
-.modalBackdrop {
-  position: fixed;
-  inset: 0;
-  z-index: var(--z-overlay);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--media-outline);
-}
-
 .modal {
   width: min(440px, calc(100vw - 32px));
   margin: auto;

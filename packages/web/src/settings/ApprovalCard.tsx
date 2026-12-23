@@ -1,6 +1,6 @@
 import { DEFAULT_TOOL_POLICY } from '@folio/protocol'
 import type { ToolAction, ToolPolicy } from '@folio/protocol'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useApp } from '../app/AppContext.tsx'
 import { t, useLocale } from '../i18n/index.ts'
 import type { MessageKey } from '../i18n/index.ts'
@@ -58,11 +58,8 @@ const ACTION_OPTIONS: readonly SegmentOption<ToolAction>[] = [
 
 /** Roving-tabindex radiogroup: single Tab stop per row, ArrowLeft/ArrowRight switches and focuses. */
 export function PolicySegments({ tool, action, onChange, busy }: { tool: string; action: ToolAction; onChange: (next: ToolAction) => void; busy: boolean }) {
-  const locale = useLocale()
-  const options = useMemo(
-    () => ACTION_OPTIONS.map(option => ({ ...option, label: t(option.label as MessageKey) })),
-    [locale],
-  )
+  useLocale()
+  const options = ACTION_OPTIONS.map(option => ({ ...option, label: t(option.label as MessageKey) }))
   return (
     <SegmentedControl
       ariaLabel={t('approval.groupLabel', { tool })}
@@ -77,7 +74,7 @@ export function PolicySegments({ tool, action, onChange, busy }: { tool: string;
 type RowSaveState = 'saving' | 'saved' | 'rollback'
 
 export function ApprovalCard({ selected }: { selected: boolean }) {
-  const locale = useLocale()
+  useLocale()
   const { client, toast, connection } = useApp()
   const [policy, setPolicy] = useState<ToolPolicy>({ ...DEFAULT_TOOL_POLICY })
   const [userPolicy, setUserPolicy] = useState<Partial<ToolPolicy>>({})
@@ -124,16 +121,14 @@ export function ApprovalCard({ selected }: { selected: boolean }) {
     )
   }
 
-  const tools = useMemo(() => {
-    const needle = query.trim().toLowerCase()
-    return Object.entries(DEFAULT_TOOL_POLICY).filter(([name]) => {
-      if (name === '*' || name.startsWith('mcp__folio__') || UNREGISTERED_TOOLS.has(name)) return false
-      if (needle === '') return true
-      const label = TOOL_LABEL_KEYS[name] === undefined ? '' : t(TOOL_LABEL_KEYS[name]).toLowerCase()
-      const desc = TOOL_DESCRIPTIONS[name] === undefined ? '' : t(TOOL_DESCRIPTIONS[name]).toLowerCase()
-      return name.toLowerCase().includes(needle) || desc.includes(needle) || label.includes(needle)
-    })
-  }, [locale, query])
+  const needle = query.trim().toLowerCase()
+  const tools = Object.entries(DEFAULT_TOOL_POLICY).filter(([name]) => {
+    if (name === '*' || name.startsWith('mcp__folio__') || UNREGISTERED_TOOLS.has(name)) return false
+    if (needle === '') return true
+    const label = TOOL_LABEL_KEYS[name] === undefined ? '' : t(TOOL_LABEL_KEYS[name]).toLowerCase()
+    const desc = TOOL_DESCRIPTIONS[name] === undefined ? '' : t(TOOL_DESCRIPTIONS[name]).toLowerCase()
+    return name.toLowerCase().includes(needle) || desc.includes(needle) || label.includes(needle)
+  })
 
   const workbench = tools.filter(([name]) => name.startsWith('folio_'))
   const backend = tools.filter(([name]) => !name.startsWith('folio_'))

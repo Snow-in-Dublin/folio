@@ -203,7 +203,7 @@ export function StartPage({
     } finally {
       if (seq === reloadSeqRef.current) setLoadingMoreWs(false)
     }
-  }, [client, connection, loadingMoreWs, reload, sortOrder, toast])
+  }, [client, connection, loadingMoreWs, reload, sortOrder, toast, wsNextCursor])
 
   useEffect(() => () => { reloadSeqRef.current += 1 }, [])
 
@@ -258,15 +258,15 @@ export function StartPage({
     return workspaces.filter(ws => `${ws.displayName}/${ws.canonicalPath}`.replaceAll('\\', '/').toLowerCase().includes(normalizedQuery))
   }, [workspaces, normalizedQuery])
 
-  const scopeOptions = useMemo<SelectOptionItem[]>(() => [
+  const scopeOptions: SelectOptionItem[] = [
     { value: '', label: t('start.allScope') },
     ...workspaces.map(ws => ({ value: ws.workspaceId, label: ws.displayName })),
-  ], [workspaces, locale])
+  ]
 
-  const sortOptions = useMemo<SelectOptionItem[]>(() => [
+  const sortOptions: SelectOptionItem[] = [
     { value: 'recent', label: t('start.sortRecent') },
     { value: 'name', label: t('start.sortName') },
-  ], [locale])
+  ]
 
   const runEdit = async (payload: Parameters<typeof client.request<'history/update'>>[1], okText?: string): Promise<void> => {
     try {

@@ -11,6 +11,7 @@ import { AgentPopover } from './AgentPopover.tsx'
 import { detectMentionTrigger, detectSlashTrigger, insertMention, reconcileMentions } from './mentions.ts'
 import type { MentionTrigger } from './mentions.ts'
 import styles from './Composer.module.css'
+import { formatKeys } from '../lib/keys.ts'
 
 export interface SlashCommandItem {
   readonly id: string
@@ -417,7 +418,7 @@ export function Composer({
                     <span className={styles['mentionPath']}>{cmd.description}</span>
                   )}
                 </span>
-                {cmd.shortcut !== undefined && <span className={styles['mentionHint']}>{cmd.shortcut}</span>}
+                {cmd.shortcut !== undefined && <span className={styles['mentionHint']}>{formatKeys(cmd.shortcut)}</span>}
               </button>
             ))}
             {filteredSlash.length === 0 && (

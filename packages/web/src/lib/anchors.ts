@@ -11,7 +11,6 @@ const LOCALE_ANCHOR_LABELS: AnchorLabels = {
 export type AnchorIconName = 'play' | 'book'
 
 /** Where an anchor opens: time anchors in the player, page/CFI anchors in the reader. */
-export type AnchorTarget = 'player' | 'reader'
 
 /** File-path anchor (`folio://file?path=<path>#page=<n>` or `#section=<sec>`) for unregistered workspace files. */
 export type FileAnchor =
@@ -52,19 +51,6 @@ export function parseFileAnchorHref(href: unknown): FileAnchor | undefined {
     }
   }
   return undefined
-}
-
-/** Formats a `FileAnchor` back into a `folio://file?path=...#...` URI. */
-export function formatFileAnchorHref(anchor: FileAnchor): string {
-  const base = `folio://file?path=${encodeURIComponent(anchor.path)}`
-  if (anchor.kind === 'page') {
-    return `${base}#page=${Math.max(1, Math.round(anchor.page))}`
-  }
-  return `${base}#section=${encodeURIComponent(anchor.section)}`
-}
-
-export function anchorTarget(anchor: Anchor): AnchorTarget {
-  return anchor.kind === 'time' ? 'player' : 'reader'
 }
 
 export function anchorIcon(anchor: Anchor): AnchorIconName {

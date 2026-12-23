@@ -19,6 +19,8 @@ interface JsonRpcRequest {
 interface SessionRecord {
   readonly id: string
   readonly cwd: string
+  /** Folio's own MCP server, as handed over in `session/new`. */
+  readonly mcp: McpHttpServer | undefined
   preset: string
   model: string
   reasoningEffort: string
@@ -31,6 +33,12 @@ interface SessionRecord {
     agentMessageId: string
     agentText: string
   }>
+}
+
+interface McpHttpServer {
+  type?: string
+  url: string
+  headers?: Array<{ name: string; value: string }>
 }
 
 const argv = new Set(process.argv.slice(2))
@@ -177,6 +185,27 @@ function extractPromptText(prompt: unknown): string {
   return parts.join('\n').trim()
 }
 
+/** Calls one of Folio's MCP tools the way a real agent does and returns the text of the result. */
+async function callFolioTool(session: SessionRecord, name: string, args: Record<string, unknown>): Promise<string> {
+  if (session.mcp === undefined) throw new Error('session/new carried no MCP server')
+  const response = await fetch(session.mcp.url, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      accept: 'application/json, text/event-stream',
+      ...Object.fromEntries((session.mcp.headers ?? []).map(h => [h.name, h.value])),
+    },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+  })
+  const body = await response.text()
+  const json = body.startsWith('{') ? body : body.split('\n').find(line => line.startsWith('data:'))?.slice('data:'.length)
+  if (json === undefined) throw new Error(`${name}: HTTP ${response.status} ${body.slice(0, 200)}`)
+  const message = JSON.parse(json) as { result?: { isError?: boolean; content?: Array<{ text?: string }> }; error?: { message: string } }
+  const text = message.result?.content?.map(c => c.text ?? '').join('') ?? message.error?.message ?? ''
+  if (message.error !== undefined || message.result?.isError === true) throw new Error(`${name}: ${text}`)
+  return text
+}
+
 function includesAny(text: string, words: readonly string[]): boolean {
   const lower = text.toLowerCase()
   return words.some(w => lower.includes(w))
@@ -215,7 +244,13 @@ async function runTurn(session: SessionRecord, userMessageId: string, userText: 
   }
 
   const head = `[${presetName} · ${modelName}] Searching workspace for "${userText.slice(0, 60)}". `
-  const tail = `Mock answer: The key step is at [12:30](folio://m/${DEMO_VIDEO_ID}?t=750), and the definition is on [第 42 页](folio://m/${DEMO_BOOK_ID}?page=42).`
+  const formula = includesAny(userText, ['formula', '公式']) ? '\n\nEnergy is $E = mc^2$.\n\n$$\n\\int_0^1 x^2 dx = \\frac{1}{3}\n$$\n' : ''
+  let opening = ''
+  if (includesAny(userText, ['where am i'])) {
+    const reader = JSON.parse(await callFolioTool(session, 'folio_reader_state', {}).then(text => (text.startsWith('{') ? text : '{}'))) as { file?: string }
+    opening = reader.file ? `You have ${reader.file} open. ` : 'No file is open. '
+  }
+  const tail = `${opening}Mock answer: The key step is at [12:30](folio://m/${DEMO_VIDEO_ID}?t=750), and the definition is on [第 42 页](folio://m/${DEMO_BOOK_ID}?page=42).${formula}`
 
   emitUpdate(session.id, {
     sessionUpdate: 'agent_message_chunk',
@@ -244,7 +279,10 @@ async function runTurn(session: SessionRecord, userMessageId: string, userText: 
     rawOutput: { matches: 2 },
   })
 
-  if (!session.cancelled && includesAny(userText, ['edit', 'modify', '修改'])) {
+  if (!session.cancelled && includesAny(userText, ['propose', '提议'])) {
+    const current = await readFile(join(session.cwd, 'mock-note.md'), 'utf8')
+    await callFolioTool(session, 'folio_propose_note_edit', { path: 'mock-note.md', newText: `${current}\nProposed line.\n` })
+  } else if (!session.cancelled && includesAny(userText, ['edit', 'modify', '修改'])) {
     await proposeEdit(session, turn)
   }
 
@@ -272,6 +310,34 @@ async function runTurn(session: SessionRecord, userMessageId: string, userText: 
   emitUpdate(session.id, { sessionUpdate: 'state_update', state: 'idle', stopReason })
 }
 
+/** Same shape as codex-acp: structured changes plus a Git patch with absolute paths and one hunk. */
+function codexDiff(path: string, oldText: string | null, newText: string): Record<string, unknown> {
+  const before = oldText === null ? [] : oldText.split('\n').slice(0, -1)
+  const after = newText.split('\n').slice(0, -1)
+  let start = 0
+  while (start < before.length && start < after.length && before[start] === after[start]) start++
+  let end = 0
+  while (end < before.length - start && end < after.length - start && before.at(-1 - end) === after.at(-1 - end)) end++
+  const line = (sign: string) => (text: string) => `${sign}${text}`
+  const text = [
+    `diff --git ${path} ${path}`,
+    ...(oldText === null ? ['new file mode 100644', '--- /dev/null'] : [`--- ${path}`]),
+    `+++ ${path}`,
+    `@@ -${before.length === 0 ? 0 : 1},${before.length} +1,${after.length} @@`,
+    ...before.slice(0, start).map(line(' ')),
+    ...before.slice(start, before.length - end).map(line('-')),
+    ...after.slice(start, after.length - end).map(line('+')),
+    ...before.slice(before.length - end).map(line(' ')),
+    '',
+  ].join('\n')
+  return {
+    type: 'diff',
+    changes: [{ operation: oldText === null ? 'add' : 'modify', path }],
+    patch: { format: 'git_patch', text },
+    _meta: { kind: oldText === null ? 'add' : 'update' },
+  }
+}
+
 async function proposeEdit(session: SessionRecord, turn: number): Promise<void> {
   const filePath = join(session.cwd, 'mock-note.md')
   const newText = '# Mock note\n\nNew line from the mock backend.\n'
@@ -283,7 +349,7 @@ async function proposeEdit(session: SessionRecord, turn: number): Promise<void> 
     })
   }
   const toolCallId = `call-${session.id}-${turn}-edit`
-  const diff = { type: 'diff', path: filePath, oldText, newText }
+  const diff = codexDiff(filePath, oldText, newText)
   const toolCall = {
     toolCallId,
     name: 'edit',
@@ -316,7 +382,20 @@ async function proposeEdit(session: SessionRecord, turn: number): Promise<void> 
 
   emitUpdate(session.id, { sessionUpdate: 'state_update', state: 'running' })
   if (allowed && APPLY_EDITS) {
-    await writeFile(filePath, newText, 'utf8')
+    const latest = await readFile(filePath, 'utf8').catch(() => null)
+    if (latest === oldText) {
+      await writeFile(filePath, newText, 'utf8')
+    } else {
+      // A patch made for older content does not apply; ask for a fresh review instead.
+      allowed = false
+      emitUpdate(session.id, {
+        sessionUpdate: 'notice',
+        severity: 'warning',
+        title: '目标文件已变化',
+        description: '没有写入，请重新审批',
+        _meta: { folio: { staleApproval: 'mock-note.md' } },
+      })
+    }
   }
   emitUpdate(session.id, {
     sessionUpdate: 'tool_call_update',
@@ -368,6 +447,7 @@ async function handleRequest(id: number | string, method: string, params: Record
       const session: SessionRecord = {
         id: sessionId,
         cwd,
+        mcp: (Array.isArray(params['mcpServers']) ? (params['mcpServers'] as McpHttpServer[]) : []).find(s => s.type === 'http'),
         preset: 'tutor',
         model: MODEL_FIXTURES[0]!.id,
         reasoningEffort: 'auto',

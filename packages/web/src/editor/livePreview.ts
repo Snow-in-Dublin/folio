@@ -635,6 +635,8 @@ export class MathWidget extends WidgetType {
         const pos = view.posAtDOM(dom)
         const openMath = view.state.facet(mathOpener)
         if (!event.altKey && openMath !== undefined) {
+          // The host closes the formula editor on any mousedown outside it, including this one.
+          event.stopPropagation()
           openMath(pos, this.latex, this.display)
           return
         }

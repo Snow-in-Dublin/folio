@@ -1,7 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { t, useLocale } from '../i18n/index.ts'
-import { describeError } from '../lib/errors.ts'
 import { useConfirm } from '../ui/Confirm.tsx'
 import styles from './WorkspaceMenu.module.css'
 
@@ -17,7 +16,7 @@ interface Props {
   error?: string
   onOpen(path: string): void
   onForget(path: string): void
-  onRevokeTrust?(path: string): void
+  onRevokeTrust(path: string): void
   onBrowse(): void
   onClose(): void
 }
@@ -68,7 +67,6 @@ export function WorkspaceMenu({ recent, error, onOpen, onForget, onRevokeTrust, 
   }
 
   const handleRevokeTrust = async (folder: RecentFolder): Promise<void> => {
-    if (onRevokeTrust === undefined) return
     const choice = await confirm({
       title: t('ws2.menu.revokeTrustTitle', { name: folder.name }),
       message: t('ws2.menu.revokeTrustMessage'),
@@ -125,6 +123,16 @@ export function WorkspaceMenu({ recent, error, onOpen, onForget, onRevokeTrust, 
                   <span className={styles['path']}>{folder.path}</span>
                 </button>
                 <div className={styles['metaActions']}>
+                  {folder.trusted && (
+                    <button
+                      type="button"
+                      className={styles['action']}
+                      title={t('workspace.revokeTrustTitle')}
+                      onClick={() => void handleRevokeTrust(folder)}
+                    >
+                      {t('workspace.revokeTrust')}
+                    </button>
+                  )}
                   <button
                     type="button"
                     className={styles['forget']}
@@ -155,8 +163,4 @@ export function WorkspaceMenu({ recent, error, onOpen, onForget, onRevokeTrust, 
       )}
     </>
   )
-}
-
-export function workspaceError(error: unknown): string {
-  return describeError(error)
 }

@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react'
 import { zhCN, zhCNEditorPhrases } from './zh-CN.ts'
 import { enUS, enUSEditorPhrases } from './en-US.ts'
+import { formatKeys, IS_MAC } from '../lib/keys.ts'
 
 export type Locale = 'zh-CN' | 'en-US'
 export type MessageKey = keyof typeof zhCN
@@ -9,9 +10,15 @@ export type MessageVars = Record<string, string | number>
 
 const LOCALE_STORAGE_KEY = 'folio:locale'
 
+/** Messages spell shortcuts as `Ctrl+S`; macOS gets its own symbols. */
+function forPlatform(source: Messages): Messages {
+  if (!IS_MAC) return source
+  return Object.fromEntries(Object.entries(source).map(([key, text]) => [key, formatKeys(text)])) as Messages
+}
+
 const LOCALES: Record<Locale, Messages> = {
-  'zh-CN': zhCN,
-  'en-US': enUS,
+  'zh-CN': forPlatform(zhCN),
+  'en-US': forPlatform(enUS),
 }
 
 export function detectBrowserLocale(languages?: readonly string[] | string | null): Locale {

@@ -1,4 +1,4 @@
-import { createContext, useMemo } from 'react'
+import { createContext } from 'react'
 import { t, useLocale } from '../i18n/index.ts'
 import type { MessageKey } from '../i18n/index.ts'
 import { useStore } from 'zustand'
@@ -8,7 +8,6 @@ import type { SettingsSection } from '../state/settingsNav.ts'
 import { Icon } from '../ui/Icon.tsx'
 import type { IconName } from '../ui/Icon.tsx'
 import { Select } from '../ui/Select.tsx'
-import type { SelectOptionItem } from '../ui/Select.tsx'
 import { cx } from '../ui/cx.ts'
 import styles from './SettingsNav.module.css'
 
@@ -33,17 +32,8 @@ function sectionLabel(section: SettingsSection): string {
 
 export function SettingsNav({ layout = 'side' }: { layout?: 'side' | 'bar' }) {
   const { app } = useApp()
-  const locale = useLocale()
+  useLocale()
   const selected = useStore(app.store, state => state.editor.settingsSection)
-
-  const barOptions = useMemo<SelectOptionItem[]>(
-    () =>
-      ACTIVE_SECTIONS.map(section => ({
-        value: section,
-        label: sectionLabel(section),
-      })),
-    [locale],
-  )
 
   if (layout === 'bar') {
     return (
@@ -54,7 +44,7 @@ export function SettingsNav({ layout = 'side' }: { layout?: 'side' | 'bar' }) {
             variant="field"
             ariaLabel={t('settings.navLabel')}
             value={selected}
-            options={barOptions}
+            options={ACTIVE_SECTIONS.map(section => ({ value: section, label: sectionLabel(section) }))}
             className={styles['sectionSelectWrap']}
             menuMinWidth={180}
             onChange={value => app.setSettingsSection(value as SettingsSection)}

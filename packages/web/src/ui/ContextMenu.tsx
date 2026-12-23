@@ -3,6 +3,7 @@ import type { KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { cx } from './cx.ts'
 import styles from './ContextMenu.module.css'
+import { formatKeys } from '../lib/keys.ts'
 
 export interface MenuItem {
   label: string
@@ -118,7 +119,7 @@ export function ContextMenu({ x, y, items, label, onClose }: ContextMenuProps) {
             <span className={styles['itemLabel']}>{item.label}</span>
             {item.shortcut !== undefined && (
               <kbd className={styles['shortcut']} aria-hidden="true">
-                {item.shortcut}
+                {formatKeys(item.shortcut)}
               </kbd>
             )}
           </div>

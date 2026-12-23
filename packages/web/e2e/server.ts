@@ -6,7 +6,8 @@ import { dirname, join } from 'node:path'
 
 const PACKAGES = join(import.meta.dirname, '..', '..')
 const SERVER_BIN = join(PACKAGES, 'server', 'src', 'bin.ts')
-const WEB_ROOT = join(PACKAGES, 'web', 'dist-e2e')
+/** `FOLIO_E2E_WEB_ROOT` points at another e2e build, so two checkouts of the UI can be tested side by side. */
+const WEB_ROOT = process.env['FOLIO_E2E_WEB_ROOT'] ?? join(PACKAGES, 'web', 'dist-e2e')
 const FAKE_BACKEND = join(import.meta.dirname, 'fixtures', 'fake-acp-backend.ts')
 
 function quoteCommandArg(arg: string): string {

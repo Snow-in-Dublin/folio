@@ -64,7 +64,7 @@ export function CompletionStatusPill({
   onSearchFiles,
   onOpenSettings,
 }: CompletionStatusPillProps) {
-  const locale = useLocale()
+  useLocale()
   const [open, setOpen] = useState(false)
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null)
   const [pickerOpen, setPickerOpen] = useState(false)
@@ -74,13 +74,10 @@ export function CompletionStatusPill({
   const pillRef = useRef<HTMLButtonElement>(null)
   const popoverRef = useRef<HTMLDivElement>(null)
 
-  const modeOptions = useMemo(
-    () => [
-      { value: 'auto' as const, label: t('completion.triggerAuto') },
-      { value: 'manual' as const, label: t('completion.triggerManual') },
-    ],
-    [locale],
-  )
+  const modeOptions = [
+    { value: 'auto' as const, label: t('completion.triggerAuto') },
+    { value: 'manual' as const, label: t('completion.triggerManual') },
+  ]
 
   const extraFilePaths = useMemo(() => new Set(extraFiles.map(f => f.path)), [extraFiles])
 

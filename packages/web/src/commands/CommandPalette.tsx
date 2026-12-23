@@ -1,4 +1,5 @@
 import { Icon } from '../ui/Icon.tsx'
+import { formatKeys } from '../lib/keys.ts'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { t } from '../i18n/index.ts'
@@ -259,7 +260,7 @@ export function CommandPalette({
               }
             }}
           />
-          <span className={styles['modePill']}>{mode === 'files' ? 'Ctrl+P' : 'Ctrl+Shift+P'}</span>
+          <span className={styles['modePill']}>{formatKeys(mode === 'files' ? 'Ctrl+P' : 'Ctrl+Shift+P')}</span>
         </div>
         <ul ref={listRef} id="command-palette-list" className={styles['list']} role="listbox">
           {rows.length === 0 ? (
@@ -296,7 +297,7 @@ export function CommandPalette({
                         {row.subtitle && <span className={styles['itemSub']}>{row.subtitle}</span>}
                       </span>
                     </span>
-                    {row.shortcut && <kbd className={styles['itemKbd']}>{row.shortcut}</kbd>}
+                    {row.shortcut && <kbd className={styles['itemKbd']}>{formatKeys(row.shortcut)}</kbd>}
                   </button>
                 </li>
               )

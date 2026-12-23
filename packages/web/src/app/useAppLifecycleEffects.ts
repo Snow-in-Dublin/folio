@@ -4,6 +4,7 @@ import { textHash } from '@folio/shared'
 import type { GatewayClient } from '../gateway/client.ts'
 import type { ConnectionState, WorkspaceStamp } from '../gateway/types.ts'
 import { t } from '../i18n/index.ts'
+import { isKey } from '../lib/keys.ts'
 import { fileKind } from '../lib/files.ts'
 import type { AppStore } from '../state/appStore.ts'
 import type { DocumentStore } from '../state/documents.ts'
@@ -144,7 +145,7 @@ export function useAppLifecycleEffects(params: AppLifecycleEffectsParams): void 
         event.preventDefault()
         setShellViewRaw('workbench')
         dispatchLayout({ type: 'showActivity', activity: 'search' })
-      } else if (key === 'b' && event.altKey && !event.shiftKey) {
+      } else if (isKey(event, 'b', 'KeyB') && event.altKey && !event.shiftKey) {
         event.preventDefault()
         dispatchLayout({ type: 'toggleAgent' })
       } else if (key === 'b' && event.shiftKey && !event.altKey) {

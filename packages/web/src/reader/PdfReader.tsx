@@ -58,6 +58,17 @@ export function PdfReader({ path, workspaceId, materialId, initialPage, onPositi
     return () => { cancelled = true }
   }, [appCtx, path])
 
+  const [excerptFeedback, setExcerptFeedback] = useState<string | null>(null)
+
+  const showFeedback = useCallback((message: string) => {
+    setExcerptFeedback(message)
+    if (feedbackTimerRef.current !== null) window.clearTimeout(feedbackTimerRef.current)
+    feedbackTimerRef.current = window.setTimeout(() => {
+      setExcerptFeedback(null)
+      feedbackTimerRef.current = null
+    }, 2400)
+  }, [])
+
   const addHighlight = useCallback((selectedText: string) => {
     if (!appCtx || appCtx.workspaceStamp === null) return
     void appCtx.client
@@ -76,7 +87,7 @@ export function PdfReader({ path, workspaceId, materialId, initialPage, onPositi
         },
         () => undefined,
       )
-  }, [appCtx, path])
+  }, [appCtx, path, showFeedback])
 
   const rootRef = useRef<HTMLDivElement | null>(null)
   const viewportRef = useRef<HTMLDivElement | null>(null)
@@ -123,17 +134,6 @@ export function PdfReader({ path, workspaceId, materialId, initialPage, onPositi
   const [matches, setMatches] = useState<PdfSearchMatch[]>([])
   const [activeMatchIndex, setActiveMatchIndex] = useState(-1)
 
-  const [excerptFeedback, setExcerptFeedback] = useState<string | null>(null)
-
-  const showFeedback = useCallback((message: string) => {
-    setExcerptFeedback(message)
-    if (feedbackTimerRef.current !== null) window.clearTimeout(feedbackTimerRef.current)
-    feedbackTimerRef.current = window.setTimeout(() => {
-      setExcerptFeedback(null)
-      feedbackTimerRef.current = null
-    }, 2400)
-  }, [])
-
   useEffect(() => {
     return () => {
       if (feedbackTimerRef.current !== null) window.clearTimeout(feedbackTimerRef.current)
@@ -162,7 +162,7 @@ export function PdfReader({ path, workspaceId, materialId, initialPage, onPositi
     setMatches([])
     setActiveMatchIndex(-1)
     setSearchQuery('')
-  }, [path, initialPage])
+  }, [path, initialPage, storageKey])
 
   // Track viewport width for fit-width scaling.
   useEffect(() => {
@@ -365,7 +365,7 @@ export function PdfReader({ path, workspaceId, materialId, initialPage, onPositi
       zoom: clampZoom(fitWidth ? zoom : effectiveScale),
       fitWidth,
     } satisfies SavedPdfState)
-  }, [path, pdf, numPages, currentPage, zoom, effectiveScale, fitWidth])
+  }, [storageKey, pdf, numPages, currentPage, zoom, effectiveScale, fitWidth])
 
   useEffect(() => {
     currentPageRef.current = currentPage

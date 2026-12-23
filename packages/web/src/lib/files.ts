@@ -66,7 +66,6 @@ export function checkEntryName(name: string, siblings: readonly string[], ignore
   if (name.trim() === '') return 'empty'
   if (name === '.' || name === '..') return 'dots'
   if (/[/\\]/.test(name)) return 'separator'
-  // eslint-disable-next-line no-control-regex
   if (/[\u0000-\u001f]/.test(name)) return 'control'
   if (new TextEncoder().encode(name).length > 255) return 'too_long'
   const lower = name.toLowerCase()

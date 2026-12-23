@@ -63,8 +63,7 @@
   white-space: nowrap;
 }
 
-.path,
-.mark {
+.path {
   color: var(--text-supporting);
   font-size: var(--fs-label);
 }

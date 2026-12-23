@@ -40,16 +40,6 @@
   color: var(--text-muted);
 }
 
-.trust {
-  flex: none;
-  padding: 0 var(--space-1-5);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius);
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: var(--fs-label);
-}
-
 .workspace {
   min-width: 0;
   overflow: hidden;
@@ -149,17 +139,6 @@
 
 .pill[data-status='crashed'] .statusDot {
   background: var(--status-danger);
-}
-
-.splitBtn {
-  display: inline-flex;
-  align-items: center;
-}
-
-@media (max-width: 640px) {
-  .splitBtn {
-    display: none;
-  }
 }
 
 .homeBrand {

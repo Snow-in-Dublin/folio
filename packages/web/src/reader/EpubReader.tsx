@@ -37,7 +37,6 @@ import type {
   EpubManifestItem,
   EpubSpineItem,
   EpubTocItem,
-  FlattenedTocItem,
   LoadedEpub,
   SavedEpubState,
 } from './epubParser.ts'
@@ -157,7 +156,7 @@ export function EpubReader({ path, workspaceId, materialId, initialSection, onPo
     setScrollRatio(nextSaved.scrollRatio)
     setWide(nextSaved.wide)
     setChapterHtml('')
-  }, [path])
+  }, [path, storageKey])
 
   // Load and parse EPUB zip from authenticated same-origin endpoint.
   useEffect(() => {
@@ -272,7 +271,7 @@ export function EpubReader({ path, workspaceId, materialId, initialSection, onPo
       cancelled = true
       controller.abort()
     }
-  }, [path, reloadSeq, revokeActiveBlobUrls])
+  }, [path, reloadSeq, revokeActiveBlobUrls, storageKey])
 
   // Jump when the parent updates initialSection without re-downloading the archive.
   useEffect(() => {
@@ -411,7 +410,7 @@ export function EpubReader({ path, workspaceId, materialId, initialSection, onPo
       scrollRatio,
       wide,
     } satisfies SavedEpubState)
-  }, [path, loaded, chapterIndex, fontSize, scrollRatio, wide])
+  }, [storageKey, loaded, chapterIndex, fontSize, scrollRatio, wide])
 
   const totalChapters = loaded?.book.spine.length ?? 0
   const activeSpine = loaded?.book.spine[chapterIndex]

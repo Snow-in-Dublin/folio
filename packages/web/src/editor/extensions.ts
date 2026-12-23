@@ -11,6 +11,7 @@ import { acceptGhostText } from './completion.ts'
 import { anchorOpener, docPathFacet, livePreview, markdownSupport, mathOpener, openAnchorAtCursor } from './livePreview.ts'
 import type { AnchorOpener, MathOpener } from './livePreview.ts'
 import { workbenchTheme } from './theme.ts'
+import { altBinding } from './altBinding.ts'
 
 /** Marks transactions that replace the document from disk: they are not user edits. */
 export const externalChange = Annotation.define<boolean>()
@@ -135,6 +136,7 @@ const markdownFormattingKeymap: KeyBinding[] = [
   { key: 'Mod-b', preventDefault: true, run: view => toggleInlineWrap(view, '**') },
   { key: 'Mod-i', preventDefault: true, run: view => toggleInlineWrap(view, '*') },
   { key: 'Mod-k', preventDefault: true, run: insertMarkdownLink },
+  altBinding('h', 'KeyH', view => toggleInlineWrap(view, '==')),
 ]
 
 export function createEditorState(doc: string, options: EditorStateOptions): EditorState {

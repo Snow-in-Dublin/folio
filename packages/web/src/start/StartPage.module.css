@@ -199,7 +199,6 @@
   gap: var(--space-1);
 }
 
-.iconBtn,
 .moreBtn {
   display: inline-flex;
   align-items: center;
@@ -212,15 +211,9 @@
   cursor: pointer;
 }
 
-.iconBtn:hover:not(:disabled),
 .moreBtn:hover {
   background: var(--bg-hover);
   color: var(--text-primary);
-}
-
-.iconBtn:disabled {
-  opacity: 0.4;
-  cursor: default;
 }
 
 .rows {

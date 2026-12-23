@@ -49,41 +49,6 @@
   overflow: hidden;
 }
 
-.modeSwitch {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px;
-  gap: 1px;
-  border-radius: var(--radius-sm);
-  background: var(--bg-elevated);
-  flex: none;
-}
-
-.modeBtn {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  height: 21px;
-  padding: 0 var(--space-1-5);
-  border-radius: var(--radius-xs);
-  font-size: var(--fs-label);
-  font-weight: var(--fw-medium);
-  color: var(--text-secondary);
-  white-space: nowrap;
-  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
-}
-
-.modeBtn:hover:not([data-active='true']) {
-  color: var(--text-primary);
-}
-
-.modeBtn[data-active='true'] {
-  background: var(--bg-app);
-  color: var(--text-primary);
-  font-weight: var(--fw-semibold);
-  box-shadow: var(--shadow-xs);
-}
-
 .headerActions {
   display: flex;
   align-items: center;

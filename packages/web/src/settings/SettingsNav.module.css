@@ -16,23 +16,6 @@
   letter-spacing: var(--tracking-heading);
 }
 
-.scope {
-  display: flex;
-  gap: var(--space-1);
-  padding: 0 var(--space-1) var(--space-1-5);
-}
-
-.scopeStatic {
-  display: inline-block;
-  flex: none;
-  padding: 2px var(--space-2);
-  border-radius: var(--radius);
-  background: var(--bg-selected);
-  font-size: var(--fs-small);
-  line-height: var(--lh-small);
-  color: var(--text-secondary);
-}
-
 .list {
   display: flex;
   flex-direction: column;
@@ -56,10 +39,6 @@
   cursor: pointer;
 }
 
-.itemMuted {
-  color: var(--text-supporting);
-}
-
 .item:hover {
   background: var(--bg-hover);
 }
@@ -67,20 +46,6 @@
 .selected,
 .selected:hover {
   background: var(--bg-selected);
-}
-
-.moreGroup {
-  margin-top: var(--space-1-5);
-  padding-top: var(--space-1-5);
-  border-top: 1px solid var(--border-subtle);
-}
-
-.moreSummary {
-  padding: 2px var(--space-2) var(--space-1);
-  font-size: var(--fs-label);
-  color: var(--text-supporting);
-  cursor: pointer;
-  user-select: none;
 }
 
 /* Narrow window: compact "设置 › 章节" selector instead of crowded multi-item horizontal nav. */

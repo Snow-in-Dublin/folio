@@ -1,5 +1,6 @@
 import { t } from '../i18n/index.ts'
 import type { MessageKey } from '../i18n/index.ts'
+import { formatKeys, IS_MAC } from '../lib/keys.ts'
 
 export type CommandCategory = '文件' | '视图' | '编辑' | '播放' | '笔记' | 'AI' | '插件' | '系统' | (string & {})
 
@@ -27,6 +28,8 @@ interface BuiltinShortcutSpec {
   readonly labelKey: MessageKey
   readonly keys: string | MessageKey
   readonly keysIsI18n?: true
+  /** Where macOS uses another combination, not just other modifier symbols. */
+  readonly macKeys?: string
   readonly scopeKey: MessageKey
 }
 
@@ -46,7 +49,7 @@ const BUILTIN_SHORTCUT_SPECS: readonly BuiltinShortcutSpec[] = [
   { id: 'editor.anchor', labelKey: 'cmd2.shortcut.editor.anchor', keys: 'Ctrl+Enter', scopeKey: 'cmd2.scope.editor' },
   { id: 'editor.mark', labelKey: 'cmd2.shortcut.editor.mark', keys: 'Alt+H', scopeKey: 'cmd2.scope.editor' },
   { id: 'editor.undo', labelKey: 'cmd2.shortcut.editor.undo', keys: 'Ctrl+Z', scopeKey: 'cmd2.scope.editor' },
-  { id: 'editor.redo', labelKey: 'cmd2.shortcut.editor.redo', keys: 'Ctrl+Y', scopeKey: 'cmd2.scope.editor' },
+  { id: 'editor.redo', labelKey: 'cmd2.shortcut.editor.redo', keys: 'Ctrl+Y', macKeys: 'Ctrl+Shift+Z', scopeKey: 'cmd2.scope.editor' },
   { id: 'video.play', labelKey: 'cmd2.shortcut.video.play', keys: 'Space / K', scopeKey: 'cmd2.scope.player' },
   { id: 'video.seek', labelKey: 'cmd2.shortcut.video.seek', keys: 'cmd2.keys.videoSeek', keysIsI18n: true, scopeKey: 'cmd2.scope.player' },
   { id: 'video.mute', labelKey: 'cmd2.shortcut.video.mute', keys: 'M', scopeKey: 'cmd2.scope.player' },
@@ -62,12 +65,10 @@ export function getBuiltinShortcuts(): ShortcutEntry[] {
   return BUILTIN_SHORTCUT_SPECS.map(spec => ({
     id: spec.id,
     label: t(spec.labelKey),
-    keys: spec.keysIsI18n ? t(spec.keys as MessageKey) : spec.keys,
+    keys: spec.keysIsI18n ? t(spec.keys as MessageKey) : formatKeys(IS_MAC ? (spec.macKeys ?? spec.keys) : spec.keys),
     scope: t(spec.scopeKey),
   }))
 }
-
-export const BUILTIN_SHORTCUTS: readonly ShortcutEntry[] = getBuiltinShortcuts()
 
 const WORD_BOUNDARY_RE = /[\s/\\._-]/
 
@@ -108,10 +109,6 @@ export function fuzzyScore(query: string, text: string): number {
     }
   }
   return qi === q.length ? Math.max(1, score - Math.min(60, hay.length * 0.2)) : -1
-}
-
-export function fuzzyMatch(query: string, text: string): boolean {
-  return fuzzyScore(query, text) >= 0
 }
 
 const RECENT_KEY = 'folio:recent-commands'

@@ -19,6 +19,7 @@ import { cx } from '../ui/cx.ts'
 import { DocumentView } from './DocumentView.tsx'
 import { TabBar, panelId, tabId } from './TabBar.tsx'
 import styles from './EditorArea.module.css'
+import { formatKeys } from '../lib/keys.ts'
 
 function EmptyEditor() {
   const { recentFiles, openFile, requestNewNote, requestOpenFolder } = useApp()
@@ -61,11 +62,11 @@ function EmptyEditor() {
             <summary>{t('editor.empty.shortcutsSummary')}</summary>
             <dl className={styles['keys']}>
               <dt>
-                <kbd>Ctrl \</kbd> / <kbd>Ctrl Shift B</kbd>
+                <kbd>{formatKeys('Ctrl+\\')}</kbd> / <kbd>{formatKeys('Ctrl+Shift+B')}</kbd>
               </dt>
               <dd>{t('editor.keys.side')}</dd>
               <dt>
-                <kbd>Ctrl Alt B</kbd>
+                <kbd>{formatKeys('Ctrl+Alt+B')}</kbd>
               </dt>
               <dd>{t('editor.keys.agent')}</dd>
             </dl>

@@ -103,10 +103,3 @@
   line-height: 1.45;
   color: var(--text-secondary);
 }
-
-.tools summary {
-  cursor: pointer;
-  padding: var(--space-0-5) 0;
-  font-size: var(--fs-small);
-  color: var(--text-meta);
-}
