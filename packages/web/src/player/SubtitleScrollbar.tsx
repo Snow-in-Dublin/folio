@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { RefObject } from 'react'
-import styles from './VideoPlayer.module.css'
+import styles from './SubtitleScrollbar.module.css'
 
 export interface ScrollLandmark {
   id: string

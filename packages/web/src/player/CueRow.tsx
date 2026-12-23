@@ -6,7 +6,8 @@ import { isImeComposing } from '../lib/keyboard.ts'
 import { Icon } from '../ui/Icon.tsx'
 import type { Cue } from './transcript.ts'
 import type { ChapterSection } from './videoHelpers.ts'
-import styles from './VideoPlayer.module.css'
+import shared from './playerShared.module.css'
+import styles from './CueRow.module.css'
 
 function renderHighlighted(text: string, query: string): ReactNode {
   const q = query.trim()
@@ -14,6 +15,27 @@ function renderHighlighted(text: string, query: string): ReactNode {
   const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   const parts = text.split(new RegExp(`(${escaped})`, 'gi'))
   return parts.map((part, i) => (part.toLowerCase() === q.toLowerCase() ? <mark key={i}>{part}</mark> : part))
+}
+
+/** What a row can ask for. Must be stable, or every tick re-renders every row. */
+export interface CueRowActions {
+  setRow(index: number, node: HTMLDivElement | null): void
+  setChapter(chapterId: string, node: HTMLDivElement | null): void
+  setJump(index: number, node: HTMLDivElement | null): void
+  textareaRef: { current: HTMLTextAreaElement | null }
+  toggleSelected(index: number): void
+  /** The line was clicked. */
+  jump(index: number, start: number): void
+  seek(start: number): void
+  startEdit(index: number, text: string): void
+  changeDraft(index: number, draft: string): void
+  save(index: number, draft: string): void
+  cancelEdit(index: number): void
+  insertTime(cue: Cue): void
+  excerpt(cue: Cue, index: number): void
+  sendToChat(cue: Cue): void
+  pointerDown(): void
+  pointerMove(): void
 }
 
 export interface CueRowProps {
@@ -28,30 +50,15 @@ export interface CueRowProps {
   isEditing: boolean
   editingDraft: string
   saving: boolean
-  correcting: boolean
-  restoring: boolean
+  /** The selection cannot change while a correction or restore is running. */
+  selectionLocked: boolean
   canEdit: boolean
   changedText: string | undefined
   highlightQuery: string
   noteLabel: string
   hasOpenNote: boolean
   virtualized: boolean
-  onRowRef(index: number, node: HTMLDivElement | null): void
-  onChapterRef(chapterId: string, node: HTMLDivElement | null): void
-  onJumpRef(index: number, node: HTMLDivElement | null): void
-  onCueEditRef(node: HTMLTextAreaElement | null): void
-  onToggleSelect(index: number): void
-  onJumpClick(index: number, start: number): void
-  onSeekChapter(start: number): void
-  onStartEdit(index: number, text: string): void
-  onEditDraftChange(index: number, draft: string): void
-  onSaveLine(index: number, draft: string): void
-  onCancelEdit(index: number): void
-  onInsertCue(cue: Cue, index: number, shiftKey: boolean): void
-  onExcerptCue(cue: Cue, index: number): void
-  onSendCueToChat(cue: Cue): void
-  onDragStart(): void
-  onDragMove(): void
+  actions: CueRowActions
 }
 
 export const CueRow = memo(function CueRow({
@@ -66,47 +73,31 @@ export const CueRow = memo(function CueRow({
   isEditing,
   editingDraft,
   saving,
-  correcting,
-  restoring,
+  selectionLocked,
   canEdit,
   changedText,
   highlightQuery,
   noteLabel,
   hasOpenNote,
   virtualized,
-  onRowRef,
-  onChapterRef,
-  onJumpRef,
-  onCueEditRef,
-  onToggleSelect,
-  onJumpClick,
-  onSeekChapter,
-  onStartEdit,
-  onEditDraftChange,
-  onSaveLine,
-  onCancelEdit,
-  onInsertCue,
-  onExcerptCue,
-  onSendCueToChat,
-  onDragStart,
-  onDragMove,
+  actions,
 }: CueRowProps) {
   useLocale()
   const cueStamp = formatTimestamp(cue.start)
   return (
-    <div ref={node => onRowRef(index, node)}>
+    <div ref={node => actions.setRow(index, node)}>
       {chapterHead !== undefined && (
-        <div ref={node => onChapterRef(chapterHead.id, node)} className={styles['chHeader']}>
+        <div ref={node => actions.setChapter(chapterHead.id, node)} className={styles['chHeader']}>
           <button
             type="button"
             className={styles['chJump']}
             title={t('player2.jumpToChapter', { title: chapterHead.title })}
-            onClick={() => onSeekChapter(chapterHead.start)}
+            onClick={() => actions.seek(chapterHead.start)}
           >
-            <span className={styles['chIdx']}>{chapterHead.index}</span>
+            <span className={shared['chIdx']}>{chapterHead.index}</span>
             <span className={styles['chTitle']}>{chapterHead.title}</span>
           </button>
-          <span className={styles['chRange']}>
+          <span className={shared['chRange']}>
             {formatTimestamp(chapterHead.start)}
             {chapterHead.end !== undefined ? `–${formatTimestamp(chapterHead.end)}` : ''}
           </span>
@@ -122,12 +113,12 @@ export const CueRow = memo(function CueRow({
       >
         {batch && (
           <input
-            disabled={correcting || restoring}
+            disabled={selectionLocked}
             type="checkbox"
             className={styles['rowCheck']}
             checked={isSelected}
             aria-label={t('player.selectLine', { n: index + 1 })}
-            onChange={() => onToggleSelect(index)}
+            onChange={() => actions.toggleSelected(index)}
           />
         )}
         <div className={styles['rowBody']}>
@@ -150,10 +141,9 @@ export const CueRow = memo(function CueRow({
                     className={styles['rowAct']}
                     aria-label={t('player2.editLineLabel', { n: index + 1 })}
                     title={t('player2.editLineLabel', { n: index + 1 })}
-                    disabled={saving || correcting || restoring}
                     onClick={event => {
                       event.stopPropagation()
-                      onStartEdit(index, cue.text)
+                      actions.startEdit(index, cue.text)
                     }}
                   >
                     <Icon name="edit" size="xs" />
@@ -169,7 +159,8 @@ export const CueRow = memo(function CueRow({
                       title={t('player2.insertCueTimeTitle', { action: t('player.insertCueTimeAria', { n: index + 1, time: cueStamp }), note: noteLabel })}
                       onClick={event => {
                         event.stopPropagation()
-                        onInsertCue(cue, index, event.shiftKey)
+                        if (event.shiftKey) actions.excerpt(cue, index)
+                        else actions.insertTime(cue)
                       }}
                     >
                       <Icon name="play" size="xs" />
@@ -183,7 +174,7 @@ export const CueRow = memo(function CueRow({
                       title={t('player2.excerptCueTitle', { note: noteLabel })}
                       onClick={event => {
                         event.stopPropagation()
-                        onExcerptCue(cue, index)
+                        actions.excerpt(cue, index)
                       }}
                     >
                       <Icon name="quote" size="xs" />
@@ -199,7 +190,7 @@ export const CueRow = memo(function CueRow({
                     title={t('player2.excerptLineToNoteTitle')}
                     onClick={event => {
                       event.stopPropagation()
-                      onExcerptCue(cue, index)
+                      actions.excerpt(cue, index)
                     }}
                   >
                     <Icon name="quote" size="xs" />
@@ -214,7 +205,7 @@ export const CueRow = memo(function CueRow({
                   title={t('player2.sendCueToChatTitle', { time: cueStamp })}
                   onClick={event => {
                     event.stopPropagation()
-                    onSendCueToChat(cue)
+                    actions.sendToChat(cue)
                   }}
                 >
                   <Icon name="chat-new" size="xs" />
@@ -226,21 +217,21 @@ export const CueRow = memo(function CueRow({
           {isEditing ? (
             <div className={styles['cueEditBox']}>
               <textarea
-                ref={onCueEditRef}
+                ref={actions.textareaRef}
                 className={styles['cueEdit']}
                 value={editingDraft}
                 disabled={saving}
                 autoFocus
                 rows={2}
                 aria-label={t('player.editLine', { n: index + 1 })}
-                onChange={event => onEditDraftChange(index, event.target.value)}
+                onChange={event => actions.changeDraft(index, event.target.value)}
                 onBlur={event => {
                   const nextFocus = event.relatedTarget as Node | null
                   if (nextFocus !== null && event.currentTarget.parentElement?.contains(nextFocus)) return
                   if (editingDraft.trim() === cue.text.trim()) {
-                    onCancelEdit(index)
+                    actions.cancelEdit(index)
                   } else {
-                    onSaveLine(index, editingDraft)
+                    actions.save(index, editingDraft)
                   }
                 }}
                 onKeyDown={event => {
@@ -248,10 +239,10 @@ export const CueRow = memo(function CueRow({
                   if (isImeComposing(event)) return
                   if (event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey) {
                     event.preventDefault()
-                    onSaveLine(index, editingDraft)
+                    actions.save(index, editingDraft)
                   } else if (event.key === 'Escape') {
                     event.preventDefault()
-                    onCancelEdit(index)
+                    actions.cancelEdit(index)
                   }
                 }}
               />
@@ -261,7 +252,7 @@ export const CueRow = memo(function CueRow({
                   className={styles['rowAct']}
                   disabled={saving}
                   onMouseDown={e => e.preventDefault()}
-                  onClick={() => onSaveLine(index, editingDraft)}
+                  onClick={() => actions.save(index, editingDraft)}
                 >
                   {t('player2.saveEnter')}
                 </button>
@@ -270,7 +261,7 @@ export const CueRow = memo(function CueRow({
                   className={styles['rowAct']}
                   disabled={saving}
                   onMouseDown={e => e.preventDefault()}
-                  onClick={() => onCancelEdit(index)}
+                  onClick={() => actions.cancelEdit(index)}
                 >
                   {t('player2.cancelEsc')}
                 </button>
@@ -278,15 +269,15 @@ export const CueRow = memo(function CueRow({
             </div>
           ) : (
             <div
-              ref={node => onJumpRef(index, node)}
+              ref={node => actions.setJump(index, node)}
               role="button"
               tabIndex={0}
               className={styles['cueJump']}
-              onPointerDown={onDragStart}
-              onPointerMove={onDragMove}
-              onClick={() => onJumpClick(index, cue.start)}
+              onPointerDown={actions.pointerDown}
+              onPointerMove={actions.pointerMove}
+              onClick={() => actions.jump(index, cue.start)}
               onDoubleClick={() => {
-                if (canEdit) onStartEdit(index, cue.text)
+                if (canEdit) actions.startEdit(index, cue.text)
               }}
               onKeyDown={event => {
                 if (event.key === 'Enter' && event.target === event.currentTarget) event.currentTarget.click()

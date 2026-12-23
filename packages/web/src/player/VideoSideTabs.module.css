@@ -1,0 +1,47 @@
+.sectionTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2-5) 2px var(--space-2);
+}
+
+.listSub {
+  font-size: var(--fs-small);
+  line-height: 1.48;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.scopePills {
+  display: inline-flex;
+  padding: 2px;
+  gap: 2px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-elevated);
+}
+
+.scopePill {
+  height: 22px;
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--fs-label);
+  font-weight: var(--fw-medium);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
+.scopePill[data-active='true'] {
+  background: var(--bg-app);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-xs);
+}
+
+.listExternalIcon {
+  color: var(--text-meta);
+  flex: none;
+}

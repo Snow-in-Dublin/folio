@@ -1,0 +1,213 @@
+/* Inline subbars (search / batch correction) */
+.subbar {
+  flex: none;
+  padding: var(--space-1-5) var(--space-3);
+  background: var(--bg-chrome);
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  flex-wrap: wrap;
+  font-size: var(--fs-small);
+}
+
+.selectAll {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--text-secondary);
+  font-size: var(--fs-small);
+  cursor: pointer;
+}
+
+.correctedNote {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0-5);
+  font-size: var(--fs-label);
+  color: var(--status-success);
+}
+
+.draftBox {
+  display: block;
+  width: 100%;
+  min-height: 54px;
+  margin-bottom: var(--space-1-5);
+  padding: var(--space-1-5) var(--space-2);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-size: var(--fs-small);
+  resize: vertical;
+}
+
+.chSumBtn {
+  border: 0;
+  background: transparent;
+  color: var(--text-meta);
+  font-size: var(--fs-label);
+  padding: 2px var(--space-1-5);
+  border-radius: var(--radius-sm);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0-5);
+  flex: none;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
+.chSumBtn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.summaryCard {
+  margin: 0 2px var(--space-2-5);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--bg-chrome);
+  box-shadow: inset 0 0 0 1px var(--border-subtle);
+  font-size: var(--fs-small);
+  line-height: 1.56;
+  color: var(--text-secondary);
+}
+
+.summaryCardHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: var(--space-1);
+  font-size: var(--fs-label);
+  font-weight: var(--fw-semibold);
+  color: var(--accent-link);
+}
+
+/* Follow-playback floating pill */
+.follow {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  height: 28px;
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--text-primary);
+  color: var(--bg-app);
+  font-size: var(--fs-small);
+  font-weight: var(--fw-medium);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  box-shadow: var(--shadow-popover);
+  cursor: pointer;
+  z-index: var(--z-sticky);
+}
+
+.noSubBar {
+  margin: var(--space-4) 2px;
+  padding: var(--space-3-5);
+  border-radius: var(--radius-sm);
+  background: var(--bg-chrome);
+  box-shadow: inset 0 0 0 1px var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.noSubText {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.noSubTitle {
+  font-size: var(--fs-ui);
+  font-weight: var(--fw-semibold);
+  color: var(--text-primary);
+}
+
+.noSubDesc {
+  margin: 0;
+  font-size: var(--fs-small);
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.kpCard {
+  margin: var(--space-2) 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+}
+
+.kpHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1-5);
+  font-size: var(--fs-label);
+  color: var(--text-muted);
+}
+
+.kpTitle {
+  font-weight: var(--fw-semibold);
+  color: var(--text-primary);
+}
+
+.kpTerms {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.kpTerm {
+  padding: 1px var(--space-1-5);
+  border-radius: var(--radius-pill);
+  background: var(--bg-hover-soft);
+  color: var(--text-secondary);
+  font-size: var(--fs-label);
+}
+
+.kpList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+}
+
+.kpRow {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  font-size: var(--fs-ui);
+  line-height: 1.5;
+}
+
+.kpText {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-primary);
+  word-break: break-word;
+}
+
+.kpOcr {
+  margin: 0;
+  padding-top: var(--space-1);
+  border-top: 1px solid var(--border-subtle);
+  font-size: var(--fs-label);
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+
+@supports (corner-shape: superellipse(1.25)) {
+  .summaryCard {
+    corner-shape: superellipse(1.25);
+  }
+}

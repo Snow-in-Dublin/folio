@@ -119,3 +119,10 @@ export function windowAround(total: number, index: number, size: number): Window
   if (start + length > total) start = total - length
   return { start, end: start + length }
 }
+
+/** Rows whose text contains `query`, ignoring case. An empty query matches nothing. */
+export function findCues(cues: readonly Cue[], query: string): number[] {
+  const wanted = query.trim().toLowerCase()
+  if (wanted === '') return []
+  return cues.flatMap((cue, index) => (cue.text.toLowerCase().includes(wanted) ? [index] : []))
+}

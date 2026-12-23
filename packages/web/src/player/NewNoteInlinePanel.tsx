@@ -4,7 +4,8 @@ import { checkEntryName, fileKind, withDefaultExtension } from '../lib/files.ts'
 import { Button } from '../ui/Button.tsx'
 import { Icon } from '../ui/Icon.tsx'
 import type { NoteInsert } from './videoHelpers.ts'
-import styles from './VideoPlayer.module.css'
+import shared from './playerShared.module.css'
+import styles from './NewNoteInlinePanel.module.css'
 
 export function NewNoteInlinePanel({
   insert,
@@ -18,7 +19,8 @@ export function NewNoteInlinePanel({
   onClose(): void
 }) {
   const inputRef = useRef<HTMLInputElement>(null)
-  const triggerRef = useRef<HTMLElement | null>(typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null)
+  /** Had focus when the panel appeared and gets it back afterwards. */
+  const [trigger] = useState(() => document.activeElement)
   const titleId = useId()
   const [name, setName] = useState(defaultName)
   const [error, setError] = useState<string | null>(null)
@@ -32,10 +34,9 @@ export function NewNoteInlinePanel({
     if (dot > 0) el.setSelectionRange(0, dot)
     else el.select()
     return () => {
-      const prev = triggerRef.current
-      if (prev && prev.isConnected) requestAnimationFrame(() => prev.focus())
+      if (trigger instanceof HTMLElement && trigger.isConnected) requestAnimationFrame(() => trigger.focus())
     }
-  }, [])
+  }, [trigger])
 
   const submit = async () => {
     const trimmed = name.trim()
@@ -73,7 +74,7 @@ export function NewNoteInlinePanel({
         <strong id={titleId} className={styles['quickCreateTitle']}>
           {insert.excerpt === undefined ? t('player2.newNoteTitleTime') : t('player2.newNoteTitleExcerpt')}
         </strong>
-        <button type="button" className={styles['modalClose']} aria-label={t('common.cancel')} disabled={submitting} onClick={onClose}>
+        <button type="button" className={shared['modalClose']} aria-label={t('common.cancel')} disabled={submitting} onClick={onClose}>
           <Icon name="close" size="sm" />
         </button>
       </div>
@@ -105,7 +106,7 @@ export function NewNoteInlinePanel({
         </Button>
       </form>
       {error !== null && (
-        <p className={styles['modalError']} role="alert">
+        <p className={shared['modalError']} role="alert">
           {error}
         </p>
       )}

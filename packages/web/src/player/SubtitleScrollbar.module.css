@@ -1,0 +1,136 @@
+/* Custom thin overlay scrollbar (4px -> 8px on hover) */
+.sbRail {
+  position: absolute;
+  top: 6px;
+  bottom: 6px;
+  right: 2px;
+  width: 18px;
+  z-index: var(--z-sticky);
+  user-select: none;
+  touch-action: none;
+}
+
+.sbTrackBg {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 2px;
+  width: 4px;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  transition: width var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out);
+}
+
+.sbRail:hover .sbTrackBg,
+.sbRail[data-drag='true'] .sbTrackBg {
+  width: 8px;
+  background: var(--bg-hover-soft);
+}
+
+.sbThumb {
+  position: absolute;
+  right: 2px;
+  width: 4px;
+  min-height: 32px;
+  border-radius: var(--radius-pill);
+  background: var(--border-strong);
+  cursor: pointer;
+  z-index: var(--z-sticky);
+  transition: width var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out);
+}
+
+.sbRail:hover .sbThumb,
+.sbRail[data-drag='true'] .sbThumb {
+  width: 8px;
+  background: var(--text-muted);
+}
+
+.sbMark {
+  position: absolute;
+  right: 0;
+  width: 18px;
+  height: 12px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  transform: translateY(-50%);
+  cursor: pointer;
+  z-index: calc(var(--z-sticky) + 1);
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.sbMark::after {
+  content: '';
+  display: block;
+  margin-right: 2px;
+  width: 6px;
+  height: 2px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-default);
+  transition: width var(--dur-fast) var(--ease-out), height var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out);
+}
+
+.sbRail:hover .sbMark::after,
+.sbMark:hover::after {
+  width: 11px;
+  height: 3px;
+}
+
+.sbMarkActive::after {
+  width: 10px;
+  height: 3px;
+  background: var(--accent-default);
+}
+
+.sbMarkSearch::after {
+  width: 10px;
+  height: 3px;
+  background: var(--media-amber);
+}
+
+.sbTip {
+  position: absolute;
+  right: 18px;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  max-width: 196px;
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--bg-app);
+  box-shadow: var(--shadow-popover), 0 0 0 1px var(--border-subtle);
+  font-size: var(--fs-label);
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: var(--z-sticky);
+}
+
+.sbTipTime {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--fw-semibold);
+  color: var(--accent-link);
+}
+
+.sbTipTimeSearch {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--fw-semibold);
+  color: var(--media-amber);
+}
+
+.sbTipLabel {
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@supports (corner-shape: superellipse(1.25)) {
+  .sbThumb,
+  .sbMark {
+    corner-shape: round;
+  }
+}

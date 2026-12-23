@@ -16,19 +16,6 @@ export function applyEdits(cues: readonly Cue[], edits: readonly { n: number, te
   })
 }
 
-/** Applies corrected lines to a cue list; returns the new list plus the indices that changed. */
-export function applyCorrections(cues: readonly Cue[], updated: readonly UpdatedLine[]): { cues: Cue[], changed: number[] } {
-  const byIndex = new Map(updated.map(line => [line.n, line.text]))
-  const changed: number[] = []
-  const next = cues.map((cue, index) => {
-    const text = byIndex.get(index)
-    if (text === undefined || text === cue.text) return cue
-    changed.push(index)
-    return { ...cue, text }
-  })
-  return { cues: next, changed }
-}
-
 /** Indices a correction request should send: the selection, or the row under the playhead. */
 export function correctionTargets(selected: ReadonlySet<number>, current: number): number[] {
   if (selected.size > 0) return [...selected].sort((left, right) => left - right)

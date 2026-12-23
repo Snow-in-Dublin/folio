@@ -1,0 +1,216 @@
+[data-folded='true'] .pane {
+  flex: none;
+}
+
+.statusDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.statusDot[data-tone='success'] {
+  background: var(--status-success);
+}
+
+.statusDot[data-tone='warning'] {
+  background: var(--status-warning);
+}
+
+.statusDot[data-tone='danger'] {
+  background: var(--status-danger);
+}
+
+.statusDot[data-tone='accent'] {
+  background: var(--accent-default);
+}
+
+/* Unified 3-tab reading pane */
+.pane {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  background: var(--bg-app);
+}
+
+.tabsBar {
+  height: 36px;
+  flex: none;
+  padding: 0 var(--space-3);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.tabs {
+  display: flex;
+  align-items: stretch;
+  height: 100%;
+  gap: var(--space-3-5);
+  min-width: 0;
+}
+
+/* Bold-width reservation prevents tab layout shift */
+.tab {
+  position: relative;
+  border: 0;
+  background: transparent;
+  padding: 0 1px;
+  font-size: var(--fs-small);
+  font-weight: var(--fw-medium);
+  color: var(--text-meta);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color var(--dur-fast) var(--ease-out);
+}
+
+.tab:hover {
+  color: var(--text-secondary);
+}
+
+.tab[data-active='true'] {
+  color: var(--text-primary);
+  font-weight: var(--fw-semibold);
+}
+
+.tabLabel {
+  display: inline-grid;
+  align-items: center;
+}
+
+.tabLabel::after {
+  content: attr(data-text);
+  font-weight: var(--fw-semibold);
+  height: 0;
+  visibility: hidden;
+  overflow: hidden;
+}
+
+.tab::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: var(--accent-default);
+  transform: scaleX(0);
+  transform-origin: center;
+  transition: transform var(--dur-base) var(--ease-in-out);
+}
+
+.tab[data-active='true']::before {
+  transform: scaleX(1);
+}
+
+.tabCount {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--fs-2xs);
+  min-width: 17px;
+  height: 16px;
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-pill);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-elevated);
+  color: var(--text-meta);
+}
+
+.tab[data-active='true'] .tabCount {
+  background: var(--accent-soft);
+  color: var(--accent-link);
+}
+
+.tabTools {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+/* Quiet target-note tether bar */
+.tether {
+  min-height: 28px;
+  flex: none;
+  padding: 0 var(--space-3);
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-1-5);
+  font-size: var(--fs-label);
+  color: var(--text-meta);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+/* Inline receipt toast anchored cleanly above bottom edge */
+.receipt {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  max-width: calc(100% - 24px);
+  padding: var(--space-1-5) var(--space-2-5) var(--space-1-5) var(--space-3);
+  border-radius: var(--radius-pill);
+  background: var(--text-primary);
+  color: var(--bg-app);
+  font-size: var(--fs-small);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  box-shadow: var(--shadow-popover);
+  z-index: var(--z-sticky);
+  animation: vpReceiptPop var(--dur-fast) var(--ease-out);
+}
+
+.receiptLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.receiptAction {
+  border: 0;
+  background: var(--media-surface-tint);
+  color: inherit;
+  padding: 2px var(--space-1-5);
+  border-radius: var(--radius-pill);
+  font-size: var(--fs-label);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+:global(:root[data-theme='dark']) .receiptAction {
+  background: var(--overlay);
+}
+
+.receiptClose {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  opacity: 0.72;
+  display: inline-flex;
+  padding: 2px;
+  cursor: pointer;
+}
+
+@keyframes vpReceiptPop {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+}
