@@ -45,6 +45,7 @@ pnpm dev -- --workspace /path/to/your/notes --port 9000
 ## 开发与测试命令
 
 ```bash
+pnpm lint         # 全仓 ESLint 检查
 pnpm typecheck    # 全仓 TypeScript 类型检查
 pnpm test         # 运行全部单元测试与发行脚本测试
 pnpm build        # 构建全部包

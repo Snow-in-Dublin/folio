@@ -45,6 +45,7 @@ After startup, open the local URL printed in the terminal (default `http://127.0
 ## Development and test commands
 
 ```bash
+pnpm lint         # Run ESLint on all packages
 pnpm typecheck    # Typecheck all 7 workspace packages
 pnpm test         # Run unit tests across all packages and release script tests
 pnpm build        # Build all packages to dist/
