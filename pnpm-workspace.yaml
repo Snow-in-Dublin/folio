@@ -13,8 +13,12 @@ minimumReleaseAge: 20160
 minimumReleaseAgeExclude:
   - '@agentclientprotocol/sdk'
   - '@agentclientprotocol/codex-acp'
-  - '@openai/codex'
-  - '@openai/codex-*'
+
+# Strip `@openai/codex` from `@agentclientprotocol/codex-acp` so `pnpm install`
+# does not download ~170 MB of platform-specific native Codex CLI binaries.
+# Users install the official Codex CLI separately (`npm install -g @openai/codex`).
+overrides:
+  '@agentclientprotocol/codex-acp>@openai/codex': '-'
 
 # `pnpm add` writes exact versions.
 savePrefix: ''
