@@ -498,7 +498,6 @@ export const enUS = {
   'workspace.revokeTrustTitle': 'Revokes AI and workspace settings trust while keeping it in recent list',
   'workspace.open': 'Open folder…',
   'workspace.pick.busy': 'System folder picker is already open',
-  'workspace.pick.opening': 'Opening system folder picker…',
   'workspace.browse.title': 'Open folder',
   'workspace.browse.path': 'Current path',
   'workspace.browse.go': 'Go',

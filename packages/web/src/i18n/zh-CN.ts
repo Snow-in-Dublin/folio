@@ -497,7 +497,6 @@ export const zhCN = {
   'workspace.revokeTrustTitle': '撤销对该文件夹的 AI 与工作区设置信任，但保留在最近列表',
   'workspace.open': '打开文件夹…',
   'workspace.pick.busy': '系统的文件夹窗口已经打开',
-  'workspace.pick.opening': '正在打开系统的文件夹窗口…',
   'workspace.browse.title': '打开文件夹',
   'workspace.browse.path': '当前路径',
   'workspace.browse.go': '前往',

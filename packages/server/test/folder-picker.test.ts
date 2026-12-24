@@ -17,9 +17,12 @@ describe('folderDialogLaunch', () => {
     const script = Buffer.from(encoded, 'base64').toString('utf16le')
     expect(script).toContain('IFileDialog')
     expect(script).toContain('FOS_PICKFOLDERS')
+    expect(script).toContain('dialog.Show(IntPtr.Zero)')
+    expect(script).toContain('FolioWinPick-')
     expect(script).toContain('FolderBrowserDialog')
     expect(script).toContain("PSObject.Properties['UseDescriptionForTitle']")
     expect(script).toContain('FOLIO_PICK_B64:')
+    expect(script).not.toContain('ShowInTaskbar = $false')
     expect(script).not.toContain('[Console]::OutputEncoding')
     expect(script).not.toContain('C:\\课程\\资料')
     expect(launch?.env['FOLIO_PICK_INITIAL']).toBe('C:\\课程\\资料')
@@ -138,14 +141,24 @@ describe('pickFolder', () => {
     await mkdir(target, { recursive: true })
     const canonicalTarget = await realpath(target)
     try {
-      const result = await pickFolder({
+      const first = await pickFolder({
         platform: 'win32',
         env: { ...process.env, FOLIO_PICK_DRY_RUN: '1' },
         initial: canonicalTarget,
       })
-      expect(result.status).toBe('picked')
-      if (result.status === 'picked') {
-        expect((await realpath(result.path)).toLowerCase()).toBe(canonicalTarget.toLowerCase())
+      expect(first.status).toBe('picked')
+      if (first.status === 'picked') {
+        expect((await realpath(first.path)).toLowerCase()).toBe(canonicalTarget.toLowerCase())
+      }
+      // Second call exercises the cached DLL fast path (no csc.exe recompile).
+      const second = await pickFolder({
+        platform: 'win32',
+        env: { ...process.env, FOLIO_PICK_DRY_RUN: '1' },
+        initial: canonicalTarget,
+      })
+      expect(second.status).toBe('picked')
+      if (second.status === 'picked') {
+        expect((await realpath(second.path)).toLowerCase()).toBe(canonicalTarget.toLowerCase())
       }
     } finally {
       await rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })

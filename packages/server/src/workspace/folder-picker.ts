@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { accessSync, constants as fsConstants, existsSync, readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
 
@@ -35,28 +36,21 @@ export interface FolderDialogLaunch {
 const B64_PREFIX = 'FOLIO_PICK_B64:'
 
 /**
- * Compatible with both Windows PowerShell 5.1 (.NET Framework 4.x, C# 5.0 `csc.exe`)
- * and PowerShell 7+ (.NET 8+).
+ * Pure C# 5.0 helper compiled ONCE and cached as a DLL under `%LOCALAPPDATA%\folio\cache\`
+ * (so subsequent folder picks skip `csc.exe` and `System.Windows.Forms` completely).
  *
- * 1. Uses the modern Windows Vista/10/11 Explorer folder picker (`IFileDialog` + `FOS_PICKFOLDERS`),
- *    which supports Quick Access, address bar, and the Windows 11 Linux/WSL sidebar.
- * 2. Falls back to `System.Windows.Forms.FolderBrowserDialog` if COM / `Add-Type` is blocked
- *    (guarding `UseDescriptionForTitle`, which only exists in .NET Core 3.0+ and throws on PS 5.1).
- * 3. Emits the picked path as pure-ASCII UTF-8 Base64 (`FOLIO_PICK_B64:...`) so Chinese paths
- *    never garble under GBK/CP936 and `[Console]::OutputEncoding` never throws on headless handles.
+ * Passes `IntPtr.Zero` to `IFileDialog.Show(IntPtr.Zero)` so Windows gives the Explorer
+ * folder dialog its own taskbar icon and Alt-Tab entry — losing focus never makes it
+ * disappear. A short background watcher nudges it to the foreground once on open.
  */
-const WINDOWS_SCRIPT = `
-$ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type -AssemblyName System.Drawing
-
-$nativeReady = $false
-try {
-  Add-Type -TypeDefinition @"
+const WIN_PICK_CSHARP = `
 using System;
 using System.Runtime.InteropServices;
+using System.Threading;
 
 public static class FolioWinPick {
+  private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
   [DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
@@ -64,6 +58,8 @@ public static class FolioWinPick {
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, IntPtr ProcessId);
   [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
   [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+  [DllImport("user32.dll")] private static extern bool EnumThreadWindows(uint dwThreadId, EnumWindowsProc lpfn, IntPtr lParam);
+  [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hWnd);
 
   public static void HideConsole() {
     IntPtr console = GetConsoleWindow();
@@ -143,7 +139,7 @@ public static class FolioWinPick {
     }
   }
 
-  public static string PickFolder(IntPtr owner, string title, string initialPath, bool dryRun) {
+  public static string PickFolder(string title, string initialPath, bool dryRun) {
     IFileDialog dialog = (IFileDialog)new FileOpenDialogCom();
     try {
       uint options = 0;
@@ -175,7 +171,34 @@ public static class FolioWinPick {
           Marshal.ReleaseComObject(current);
         }
       }
-      hr = dialog.Show(owner);
+      uint mainThread = GetCurrentThreadId();
+      IntPtr console = GetConsoleWindow();
+      int[] done = new int[1];
+      ThreadPool.QueueUserWorkItem(delegate {
+        try {
+          IntPtr found = IntPtr.Zero;
+          for (int i = 0; i < 80; i++) {
+            if (Interlocked.CompareExchange(ref done[0], 0, 0) != 0) return;
+            EnumThreadWindows(mainThread, delegate(IntPtr h, IntPtr l) {
+              if (h != console && IsWindowVisible(h)) {
+                found = h;
+                return false;
+              }
+              return true;
+            }, IntPtr.Zero);
+            if (found != IntPtr.Zero) {
+              FocusWindow(found);
+              return;
+            }
+            Thread.Sleep(25);
+          }
+        } catch {}
+      });
+      try {
+        hr = dialog.Show(IntPtr.Zero);
+      } finally {
+        Interlocked.Exchange(ref done[0], 1);
+      }
       if (hr == ERROR_CANCELLED) return null;
       if (hr < 0) Marshal.ThrowExceptionForHR(hr);
       IShellItem resultItem = null;
@@ -191,11 +214,65 @@ public static class FolioWinPick {
     }
   }
 }
-"@
-  $nativeReady = $true
+`
+
+const WIN_PICK_DLL_NAME = `FolioWinPick-${createHash('sha256').update(WIN_PICK_CSHARP).digest('hex').slice(0, 12)}.dll`
+
+/**
+ * Compatible with both Windows PowerShell 5.1 (.NET Framework 4.x) and PowerShell 7+ (.NET 8+).
+ *
+ * 1. Loads cached `FolioWinPick-<hash>.dll` (or compiles once into `%LOCALAPPDATA%\folio\cache\`)
+ *    and opens the modern Windows Explorer folder picker (`IFileDialog` + `FOS_PICKFOLDERS`)
+ *    without loading `System.Windows.Forms` on the fast path.
+ * 2. Falls back to `System.Windows.Forms.FolderBrowserDialog` if COM / `Add-Type` is blocked.
+ * 3. Emits the picked path as pure-ASCII UTF-8 Base64 (`FOLIO_PICK_B64:...`).
+ */
+const WINDOWS_SCRIPT = `
+$ErrorActionPreference = 'Stop'
+$dryRun = $env:FOLIO_PICK_DRY_RUN -eq '1'
+$warmOnly = $env:FOLIO_PICK_WARM_ONLY -eq '1'
+
+$cs = @'
+${WIN_PICK_CSHARP}
+'@
+
+$cacheDir = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'folio\\cache' } else { [System.IO.Path]::GetTempPath() }
+$dllPath = Join-Path $cacheDir '${WIN_PICK_DLL_NAME}'
+$nativeReady = $false
+try {
+  if (Test-Path -LiteralPath $dllPath -PathType Leaf) {
+    try {
+      Add-Type -Path $dllPath
+      $nativeReady = $true
+    } catch {
+      Remove-Item -LiteralPath $dllPath -Force -ErrorAction SilentlyContinue
+    }
+  }
+  if (-not $nativeReady) {
+    try { [void](New-Item -ItemType Directory -Path $cacheDir -Force) } catch {}
+    $tmpDll = Join-Path $cacheDir ('tmp-' + [Guid]::NewGuid().ToString('N') + '.dll')
+    $compiledToCache = $false
+    try {
+      Add-Type -TypeDefinition $cs -OutputAssembly $tmpDll
+      try { Move-Item -LiteralPath $tmpDll -Destination $dllPath -Force } catch {}
+      if (Test-Path -LiteralPath $dllPath -PathType Leaf) {
+        Add-Type -Path $dllPath
+        $compiledToCache = $true
+        $nativeReady = $true
+      }
+    } catch {
+      Remove-Item -LiteralPath $tmpDll -Force -ErrorAction SilentlyContinue
+    }
+    if (-not $compiledToCache) {
+      Add-Type -TypeDefinition $cs
+      $nativeReady = $true
+    }
+  }
 } catch {
-  if ($env:FOLIO_PICK_DRY_RUN -eq '1') { throw }
+  if ($dryRun) { throw }
 }
+
+if ($warmOnly) { exit 0 }
 
 if ($nativeReady) {
   try { [FolioWinPick]::HideConsole() } catch {}
@@ -207,6 +284,7 @@ function Emit-PickedPath([string]$p) {
 }
 
 function New-FallbackDialog([string]$initial) {
+  Add-Type -AssemblyName System.Windows.Forms
   $d = New-Object System.Windows.Forms.FolderBrowserDialog
   $d.Description = 'Choose Workspace Folder'
   $d.ShowNewFolderButton = $true
@@ -219,58 +297,39 @@ function New-FallbackDialog([string]$initial) {
 
 $start = $env:FOLIO_PICK_INITIAL
 if ($start -and -not (Test-Path -LiteralPath $start -PathType Container)) { $start = '' }
-$dryRun = $env:FOLIO_PICK_DRY_RUN -eq '1'
 
-$owner = New-Object System.Windows.Forms.Form
-$owner.TopMost = $true
-$owner.ShowInTaskbar = $false
-$owner.FormBorderStyle = 'None'
-$owner.StartPosition = 'Manual'
-$owner.Location = New-Object System.Drawing.Point(-32000, -32000)
-$owner.Size = New-Object System.Drawing.Size(1, 1)
-$owner.Opacity = 0
-try {
-  if (-not $dryRun) {
-    $owner.Show()
-    $owner.Activate()
-    if ($nativeReady) {
-      try { [FolioWinPick]::FocusWindow($owner.Handle) } catch {}
-    }
-  }
-  if ($dryRun) {
-    $fallback = New-FallbackDialog $start
-    $fallback.Dispose()
-  }
-  if ($nativeReady) {
-    try {
-      $ownerHandle = if ($dryRun) { [IntPtr]::Zero } else { $owner.Handle }
-      $picked = [FolioWinPick]::PickFolder($ownerHandle, 'Choose Workspace Folder', $start, $dryRun)
-      if ($picked) {
-        Emit-PickedPath $picked
-        exit 0
-      }
-      exit 1
-    } catch {
-      if ($dryRun) { throw }
-    }
-  }
-  $dialog = New-FallbackDialog $start
+if ($dryRun) {
+  $fallback = New-FallbackDialog $start
+  $fallback.Dispose()
+}
+
+if ($nativeReady) {
   try {
-    if ($dryRun) {
-      if ($dialog.SelectedPath) { Emit-PickedPath $dialog.SelectedPath }
-      exit 0
-    }
-    $result = $dialog.ShowDialog($owner)
-    if ($result -eq [System.Windows.Forms.DialogResult]::OK -and $dialog.SelectedPath) {
-      Emit-PickedPath $dialog.SelectedPath
+    $picked = [FolioWinPick]::PickFolder('Choose Workspace Folder', $start, $dryRun)
+    if ($picked) {
+      Emit-PickedPath $picked
       exit 0
     }
     exit 1
-  } finally {
-    $dialog.Dispose()
+  } catch {
+    if ($dryRun) { throw }
   }
+}
+
+$dialog = New-FallbackDialog $start
+try {
+  if ($dryRun) {
+    if ($dialog.SelectedPath) { Emit-PickedPath $dialog.SelectedPath }
+    exit 0
+  }
+  $result = $dialog.ShowDialog()
+  if ($result -eq [System.Windows.Forms.DialogResult]::OK -and $dialog.SelectedPath) {
+    Emit-PickedPath $dialog.SelectedPath
+    exit 0
+  }
+  exit 1
 } finally {
-  $owner.Dispose()
+  $dialog.Dispose()
 }
 `
 
@@ -278,6 +337,8 @@ try {
 export function encodePowerShell(script: string): string {
   return Buffer.from(script, 'utf16le').toString('base64')
 }
+
+const ENCODED_WINDOWS_SCRIPT = encodePowerShell(WINDOWS_SCRIPT)
 
 const MAC_SCRIPT = `try
   return POSIX path of (choose folder with prompt "Choose Workspace Folder")
@@ -375,7 +436,7 @@ export function folderDialogLaunch(options: {
   if (options.platform === 'win32') {
     const root = options.env['SystemRoot'] ?? options.env['SYSTEMROOT']
     const command = root !== undefined && root !== '' ? path.win32.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe') : 'powershell.exe'
-    return { command, args: ['-NoProfile', '-STA', '-EncodedCommand', encodePowerShell(WINDOWS_SCRIPT)], env }
+    return { command, args: ['-NoProfile', '-STA', '-EncodedCommand', ENCODED_WINDOWS_SCRIPT], env }
   }
   if (options.platform === 'darwin') {
     return { command: 'osascript', args: ['-e', MAC_SCRIPT], env }
@@ -392,13 +453,41 @@ export function folderDialogLaunch(options: {
     if (psCmd !== undefined) {
       return {
         command: psCmd,
-        args: ['-NoProfile', '-STA', '-EncodedCommand', encodePowerShell(WINDOWS_SCRIPT)],
+        args: ['-NoProfile', '-STA', '-EncodedCommand', ENCODED_WINDOWS_SCRIPT],
         env: { ...env, FOLIO_PICK_INITIAL: '' },
         wslWindowsPicker: true,
       }
     }
   }
   return linuxDialogLaunch(options.initial ?? '', env, exists)
+}
+
+/**
+ * Pre-compiles `FolioWinPick-<hash>.dll` once in the background on Windows/WSL so the
+ * very first "Open Folder" click opens immediately without waiting on `csc.exe`.
+ * No-op on macOS/Linux, when native pick is disabled, or when the cache DLL already exists.
+ */
+export function warmFolderPickerCache(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): void {
+  if (env[NATIVE_PICK_ENV] === 'off' || env['VITEST'] !== undefined) return
+  if (platform !== 'win32' && !isWsl(platform, env)) return
+  if (platform === 'win32' && env['LOCALAPPDATA']) {
+    const cached = path.win32.join(env['LOCALAPPDATA'], 'folio', 'cache', WIN_PICK_DLL_NAME)
+    if (existsSync(cached)) return
+  }
+  const launch = folderDialogLaunch({ platform, env })
+  if (launch === undefined) return
+  const warmEnv: NodeJS.ProcessEnv = {
+    ...launch.env,
+    FOLIO_PICK_WARM_ONLY: '1',
+    ...(launch.wslWindowsPicker ? { WSLENV: appendWslEnv(launch.env['WSLENV'], 'FOLIO_PICK_WARM_ONLY') } : {}),
+  }
+  try {
+    const child = spawn(launch.command, launch.args, { env: warmEnv, stdio: 'ignore', windowsHide: true })
+    child.once('error', () => undefined)
+    child.unref()
+  } catch {
+    // non-fatal warm-up
+  }
 }
 
 function absolutePath(line: string, platform: NodeJS.Platform): boolean {

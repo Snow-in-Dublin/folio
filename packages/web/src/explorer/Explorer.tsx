@@ -276,7 +276,6 @@ export function Explorer() {
 
   const chooseFolder = async (): Promise<void> => {
     setMenuOpen(false)
-    toast(t('workspace.pick.opening'), 'info')
     try {
       const picked = await client.request('workspace/pick', {})
       if (picked.status === 'picked') {

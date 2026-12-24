@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { ConfigError, DEFAULT_PORT, USAGE, defaultWebRoot, parseCli } from './config.ts'
 import { createWorkbenchServer } from './server.ts'
+import { warmFolderPickerCache } from '../workspace/folder-picker.ts'
 
 let chosenPort = DEFAULT_PORT
 
@@ -36,6 +37,7 @@ async function main(): Promise<void> {
     },
   )
   const running = await server.start()
+  warmFolderPickerCache()
   const webBuilt = existsSync(path.join(webRoot, 'index.html'))
 
   process.stdout.write(
