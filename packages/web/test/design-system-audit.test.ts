@@ -18,9 +18,13 @@ function stripCssComments(source: string): string {
   return source.replace(/\/\*[\s\S]*?\*\//g, '')
 }
 
+function relPosix(file: string): string {
+  return relative(SRC_DIR, file).replaceAll('\\', '/')
+}
+
 describe('Folio Design System v2 — Strict Zero-Bypass Audit', () => {
   const cssFiles = walk(SRC_DIR, ['.css'])
-  const nonTokenCss = cssFiles.filter(f => !f.endsWith('/styles/tokens.css'))
+  const nonTokenCss = cssFiles.filter(f => relPosix(f) !== 'styles/tokens.css')
   const tsxFiles = walk(SRC_DIR, ['.ts', '.tsx'])
 
   it('blocks raw hex, rgb(), and rgba() colors outside tokens.css', () => {
@@ -96,7 +100,7 @@ describe('Folio Design System v2 — Strict Zero-Bypass Audit', () => {
   it('requires every icon to come from src/ui/Icon.tsx (no direct lucide-react imports or raw UI <svg>)', () => {
     const violations: string[] = []
     for (const file of tsxFiles) {
-      const rel = relative(SRC_DIR, file)
+      const rel = relPosix(file)
       if (rel === 'ui/Icon.tsx') continue
       const text = readFileSync(file, 'utf8')
       if (/from\s+['"]lucide-react['"]/.test(text)) {
@@ -271,7 +275,7 @@ describe('Folio Design System v2 — Strict Zero-Bypass Audit', () => {
 
 describe('no leftovers', () => {
   const files = walk(SRC_DIR, ['.ts', '.tsx'])
-  const isMessages = (file: string): boolean => relative(SRC_DIR, file).startsWith('i18n')
+  const isMessages = (file: string): boolean => relPosix(file).startsWith('i18n/')
   const code = files.filter(file => !isMessages(file)).map(file => readFileSync(file, 'utf8'))
 
   it('uses every message key', () => {

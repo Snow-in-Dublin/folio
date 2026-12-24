@@ -1,7 +1,6 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createWorkbenchServer } from '../src/index.ts'
 import { openBrowserSession, TestClient } from './helpers.ts'
@@ -16,12 +15,12 @@ import { openBrowserSession, TestClient } from './helpers.ts'
  */
 async function writeCodexLikeV2Agent(dir: string): Promise<string> {
   const scriptPath = join(dir, 'codex-like-agent.mjs')
-  const sdkPath = fileURLToPath(new URL('../node_modules/@agentclientprotocol/sdk/dist/v2/stable/acp.js', import.meta.url))
+  const sdkUrl = new URL('../node_modules/@agentclientprotocol/sdk/dist/v2/stable/acp.js', import.meta.url).href
   const source = `
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { Readable, Writable } from 'node:stream'
-import { agent as createV2Agent, methods, ndJsonStream, PROTOCOL_VERSION, RequestError } from ${JSON.stringify(sdkPath)}
+import { agent as createV2Agent, methods, ndJsonStream, PROTOCOL_VERSION, RequestError } from ${JSON.stringify(sdkUrl)}
 
 const logFile = process.env.FAKE_LOG || ''
 const persistedFile = process.env.FAKE_PERSISTED || ''

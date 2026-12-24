@@ -1,7 +1,6 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { DEFAULT_TOOL_POLICY } from '@folio/protocol'
 import {
@@ -17,12 +16,12 @@ import { openBrowserSession, TestClient } from './helpers.ts'
 /** Writes a minimal strict ACP v2 agent script (no `_wb` extension) supporting configurable behavior. */
 async function writeFakeV2Agent(dir: string, filename: string): Promise<string> {
   const scriptPath = join(dir, filename)
-  const sdkPath = fileURLToPath(new URL('../node_modules/@agentclientprotocol/sdk/dist/v2/stable/acp.js', import.meta.url))
+  const sdkUrl = new URL('../node_modules/@agentclientprotocol/sdk/dist/v2/stable/acp.js', import.meta.url).href
   const source = `
 import { appendFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { Readable, Writable } from 'node:stream'
-import { agent as createV2Agent, methods, ndJsonStream, PROTOCOL_VERSION, RequestError } from ${JSON.stringify(sdkPath)}
+import { agent as createV2Agent, methods, ndJsonStream, PROTOCOL_VERSION, RequestError } from ${JSON.stringify(sdkUrl)}
 
 const mode = process.env.FAKE_V2_MODE || 'clean'
 const defaultModel = process.env.FAKE_V2_DEFAULT_MODEL || 'model-a'

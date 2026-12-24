@@ -1,5 +1,8 @@
 import { spawn } from 'node:child_process'
-import { closeSync, openSync, readSync, statSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { closeSync, openSync, readFileSync, readSync, rmSync, statSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
 import { isVideoPath } from '@folio/shared'
 
 const FRAME_TIMEOUT_MS = 30_000
@@ -133,6 +136,12 @@ export interface CaptureOptions {
   timeoutMs?: number
   /** Also return a 16\u00d716 gray signature from the same ffmpeg process. */
   signature?: boolean
+  /**
+   * How the 16\u00d716 gray output is transferred from ffmpeg.
+   * Defaults to `'pipe'` (`pipe:3`) on POSIX and `'file'` (temp file) on Windows,
+   * where Win32 ffmpeg cannot write to inherited fd 3 (`EBADF`).
+   */
+  signatureTransport?: 'pipe' | 'file'
 }
 
 export interface CapturedFrame {
@@ -172,8 +181,15 @@ export function captureFrameWith(file: string, t: number, options?: CaptureOptio
   const maxWidth = finiteWidth(options?.maxWidth)
   const timeout = options?.timeoutMs ?? FRAME_TIMEOUT_MS
   const withSignature = options?.signature === true
+  const useSigFile =
+    withSignature
+    && (options?.signatureTransport === 'file'
+      || (options?.signatureTransport === undefined && process.platform === 'win32'))
+  const usePipe3 = withSignature && !useSigFile
+  const sigFile = useSigFile ? path.join(tmpdir(), `folio-sig-${process.pid}-${randomUUID()}.raw`) : undefined
   const scale = `scale='min(${String(maxWidth)},iw)':-2`
   const args = [
+    ...(sigFile !== undefined ? ['-y'] : []),
     '-v', 'error',
     '-protocol_whitelist', 'file',
     '-f', format,
@@ -187,7 +203,8 @@ export function captureFrameWith(file: string, t: number, options?: CaptureOptio
     args.push(
       '-filter_complex', `${scale},split[png][sig];[sig]scale=16:16,format=gray[gray]`,
       '-map', '[png]', '-ss', String(fine), '-frames:v', '1', '-f', 'image2pipe', '-vcodec', 'png', 'pipe:1',
-      '-map', '[gray]', '-ss', String(fine), '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'gray', 'pipe:3',
+      '-map', '[gray]', '-ss', String(fine), '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'gray',
+      sigFile ?? 'pipe:3',
     )
   } else {
     args.push('-ss', String(fine), '-frames:v', '1', '-vf', scale, '-f', 'image2pipe', '-vcodec', 'png', 'pipe:1')
@@ -197,17 +214,34 @@ export function captureFrameWith(file: string, t: number, options?: CaptureOptio
       reject(new FrameError('aborted'))
       return
     }
-    const child = spawn('ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe', ...(withSignature ? ['pipe' as const] : [])] })
+    const child = spawn('ffmpeg', args, {
+      stdio: ['ignore', 'pipe', 'pipe', ...(usePipe3 ? ['pipe' as const] : [])],
+      windowsHide: true,
+    })
     const out: Buffer[] = []
     const err: Buffer[] = []
     const extra: Buffer[] = []
     let outLen = 0
     let settled = false
+    let pendingFailure: FrameError | undefined
+    let closeFallback: ReturnType<typeof setTimeout> | undefined
     const max = 32 * 1024 * 1024
+    const cleanupSigFile = (): void => {
+      if (sigFile === undefined) return
+      try {
+        rmSync(sigFile, { force: true, maxRetries: 5, retryDelay: 50 })
+      } catch {
+        // ignore temp file cleanup errors
+      }
+    }
     const finish = (error: Error | undefined, frame?: CapturedFrame): void => {
       if (settled) return
       settled = true
       clearTimeout(timer)
+      if (closeFallback !== undefined) {
+        clearTimeout(closeFallback)
+        closeFallback = undefined
+      }
       options?.signal?.removeEventListener('abort', onAbort)
       child.stdout?.destroy()
       child.stderr?.destroy()
@@ -216,15 +250,29 @@ export function captureFrameWith(file: string, t: number, options?: CaptureOptio
       else if (frame !== undefined) resolve(frame)
     }
     const kill = (): void => {
-      if (child.pid !== undefined && child.exitCode === null) child.kill('SIGKILL')
+      if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+    }
+    const terminate = (error: FrameError): void => {
+      if (settled) return
+      pendingFailure ??= error
+      kill()
+      if (child.exitCode !== null || child.signalCode !== null) {
+        cleanupSigFile()
+        finish(pendingFailure)
+        return
+      }
+      if (closeFallback === undefined) {
+        closeFallback = setTimeout(() => {
+          cleanupSigFile()
+          finish(pendingFailure)
+        }, 1500)
+      }
     }
     const onAbort = (): void => {
-      kill()
-      finish(new FrameError('aborted'))
+      terminate(new FrameError('aborted'))
     }
     const timer = setTimeout(() => {
-      kill()
-      finish(new FrameError(`ffmpeg timed out after ${timeout / 1000}s`))
+      terminate(new FrameError(`ffmpeg timed out after ${timeout / 1000}s`))
     }, timeout)
     const swallow = (stream: { on(event: 'error', listener: (error: NodeJS.ErrnoException) => void): void } | null | undefined): void => {
       stream?.on('error', (error: NodeJS.ErrnoException) => {
@@ -239,8 +287,7 @@ export function captureFrameWith(file: string, t: number, options?: CaptureOptio
     child.stdout?.on('data', (chunk: Buffer) => {
       outLen += chunk.length
       if (outLen > max) {
-        kill()
-        finish(new FrameError('ffmpeg stdout exceeded the buffer'))
+        terminate(new FrameError('ffmpeg stdout exceeded the buffer'))
         return
       }
       out.push(chunk)
@@ -251,18 +298,21 @@ export function captureFrameWith(file: string, t: number, options?: CaptureOptio
       third.on('data', (chunk: Buffer) => { extra.push(chunk) })
     }
     child.on('error', error => {
+      cleanupSigFile()
       const code = (error as NodeJS.ErrnoException).code
       if (code === 'ENOENT') finish(new FrameError('ffmpeg is not installed or not on PATH'))
       else if (code === 'EPIPE') finish(new FrameError('aborted'))
       else finish(new FrameError(error.message.slice(0, 300)))
     })
     child.on('close', code => {
-      if (options?.signal?.aborted === true) {
-        finish(new FrameError('aborted'))
+      if (pendingFailure !== undefined || options?.signal?.aborted === true) {
+        cleanupSigFile()
+        finish(pendingFailure ?? new FrameError('aborted'))
         return
       }
       const errText = Buffer.concat(err).toString('utf8')
       if (code !== 0) {
+        cleanupSigFile()
         if (errText.includes('does not contain any stream') || errText.includes('Stream map') || errText.includes('matches no streams')) {
           finish(new FrameError('文件没有视频流'))
           return
@@ -272,10 +322,22 @@ export function captureFrameWith(file: string, t: number, options?: CaptureOptio
       }
       const png = Buffer.concat(out)
       if (png.length === 0) {
+        cleanupSigFile()
         finish(new FrameError(`ffmpeg produced no frame at t=${t}`))
         return
       }
-      const signature = withSignature ? new Uint8Array(Buffer.concat(extra)) : undefined
+      let signature: Uint8Array | undefined
+      if (sigFile !== undefined) {
+        try {
+          signature = new Uint8Array(readFileSync(sigFile))
+        } catch {
+          signature = undefined
+        } finally {
+          cleanupSigFile()
+        }
+      } else if (withSignature) {
+        signature = new Uint8Array(Buffer.concat(extra))
+      }
       if (withSignature && (signature === undefined || signature.length === 0)) {
         finish(new FrameError('ffmpeg produced no signature'))
         return

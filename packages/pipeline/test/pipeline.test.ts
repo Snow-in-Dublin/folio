@@ -92,7 +92,7 @@ function runner(store: MemoryStore, ai: ReturnType<typeof fakeAi>, file: string)
 afterEach(async () => {
   while (dirs.length > 0) {
     const dir = dirs.pop()
-    if (dir !== undefined) await rm(dir, { recursive: true, force: true })
+    if (dir !== undefined) await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
 })
 

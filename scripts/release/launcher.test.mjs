@@ -72,7 +72,7 @@ test('launcher defaults to port 18787, respects FOLIO_PORT, and lets --port over
     assert.equal(fromFlag.status, 0, fromFlag.stderr)
     assert.match(fromFlag.stdout, /http:\/\/127\.0\.0\.1:20001\//)
   } finally {
-    rmSync(dir, { recursive: true, force: true })
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
 })
 
@@ -95,6 +95,6 @@ test('launcher exits non-zero and preserves occupied-port error from server', ()
     assert.match(res.stderr, /port 18787 is already in use/)
     assert.match(res.stderr, /Folio failed to start\./)
   } finally {
-    rmSync(dir, { recursive: true, force: true })
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
 })

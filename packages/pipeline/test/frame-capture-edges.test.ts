@@ -17,7 +17,7 @@ const dirs: string[] = []
 afterEach(async () => {
   while (dirs.length > 0) {
     const dir = dirs.pop()
-    if (dir !== undefined) await rm(dir, { recursive: true, force: true })
+    if (dir !== undefined) await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
 })
 
@@ -66,6 +66,11 @@ describe('capture signature', () => {
     expect(mean(black.signature ?? new Uint8Array())).toBeLessThan(8)
     const again = await frameSignature(white.png)
     expect(signatureDistance(white.signature ?? new Uint8Array(), again)).toBeLessThanOrEqual(2)
+    // Exercise the file-backed signature transport used on Windows (where pipe:3 yields EBADF).
+    const viaFile = await captureFrameWith(file, 25, { signature: true, signatureTransport: 'file' })
+    expect(pngCount(viaFile.png)).toBe(1)
+    expect(viaFile.signature?.length).toBe(256)
+    expect(signatureDistance(viaFile.signature ?? new Uint8Array(), again)).toBeLessThanOrEqual(2)
     const doubled = Buffer.concat([white.png, white.png])
     await expect(frameSignature(doubled)).rejects.toThrow(/one PNG/)
   }, 40_000)

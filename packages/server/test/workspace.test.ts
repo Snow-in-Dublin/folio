@@ -48,7 +48,8 @@ describe('parseRelativePath', () => {
     expect(parseRelativePath('.')).toEqual([])
     expect(parseRelativePath('a//b/./c/')).toEqual(['a', 'b', 'c'])
     expect(parseRelativePath('笔记/线代 第3讲.md')).toEqual(['笔记', '线代 第3讲.md'])
-    expect(parseRelativePath('..foo/bar..')).toEqual(['..foo', 'bar..'])
+    expect(parseRelativePath('..foo/bar..', 'linux')).toEqual(['..foo', 'bar..'])
+    expect(() => parseRelativePath('..foo/bar..', 'win32')).toThrowError(WorkspaceError)
   })
 
   it.each([
