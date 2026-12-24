@@ -204,13 +204,35 @@ test.describe('agent panel', () => {
   })
 
   test('restores the active conversation from server workspace state even after clearing localStorage', async ({ app: page }) => {
+    const readServerActiveConvId = () =>
+      page.evaluate(async () => {
+        const client = (window as unknown as { __wbClient: { request(m: string, p: unknown): Promise<{ state: { activeConversationId?: string } | null }> } }).__wbClient
+        const res = await client.request('workspace/state/get', {})
+        return res.state?.activeConversationId ?? null
+      })
+
     const agent = page.getByRole('complementary', { name: 'Agent' })
+    await expect(agent.getByRole('textbox', { name: '给 Agent 的消息' })).toBeEnabled()
     await agent.getByRole('button', { name: '新建会话' }).click()
+    await expect(agent.getByText('向 Agent 提问')).toBeVisible()
+    let conv1Id: string | null = null
+    await expect.poll(async () => {
+      conv1Id = await readServerActiveConvId()
+      return conv1Id
+    }).not.toBeNull()
+
     await send(page, 'first persisted conv')
     await expect(agent.getByRole('log')).toContainText('first persisted conv')
     await expect(agent.getByRole('log')).toContainText('Mock answer')
 
     await agent.getByRole('button', { name: '新建会话' }).click()
+    await expect(agent.getByText('向 Agent 提问')).toBeVisible()
+    await expect(agent.getByText('first persisted conv')).toHaveCount(0)
+    await expect.poll(async () => {
+      const current = await readServerActiveConvId()
+      return current !== null && current !== conv1Id
+    }).toBe(true)
+
     await send(page, 'second newer conv')
     await expect(agent.getByRole('log')).toContainText('second newer conv')
     await expect(agent.getByRole('log')).toContainText('Mock answer')
@@ -221,13 +243,7 @@ test.describe('agent panel', () => {
     await expect(agent.getByRole('log')).toContainText('first persisted conv')
     await expect(agent.getByRole('log')).not.toContainText('second newer conv')
 
-    await expect.poll(() =>
-      page.evaluate(async () => {
-        const client = (window as unknown as { __wbClient: { request(m: string, p: unknown): Promise<{ state: { activeConversationId?: string } | null }> } }).__wbClient
-        const res = await client.request('workspace/state/get', {})
-        return res.state?.activeConversationId ?? null
-      }),
-    ).not.toBeNull()
+    await expect.poll(readServerActiveConvId).toBe(conv1Id)
 
     await page.evaluate(() => localStorage.clear())
     await page.reload()
