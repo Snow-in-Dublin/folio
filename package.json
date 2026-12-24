@@ -21,7 +21,7 @@
     "build": "pnpm -r build",
     "typecheck": "pnpm -r typecheck",
     "lint": "eslint . --max-warnings 0",
-    "test": "vitest run && node --test scripts/release/windows-cmd.test.mjs",
+    "test": "vitest run && node --test scripts/release/windows-cmd.test.mjs scripts/release/launcher.test.mjs",
     "dev:server": "node --conditions=@folio/source packages/server/src/bin.ts --workspace dev-workspace --create-workspace",
     "dev": "node scripts/dev.mjs",
     "e2e": "pnpm --filter @folio/web e2e",

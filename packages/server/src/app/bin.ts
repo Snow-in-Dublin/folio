@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 import { existsSync } from 'node:fs'
 import path from 'node:path'
-import { ConfigError, USAGE, defaultWebRoot, parseCli } from './config.ts'
+import { ConfigError, DEFAULT_PORT, USAGE, defaultWebRoot, parseCli } from './config.ts'
 import { createWorkbenchServer } from './server.ts'
+
+let chosenPort = DEFAULT_PORT
 
 async function main(): Promise<void> {
   let parsed
@@ -21,6 +23,7 @@ async function main(): Promise<void> {
   }
 
   const debug = process.env['FOLIO_DEBUG'] === '1'
+  chosenPort = parsed.config.port ?? DEFAULT_PORT
   const webRoot = parsed.config.webRoot ?? defaultWebRoot()
   const server = await createWorkbenchServer(
     { ...parsed.config, webRoot },
@@ -67,7 +70,9 @@ async function main(): Promise<void> {
 main().catch(error => {
   const code = (error as NodeJS.ErrnoException).code
   process.stderr.write(
-    code === 'EADDRINUSE' ? 'folio-server: the port is already in use (pick another with --port)\n' : `folio-server: ${error instanceof Error ? error.message : String(error)}\n`,
+    code === 'EADDRINUSE'
+      ? `folio-server: port ${chosenPort} is already in use. Stop the process using port ${chosenPort} or pass --port <n> (or FOLIO_PORT=<n>).\n`
+      : `folio-server: ${error instanceof Error ? error.message : String(error)}\n`,
   )
   process.exit(1)
 })

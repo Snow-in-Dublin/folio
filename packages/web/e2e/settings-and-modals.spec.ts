@@ -209,4 +209,50 @@ test.describe('UI revision regressions', () => {
       await srv.stop()
     }
   })
+
+  test('persists theme, locale, editor width, and attach-reader preferences on server across localStorage clear', async ({ app: page }) => {
+    await page.getByRole('treeitem', { name: 'welcome.md' }).click()
+    await expect(page.getByTestId('reader-summary')).toBeVisible()
+
+    // Toggle dark theme in sidebar.
+    await page.getByRole('button', { name: '切换到深色模式' }).click()
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+
+    // Toggle wide editor width.
+    await page.getByTestId('doc-more-btn').click()
+    await page.getByRole('menuitem', { name: '切换为宽屏阅读' }).click()
+    await expect(page.locator('[data-width="wide"]')).toBeVisible()
+
+    // Turn off attachReader context chip in Agent composer.
+    await page.getByTestId('reader-summary').locator('button').click()
+    await expect(page.getByTestId('reader-summary')).toHaveCount(0)
+
+    // Switch interface language to English in Settings > Workspace.
+    const settings = await openSettings(page, '工作区')
+    await settings.getByTestId('interface-language-select').click()
+    await page.getByRole('option', { name: 'English' }).click()
+    await expect(page.locator('html')).toHaveAttribute('lang', 'en-US')
+    await page.getByRole('dialog', { name: 'Settings' }).getByRole('button', { name: 'Close' }).click()
+
+    // Confirm all four user settings landed on disk via settings/get, then wipe localStorage and reload.
+    await expect.poll(() =>
+      page.evaluate(async () => {
+        const client = (window as unknown as { __wbClient: { request(m: string, p: unknown): Promise<{ user: Record<string, unknown> }> } }).__wbClient
+        const view = await client.request('settings/get', {})
+        return view.user
+      }),
+    ).toMatchObject({
+      ui: { theme: 'dark', locale: 'en-US' },
+      editor: { wideMode: true },
+      agent: { attachReader: false },
+    })
+
+    await page.evaluate(() => localStorage.clear())
+    await page.reload()
+
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+    await expect(page.locator('html')).toHaveAttribute('lang', 'en-US')
+    await expect(page.locator('[data-width="wide"]')).toBeVisible()
+    await expect(page.getByTestId('reader-summary')).toHaveCount(0)
+  })
 })

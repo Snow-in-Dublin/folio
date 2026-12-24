@@ -2,7 +2,7 @@ import { Icon } from '../ui/Icon.tsx'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { FileHistoryEntry, WorkspaceHistoryEntry } from '@folio/protocol'
 import { useApp } from '../app/AppContext.tsx'
-import { setLocale, t, useLocale } from '../i18n/index.ts'
+import { t, useLocale } from '../i18n/index.ts'
 import { describeError } from '../lib/errors.ts'
 import { Button } from '../ui/Button.tsx'
 import { useConfirm } from '../ui/Confirm.tsx'
@@ -76,7 +76,7 @@ export function StartPage({
   onOpenSampleWorkspace,
 }: StartPageProps) {
   const locale = useLocale()
-  const { client, connection, workspaceId, toast } = useApp()
+  const { client, connection, workspaceId, toast, setAppLocale } = useApp()
   const confirm = useConfirm()
   const searchRef = useRef<HTMLInputElement>(null)
   const rootRef = useRef<HTMLDivElement>(null)
@@ -464,7 +464,7 @@ export function StartPage({
               variant="ghost"
               size="sm"
               data-testid="start-locale-toggle"
-              onClick={() => setLocale(locale === 'zh-CN' ? 'en-US' : 'zh-CN')}
+              onClick={() => setAppLocale(locale === 'zh-CN' ? 'en-US' : 'zh-CN')}
             >
               {locale === 'zh-CN' ? 'EN' : '中文'}
             </Button>

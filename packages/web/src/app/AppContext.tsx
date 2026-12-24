@@ -12,14 +12,20 @@ import type { IsolatedDraft, WatchStatus } from '../state/appStore.ts'
 import { sameStamp } from '../gateway/client.ts'
 import { GatewayRequestError } from '../gateway/types.ts'
 import type { WorkspaceStamp } from '../gateway/types.ts'
-import { t, useLocale } from '../i18n/index.ts'
+import { setLocale, t, useLocale } from '../i18n/index.ts'
+import type { Locale } from '../i18n/index.ts'
+import { readAttachReader, writeAttachReader } from '../agent/useChat.ts'
 import { anchorOpenMessage } from '../lib/anchors.ts'
 import { describeError } from '../lib/errors.ts'
 import { basename, fileKind } from '../lib/files.ts'
 import { defaultStore, readJson, removeKey } from '../lib/storage.ts'
 import { dispatchAnchor } from '../player/openAnchor.ts'
+import { saveAppearance } from '../state/appearance.ts'
+import type { Appearance } from '../state/appearance.ts'
 import { activeTabOf, allTabs, findTab, pluginTabId, presetIdOfTab, toRecoveryTabs } from '../state/editorGroups.ts'
 import type { EditorGroupsState } from '../state/editorGroups.ts'
+import { readEditorViewMode, readEditorWideMode, writeEditorViewMode, writeEditorWideMode } from '../state/editorPrefs.ts'
+import type { EditorViewMode } from '../state/editorPrefs.ts'
 import { fitLayout, LAYOUT_KEY, loadLayout, sanitizeLayout, saveLayout, splitGeometry, tabsStorageKey, viewportReducer } from '../state/layout.ts'
 import type { LayoutState } from '../state/layout.ts'
 import { useConfirm } from '../ui/Confirm.tsx'
@@ -73,6 +79,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [videoChatAutoSwitch, setVideoChatAutoSwitch] = useState(true)
   const [autoSaveMode, setAutoSaveMode] = useState<'1s' | '3s' | 'blur' | 'off'>('1s')
   const [completionSettings, setCompletionSettings] = useState<CompletionSettings>(DEFAULT_COMPLETION_SETTINGS)
+  const [editorWideMode, setEditorWideModeRaw] = useState(readEditorWideMode)
+  const [editorViewMode, setEditorViewModeRaw] = useState<EditorViewMode>(readEditorViewMode)
+  const [attachReader, setAttachReaderRaw] = useState(readAttachReader)
+  const [recoveredConversation, setRecoveredConversation] = useState<{ stampKey: string; conversationId: string | null; authoritative: boolean } | null>(null)
+  const touchedUserPrefsRef = useRef(new Set<string>())
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null)
   const [activePluginPanelKey, setActivePluginPanelKey] = useState<string | null>(null)
   const [noteJobs, setNoteJobs] = useState<ReadonlyMap<string, NoteJobSnapshot>>(() => new Map())
@@ -136,6 +147,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const pendingPatchRef = useRef<{
     layout?: LayoutState
     tabs?: EditorGroupsState
+    activeConversationId?: string | null
     playback?: Record<string, { time: number; sourceVersion: string } | null>
   }>({})
   const flushTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -155,7 +167,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (rec === null || !rec.ready || !sameStamp(docs.workspaceStamp, rec.stamp)) return
     const patch = pendingPatchRef.current
     const hasPlayback = patch.playback !== undefined && Object.keys(patch.playback).length > 0
-    if (patch.layout === undefined && patch.tabs === undefined && !hasPlayback) return
+    const hasConv = patch.activeConversationId !== undefined
+    if (patch.layout === undefined && patch.tabs === undefined && !hasPlayback && !hasConv) return
     pendingPatchRef.current = {}
     const payload = {
       ...rec.stamp,
@@ -163,6 +176,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       clientUpdatedAt: Date.now(),
       ...(patch.layout === undefined ? {} : { layout: patch.layout }),
       ...(patch.tabs === undefined ? {} : { tabs: toRecoveryTabs(patch.tabs) }),
+      ...(hasConv ? { activeConversationId: patch.activeConversationId } : {}),
       ...(hasPlayback ? { playback: patch.playback } : {}),
     }
     const expectedStamp = rec.stamp
@@ -193,6 +207,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }, delayMs)
     }
   }, [flushStatePatch])
+
+  const persistActiveConversationId = useCallback(
+    (id: string | null): void => {
+      const rec = recoveryRef.current
+      if (rec === null || docs.workspaceStamp === null || !sameStamp(rec.stamp, docs.workspaceStamp)) return
+      const stampKey = `${rec.stamp.workspaceId}:${rec.stamp.workspaceEpoch}:${rec.stamp.backendInstanceId}`
+      setRecoveredConversation({ stampKey, conversationId: id, authoritative: true })
+      pendingPatchRef.current.activeConversationId = id
+      scheduleStatePatch(150)
+    },
+    [docs, scheduleStatePatch],
+  )
 
   const registerTreeRefresh = useCallback((fn: (() => void) | null) => {
     treeRefreshRef.current = fn
@@ -262,19 +288,68 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [client],
   )
 
-  useEffect(() => {
-    if (connection !== 'open') return
-    let cancelled = false
-    void client
-      .request('settings/get', {})
-      .then(view => {
-        if (!cancelled) setCompletionSettings(resolveCompletionSettings(view.effective.completion ?? view.user.completion))
-      })
-      .catch(() => undefined)
-    return () => {
-      cancelled = true
-    }
-  }, [client, connection])
+  const hydrateEditorWideMode = useCallback((wide: boolean): void => {
+    writeEditorWideMode(wide)
+    setEditorWideModeRaw(wide)
+  }, [])
+
+  const hydrateEditorViewMode = useCallback((mode: EditorViewMode): void => {
+    writeEditorViewMode(mode)
+    setEditorViewModeRaw(mode)
+  }, [])
+
+  const hydrateAttachReader = useCallback((on: boolean): void => {
+    writeAttachReader(on)
+    setAttachReaderRaw(on)
+  }, [])
+
+  const setEditorWideMode = useCallback(
+    (wide: boolean): void => {
+      touchedUserPrefsRef.current.add('wideMode')
+      writeEditorWideMode(wide)
+      setEditorWideModeRaw(wide)
+      void client.request('settings/set', { scope: 'user', patch: { editor: { wideMode: wide } } }).catch(() => undefined)
+    },
+    [client],
+  )
+
+  const setEditorViewMode = useCallback(
+    (mode: EditorViewMode): void => {
+      touchedUserPrefsRef.current.add('viewMode')
+      writeEditorViewMode(mode)
+      setEditorViewModeRaw(mode)
+      void client.request('settings/set', { scope: 'user', patch: { editor: { viewMode: mode } } }).catch(() => undefined)
+    },
+    [client],
+  )
+
+  const setAttachReader = useCallback(
+    (on: boolean): void => {
+      touchedUserPrefsRef.current.add('attachReader')
+      writeAttachReader(on)
+      setAttachReaderRaw(on)
+      void client.request('settings/set', { scope: 'user', patch: { agent: { attachReader: on } } }).catch(() => undefined)
+    },
+    [client],
+  )
+
+  const setAppLocale = useCallback(
+    (next: Locale): void => {
+      touchedUserPrefsRef.current.add('locale')
+      setLocale(next)
+      void client.request('settings/set', { scope: 'user', patch: { ui: { locale: next } } }).catch(() => undefined)
+    },
+    [client],
+  )
+
+  const setAppTheme = useCallback(
+    (next: Appearance): void => {
+      touchedUserPrefsRef.current.add('theme')
+      saveAppearance(next)
+      void client.request('settings/set', { scope: 'user', patch: { ui: { theme: next } } }).catch(() => undefined)
+    },
+    [client],
+  )
 
   const updateWatchStatus = useCallback((next: WatchStatus, notifyRecovered = false) => {
     const previous = store.getState().workspace.watchStatus
@@ -307,6 +382,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         case 'home/hello': {
           app.acceptHomeHello(message.connectionId)
           setUnbound(true)
+          setRecoveredConversation(null)
           setHomeInfo({
             backendInstanceId: message.backendInstanceId,
             revision: message.revision,
@@ -353,13 +429,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
             skipNextLayoutSyncRef.current = desktopRef.current
             skipNextTabsSyncRef.current = getEditor()
             recoveryRef.current = { stamp: nextStamp, ready: false }
+            setRecoveredConversation(null)
 
             void client.request('workspace/state/get', {}).then(
               result => {
                 if (subscribeSeq !== subscribeSeqRef.current || !sameStamp(docs.workspaceStamp, nextStamp)) return
                 const state = result.state
+                const stampKey = `${nextStamp.workspaceId}:${nextStamp.workspaceEpoch}:${nextStamp.backendInstanceId}`
                 recoveryRef.current = { stamp: nextStamp, ready: true, baseRevision: state?.revision }
                 if (state !== null) {
+                  setRecoveredConversation({
+                    stampKey,
+                    conversationId: state.activeConversationId ?? null,
+                    authoritative: state.activeConversationId !== undefined || state.activeConversationUpdatedAt !== undefined,
+                  })
                   if (state.layout !== undefined && !userTouchedLayoutRef.current) {
                     const hydratedLayout = sanitizeLayout(state.layout)
                     skipNextLayoutSyncRef.current = hydratedLayout
@@ -378,6 +461,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
                   }
                   removeKey(tabsStorageKey(nextStamp.workspaceId))
                 } else {
+                  setRecoveredConversation({ stampKey, conversationId: null, authoritative: false })
                   const legacyStore = defaultStore()
                   const legacyLayout = readJson(LAYOUT_KEY, legacyStore)
                   const legacyTabsKey = tabsStorageKey(nextStamp.workspaceId)
@@ -417,6 +501,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
                   if (pendingOpenRef.current?.targetPath === message.workspacePath) {
                     pendingOpenRef.current = null
                   }
+                  setRecoveredConversation({
+                    stampKey: `${nextStamp.workspaceId}:${nextStamp.workspaceEpoch}:${nextStamp.backendInstanceId}`,
+                    conversationId: null,
+                    authoritative: false,
+                  })
                   recoveryRef.current = { stamp: nextStamp, ready: true }
                   flushStatePatch()
                 }
@@ -1029,6 +1118,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setShellViewRaw,
     setVideoChatAutoSwitch,
     setAutoSaveMode,
+    setCompletionSettings,
+    hydrateEditorWideMode,
+    hydrateEditorViewMode,
+    hydrateAttachReader,
+    touchedUserPrefsRef,
     setActiveConversationId,
   })
 
@@ -1101,6 +1195,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setAutoSaveMode,
       completionSettings,
       updateCompletionSettings,
+      editorWideMode,
+      setEditorWideMode,
+      editorViewMode,
+      setEditorViewMode,
+      attachReader,
+      setAttachReader,
+      setAppLocale,
+      setAppTheme,
+      recoveredConversation,
+      persistActiveConversationId,
       activeConversationId,
       setActiveConversationId,
       navigationSeq,
@@ -1181,6 +1285,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
       autoSaveMode,
       completionSettings,
       updateCompletionSettings,
+      editorWideMode,
+      setEditorWideMode,
+      editorViewMode,
+      setEditorViewMode,
+      attachReader,
+      setAttachReader,
+      setAppLocale,
+      setAppTheme,
+      recoveredConversation,
+      persistActiveConversationId,
       activeConversationId,
       navigationSeq,
       pluginHost,

@@ -335,6 +335,21 @@ export class SettingsStore {
     if (scope === 'workspace' && patch.asr !== undefined) {
       throw new SettingsRejectedError('工作区设置不能配置语音转录 API 或密钥，请在用户设置里配置')
     }
+    if (scope === 'workspace' && patch.startup !== undefined) {
+      throw new SettingsRejectedError('工作区设置不能指定启动偏好，请在用户设置里配置')
+    }
+    if (scope === 'workspace' && patch.ui !== undefined) {
+      throw new SettingsRejectedError('工作区设置不能修改界面外观或语言，请在用户设置里配置')
+    }
+    if (scope === 'workspace' && patch.videoChat !== undefined) {
+      throw new SettingsRejectedError('工作区设置不能修改视频对话偏好，请在用户设置里配置')
+    }
+    if (scope === 'workspace' && patch.editor !== undefined) {
+      throw new SettingsRejectedError('工作区设置不能修改编辑器偏好，请在用户设置里配置')
+    }
+    if (scope === 'workspace' && patch.agent !== undefined) {
+      throw new SettingsRejectedError('工作区设置不能修改 Agent 交互偏好，请在用户设置里配置')
+    }
     return this.#queue.run('set', async () => {
       if (scope === 'workspace') await this.#setWorkspace(patch)
       else await updateFileExclusively(this.#userFile, () => this.#setUser(patch))

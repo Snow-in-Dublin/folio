@@ -8,7 +8,7 @@ This guide explains how to start Folio, manage workspaces, use Markdown notes wi
 
 1. Confirm that Node.js 22.19 or newer, pnpm 12, `ffmpeg`, and `ffprobe` are installed. (To use AI features with the default `codex` driver, install the official Codex CLI via `npm install -g @openai/codex` and run `codex login` in your terminal first.)
 2. Run `pnpm install` and `pnpm dev` from the repository root.
-3. Open the local URL printed in your terminal. The default address is `http://127.0.0.1:8787/`.
+3. Open the local URL printed in your terminal. The default address is `http://127.0.0.1:18787/`.
 
 Common startup options:
 

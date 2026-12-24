@@ -1,4 +1,7 @@
+import { spawn } from 'node:child_process'
+import { createServer } from 'node:net'
 import { isAbsolute, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { ConfigError, DEFAULT_PORT, LISTEN_HOST, parseCli, splitCommandLine } from '../src/app/config.ts'
 
@@ -36,7 +39,7 @@ describe('parseCli', () => {
   it('applies defaults: absolute workspace and default port', () => {
     const { config } = parseCli(['--workspace', 'notes'], {}, '/home/me')
     expect(config).toEqual({ workspaceRoot: resolve('/home/me/notes'), port: DEFAULT_PORT, launchMode: 'explicit' })
-    expect(DEFAULT_PORT).toBe(8787)
+    expect(DEFAULT_PORT).toBe(18787)
     expect(LISTEN_HOST).toBe('127.0.0.1')
   })
 
@@ -66,5 +69,42 @@ describe('parseCli', () => {
   it('--help short-circuits', () => {
     expect(parseCli(['--help'], {})).toEqual({ help: true })
     expect(parseCli(['-h'], {}).help).toBe(true)
+  })
+})
+
+describe('bin port conflict handling', () => {
+  it('exits non-zero with a clear port conflict message instead of falling back to port 0', async () => {
+    const blocker = createServer()
+    await new Promise<void>((resolveListen, rejectListen) => {
+      blocker.once('error', rejectListen)
+      blocker.listen(0, LISTEN_HOST, () => resolveListen())
+    })
+    const addr = blocker.address()
+    if (addr === null || typeof addr === 'string') throw new Error('expected TCP address')
+    const occupiedPort = addr.port
+    const binPath = fileURLToPath(new URL('../src/bin.ts', import.meta.url))
+    try {
+      const result = await new Promise<{ code: number | null; stdout: string; stderr: string }>((resolveRun, rejectRun) => {
+        const child = spawn(
+          process.execPath,
+          ['--conditions=@folio/source', binPath, '--launch-mode', 'home', '--port', String(occupiedPort)],
+          { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env } },
+        )
+        let stdout = ''
+        let stderr = ''
+        child.stdout.setEncoding('utf8')
+        child.stderr.setEncoding('utf8')
+        child.stdout.on('data', chunk => { stdout += chunk })
+        child.stderr.on('data', chunk => { stderr += chunk })
+        child.once('error', rejectRun)
+        child.once('exit', code => resolveRun({ code, stdout, stderr }))
+      })
+      expect(result.code).toBe(1)
+      expect(result.stdout).not.toContain('url:')
+      expect(result.stderr).toContain(`port ${occupiedPort} is already in use`)
+      expect(result.stderr).toContain('--port')
+    } finally {
+      await new Promise<void>(resolveClose => blocker.close(() => resolveClose()))
+    }
   })
 })

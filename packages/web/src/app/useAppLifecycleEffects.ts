@@ -1,14 +1,17 @@
 import { useEffect, useRef } from 'react'
 import type { Dispatch } from 'react'
-import { textHash } from '@folio/shared'
+import { resolveCompletionSettings, textHash } from '@folio/shared'
+import type { CompletionSettings } from '@folio/shared'
 import type { GatewayClient } from '../gateway/client.ts'
 import type { ConnectionState, WorkspaceStamp } from '../gateway/types.ts'
-import { t } from '../i18n/index.ts'
+import { setLocale, t } from '../i18n/index.ts'
 import { isKey } from '../lib/keys.ts'
 import { fileKind } from '../lib/files.ts'
 import type { AppStore } from '../state/appStore.ts'
+import { saveAppearance } from '../state/appearance.ts'
 import type { DocumentStore } from '../state/documents.ts'
 import { presetIdOfTab } from '../state/editorGroups.ts'
+import type { EditorViewMode } from '../state/editorPrefs.ts'
 import type { LayoutAction } from '../state/layout.ts'
 import { doneToastKey } from '../state/preprocess.ts'
 import type { ToastApi } from '../ui/Toast.tsx'
@@ -31,6 +34,11 @@ export interface AppLifecycleEffectsParams {
   readonly setShellViewRaw: (view: 'start' | 'workbench') => void
   readonly setVideoChatAutoSwitch: (on: boolean) => void
   readonly setAutoSaveMode: (mode: '1s' | '3s' | 'blur' | 'off') => void
+  readonly setCompletionSettings: (settings: CompletionSettings) => void
+  readonly hydrateEditorWideMode: (wide: boolean) => void
+  readonly hydrateEditorViewMode: (mode: EditorViewMode) => void
+  readonly hydrateAttachReader: (on: boolean) => void
+  readonly touchedUserPrefsRef: { current: Set<string> }
   readonly setActiveConversationId: (id: string | null) => void
 }
 
@@ -58,6 +66,11 @@ export function useAppLifecycleEffects(params: AppLifecycleEffectsParams): void 
     setShellViewRaw,
     setVideoChatAutoSwitch,
     setAutoSaveMode,
+    setCompletionSettings,
+    hydrateEditorWideMode,
+    hydrateEditorViewMode,
+    hydrateAttachReader,
+    touchedUserPrefsRef,
     setActiveConversationId,
   } = params
   const { store } = app
@@ -162,14 +175,45 @@ export function useAppLifecycleEffects(params: AppLifecycleEffectsParams): void 
 
   useEffect(() => {
     if (connection !== 'open') return
+    let cancelled = false
     void client.request('settings/get', {}).then(
       view => {
+        if (cancelled) return
         setVideoChatAutoSwitch(view.user.videoChat?.autoSwitch !== false)
         setAutoSaveMode(view.user.editor?.autoSave ?? '1s')
+        setCompletionSettings(resolveCompletionSettings(view.effective.completion ?? view.user.completion))
+        if (view.user.ui?.theme !== undefined && !touchedUserPrefsRef.current.has('theme')) {
+          saveAppearance(view.user.ui.theme)
+        }
+        if (view.user.ui?.locale !== undefined && !touchedUserPrefsRef.current.has('locale')) {
+          setLocale(view.user.ui.locale)
+        }
+        if (view.user.editor?.wideMode !== undefined && !touchedUserPrefsRef.current.has('wideMode')) {
+          hydrateEditorWideMode(view.user.editor.wideMode)
+        }
+        if (view.user.editor?.viewMode !== undefined && !touchedUserPrefsRef.current.has('viewMode')) {
+          hydrateEditorViewMode(view.user.editor.viewMode)
+        }
+        if (view.user.agent?.attachReader !== undefined && !touchedUserPrefsRef.current.has('attachReader')) {
+          hydrateAttachReader(view.user.agent.attachReader)
+        }
       },
       () => undefined,
     )
-  }, [client, connection, setAutoSaveMode, setVideoChatAutoSwitch])
+    return () => {
+      cancelled = true
+    }
+  }, [
+    client,
+    connection,
+    hydrateAttachReader,
+    hydrateEditorViewMode,
+    hydrateEditorWideMode,
+    setAutoSaveMode,
+    setCompletionSettings,
+    setVideoChatAutoSwitch,
+    touchedUserPrefsRef,
+  ])
 
   useEffect(() => {
     setActiveConversationId(null)

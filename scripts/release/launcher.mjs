@@ -14,6 +14,7 @@ const here = path.dirname(fileURLToPath(import.meta.url))
 const appDir = path.join(here, 'app')
 const webDir = path.join(here, 'web')
 const FFMPEG_URL = 'https://ffmpeg.org/download.html'
+const DEFAULT_PORT = '18787'
 
 const args = process.argv.slice(2)
 if (args.includes('--help') || args.includes('-h')) {
@@ -22,7 +23,7 @@ if (args.includes('--help') || args.includes('-h')) {
       'Usage: node start.mjs [workspace-dir] [options]',
       '',
       'Options:',
-      '  --port <n>           Port to listen on (default: 0, auto-assign)',
+      `  --port <n>           Port to listen on (env FOLIO_PORT, default: ${DEFAULT_PORT}; 0 = random free port)`,
       '  --driver <codex|agy> AI backend driver override',
       '  --agy-path <path>    Explicit path to the agy CLI binary',
       '  --no-open            Do not automatically open the browser',
@@ -121,21 +122,25 @@ if (installDesktop || uninstallDesktop) {
 // Users choose `codex` (default, bundled ACP v2 adapter) or `agy` (user-installed CLI via bundled folio-agy-bridge).
 let explicitDriver
 let explicitAgyPath
-let explicitPort = '0'
+let explicitPort = process.env.FOLIO_PORT && process.env.FOLIO_PORT.trim() !== ''
+  ? process.env.FOLIO_PORT.trim()
+  : DEFAULT_PORT
 let workspace
+function parsePortValue(raw) {
+  if (!raw || !/^\d{1,5}$/.test(raw)) fail('Invalid --port value (expected an integer between 0 and 65535).')
+  const num = Number(raw)
+  if (num < 0 || num > 65535) fail('Invalid --port value (expected an integer between 0 and 65535).')
+  return String(num)
+}
 for (let i = 0; i < args.length; i++) {
   const arg = args[i]
   if (arg === '--no-open' || arg === '--install-desktop' || arg === '--uninstall-desktop') continue
   if (arg === '--port') {
-    const val = args[++i]
-    if (!val || !/^\d+$/.test(val)) fail('Invalid --port value (expected a non-negative integer).')
-    explicitPort = val
+    explicitPort = parsePortValue(args[++i])
     continue
   }
   if (arg.startsWith('--port=')) {
-    const val = arg.slice('--port='.length)
-    if (!/^\d+$/.test(val)) fail('Invalid --port value (expected a non-negative integer).')
-    explicitPort = val
+    explicitPort = parsePortValue(arg.slice('--port='.length))
     continue
   }
   if (arg === '--driver') {
@@ -170,6 +175,7 @@ for (let i = 0; i < args.length; i++) {
 if (explicitDriver !== undefined && explicitDriver !== 'codex' && explicitDriver !== 'agy') {
   fail('Invalid --driver value: ' + explicitDriver + ' (supported: codex or agy).')
 }
+explicitPort = parsePortValue(explicitPort)
 const callerCwd = process.env.FOLIO_CALLER_CWD || process.cwd()
 const resolvedWorkspace = workspace === undefined ? undefined : path.resolve(callerCwd, workspace)
 // Never create a dummy default workspace folder when launched without a path.

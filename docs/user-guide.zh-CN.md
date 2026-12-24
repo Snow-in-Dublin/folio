@@ -8,7 +8,7 @@
 
 1. 确认本机已安装 Node.js 22.19 或更高版本、pnpm 12，以及 `ffmpeg` 与 `ffprobe`。（如需使用默认 `codex` 驱动的 AI 能力，请先自行安装官方 Codex CLI `npm install -g @openai/codex` 并在终端执行 `codex login` 完成登录。）
 2. 在仓库根目录执行 `pnpm install` 与 `pnpm dev`。
-3. 在浏览器中打开终端打印的本机地址，默认为 `http://127.0.0.1:8787/`。
+3. 在浏览器中打开终端打印的本机地址，默认为 `http://127.0.0.1:18787/`。
 
 常用启动参数：
 

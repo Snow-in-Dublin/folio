@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import type { StartupMode } from '@folio/protocol'
 import { COMPLETION_CUSTOM_TOKENS_MAX, COMPLETION_CUSTOM_TOKENS_MIN } from '@folio/shared'
 import { useApp } from '../app/AppContext.tsx'
-import { setLocale, t, useLocale } from '../i18n/index.ts'
+import { t, useLocale } from '../i18n/index.ts'
 import type { Locale } from '../i18n/index.ts'
 import { describeError } from '../lib/errors.ts'
 import { Button } from '../ui/Button.tsx'
@@ -13,7 +13,7 @@ import styles from './SettingsView.module.css'
 
 /** User-scope interface language, startup mode, video conversation follow toggle, autosave, and Whisper ASR API config. */
 export function WorkspaceCard({ selected }: { selected: boolean }) {
-  const { client, toast, setVideoChatAutoSwitch, setAutoSaveMode, completionSettings, updateCompletionSettings } = useApp()
+  const { client, toast, setVideoChatAutoSwitch, setAutoSaveMode, setAppLocale, completionSettings, updateCompletionSettings } = useApp()
   const locale = useLocale()
   const languageOptions = [
     { value: 'zh-CN', label: t('settings.workspace.languageZh') },
@@ -125,7 +125,7 @@ export function WorkspaceCard({ selected }: { selected: boolean }) {
               testId="interface-language-select"
               value={locale}
               options={languageOptions}
-              onChange={v => setLocale((v === 'en-US' ? 'en-US' : 'zh-CN') as Locale)}
+              onChange={v => setAppLocale((v === 'en-US' ? 'en-US' : 'zh-CN') as Locale)}
             />
           </div>
         </div>

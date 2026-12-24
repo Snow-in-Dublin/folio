@@ -56,6 +56,28 @@ describe('WorkspaceStateStore', () => {
     expect(cleared.playback).toBeUndefined()
   })
 
+  it('persists, merges by revision/timestamp, and clears activeConversationId', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'wb-ws-conv-'))
+    dirs.push(dir)
+    const store = new WorkspaceStateStore({ dir })
+
+    const s1 = await store.patch(ID_A, { clientUpdatedAt: 1000, activeConversationId: 'conv-1' })
+    expect(s1.activeConversationId).toBe('conv-1')
+    expect(s1.activeConversationUpdatedAt).toBeGreaterThan(0)
+
+    const s2 = await store.patch(ID_A, { baseRevision: s1.revision, clientUpdatedAt: 2000, activeConversationId: 'conv-2' })
+    expect(s2.activeConversationId).toBe('conv-2')
+
+    // Stale window with older revision & timestamp does not overwrite newer activeConversationId.
+    const s3 = await store.patch(ID_A, { baseRevision: s1.revision, clientUpdatedAt: 1500, activeConversationId: 'conv-stale' })
+    expect(s3.activeConversationId).toBe('conv-2')
+
+    // Clearing with null removes activeConversationId while keeping activeConversationUpdatedAt.
+    const s4 = await store.patch(ID_A, { baseRevision: s3.revision, activeConversationId: null })
+    expect(s4.activeConversationId).toBeUndefined()
+    expect(s4.activeConversationUpdatedAt).toBeGreaterThanOrEqual(s3.activeConversationUpdatedAt ?? 0)
+  })
+
   it('merges concurrent multi-window patches without overwriting newer layout with older revision', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'wb-ws-merge-'))
     dirs.push(dir)
@@ -102,9 +124,11 @@ describe('workspace state & trust RPC', () => {
     const saved = await c1.call('workspace/state/set', {
       layout: { ...baseLayout, sideWidth: 320, agentOpen: false },
       tabs: { groups: [{ tabs: ['a.md', 'demo.mp4'], active: 'a.md' }], activeGroup: 0 },
+      activeConversationId: 'conv-persisted-1',
       playback: { 'demo.mp4': { time: 15.2, sourceVersion: 'sha256:vid1' } },
     })
     expect(saved.state.revision).toBe(1)
+    expect(saved.state.activeConversationId).toBe('conv-persisted-1')
 
     // Switching to another workspace isolates state; switching back keeps it.
     await c1.call('workspace/open', { path: s1.outside })
@@ -133,6 +157,7 @@ describe('workspace state & trust RPC', () => {
     expect(reloaded.state?.layout?.sideWidth).toBe(320)
     expect(reloaded.state?.layout?.agentOpen).toBe(false)
     expect(reloaded.state?.tabs?.groups[0]?.tabs).toEqual(['a.md', 'demo.mp4'])
+    expect(reloaded.state?.activeConversationId).toBe('conv-persisted-1')
     expect(reloaded.state?.playback?.['demo.mp4']?.time).toBe(15.2)
     await c2.close()
   })

@@ -203,6 +203,41 @@ test.describe('agent panel', () => {
     await expect(reloadedAgent.getByRole('log')).toContainText('Mock answer')
   })
 
+  test('restores the active conversation from server workspace state even after clearing localStorage', async ({ app: page }) => {
+    const agent = page.getByRole('complementary', { name: 'Agent' })
+    await agent.getByRole('button', { name: '新建会话' }).click()
+    await send(page, 'first persisted conv')
+    await expect(agent.getByRole('log')).toContainText('first persisted conv')
+    await expect(agent.getByRole('log')).toContainText('Mock answer')
+
+    await agent.getByRole('button', { name: '新建会话' }).click()
+    await send(page, 'second newer conv')
+    await expect(agent.getByRole('log')).toContainText('second newer conv')
+    await expect(agent.getByRole('log')).toContainText('Mock answer')
+
+    // Switch back to the older first conversation (second row in newest-first history) so recovery cannot rely on "most recent".
+    await agent.getByTestId('open-conversation-history').click()
+    await agent.getByRole('button', { name: '新对话 普通对话' }).nth(1).click()
+    await expect(agent.getByRole('log')).toContainText('first persisted conv')
+    await expect(agent.getByRole('log')).not.toContainText('second newer conv')
+
+    await expect.poll(() =>
+      page.evaluate(async () => {
+        const client = (window as unknown as { __wbClient: { request(m: string, p: unknown): Promise<{ state: { activeConversationId?: string } | null }> } }).__wbClient
+        const res = await client.request('workspace/state/get', {})
+        return res.state?.activeConversationId ?? null
+      }),
+    ).not.toBeNull()
+
+    await page.evaluate(() => localStorage.clear())
+    await page.reload()
+
+    const reloadedAgent = page.getByRole('complementary', { name: 'Agent' })
+    await expect(reloadedAgent.getByRole('textbox', { name: '给 Agent 的消息' })).toBeEnabled()
+    await expect(reloadedAgent.getByRole('log')).toContainText('first persisted conv')
+    await expect(reloadedAgent.getByRole('log')).not.toContainText('second newer conv')
+  })
+
   test('starts a new session on request and when the backend restarts', async ({ app: page }) => {
     const { agent } = await ask(page, 'old question')
     await expect(agent.getByRole('log')).toContainText('old question')

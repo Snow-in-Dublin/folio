@@ -1,4 +1,3 @@
-import { useState } from 'react'
 import { useApp } from '../app/AppContext.tsx'
 import { Explorer } from '../explorer/Explorer.tsx'
 import { Library } from '../library/Library.tsx'
@@ -6,7 +5,7 @@ import { PluginPanelView } from '../plugins/PluginSlots.tsx'
 import { SearchPanel } from '../search/SearchPanel.tsx'
 import { t } from '../i18n/index.ts'
 import type { MessageKey } from '../i18n/index.ts'
-import { readAppearance, saveAppearance } from '../state/appearance.ts'
+import { useAppearance } from '../state/appearance.ts'
 import type { Appearance } from '../state/appearance.ts'
 import { LAYOUT_LIMITS } from '../state/layout.ts'
 import type { ActivityId } from '../state/layout.ts'
@@ -37,8 +36,9 @@ export function SidePanel({ hidden = false }: { hidden?: boolean } = {}) {
     setActivePluginPanelKey,
     setShellView,
     openSettings,
+    setAppTheme,
   } = useApp()
-  const [appearance, setAppearance] = useState<Appearance>(readAppearance)
+  const appearance = useAppearance()
   const { side } = LAYOUT_LIMITS
 
   const activePluginPanel =
@@ -51,8 +51,7 @@ export function SidePanel({ hidden = false }: { hidden?: boolean } = {}) {
 
   const toggleAppearance = () => {
     const next: Appearance = appearance === 'light' ? 'dark' : 'light'
-    saveAppearance(next)
-    setAppearance(next)
+    setAppTheme(next)
   }
 
   return (

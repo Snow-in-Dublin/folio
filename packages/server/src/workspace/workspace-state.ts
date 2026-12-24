@@ -40,7 +40,7 @@ function capPlayback(
 
 /**
  * Per-workspace recovery storage in the user config dir (`<dir>/<workspaceId>.json`).
- * Stores ONLY layout, relative tab list, and source-versioned playback progress;
+ * Stores ONLY layout, relative tab list, active conversation id, and source-versioned playback progress;
  * never stores note contents, chat history, or credentials.
  */
 export class WorkspaceStateStore {
@@ -99,6 +99,20 @@ export class WorkspaceStateStore {
         }
       }
 
+      let activeConversationId = current?.activeConversationId
+      let activeConversationUpdatedAt = current?.activeConversationUpdatedAt
+      if (delta.activeConversationId !== undefined) {
+        const allowConv =
+          current === null
+          || delta.baseRevision === undefined
+          || delta.baseRevision >= current.revision
+          || (current.activeConversationUpdatedAt ?? 0) <= stampTs
+        if (allowConv) {
+          activeConversationId = delta.activeConversationId === null ? undefined : delta.activeConversationId
+          activeConversationUpdatedAt = Math.max(now, stampTs)
+        }
+      }
+
       const playback: Record<string, PlaybackProgressEntry> = { ...(current?.playback ?? {}) }
       if (delta.playback !== undefined) {
         for (const [relPath, entry] of Object.entries(delta.playback)) {
@@ -122,8 +136,10 @@ export class WorkspaceStateStore {
         updatedAt: now,
         ...(layoutUpdatedAt === undefined ? {} : { layoutUpdatedAt }),
         ...(tabsUpdatedAt === undefined ? {} : { tabsUpdatedAt }),
+        ...(activeConversationUpdatedAt === undefined ? {} : { activeConversationUpdatedAt }),
         ...(layout === undefined ? {} : { layout }),
         ...(tabs === undefined ? {} : { tabs }),
+        ...(activeConversationId === undefined ? {} : { activeConversationId }),
         ...(boundedPlayback === undefined ? {} : { playback: boundedPlayback }),
       }
       await writePrivateFileAtomic(this.fileFor(id), `${JSON.stringify(next, null, 2)}\n`)

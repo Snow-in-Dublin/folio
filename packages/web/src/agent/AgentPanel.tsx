@@ -26,7 +26,7 @@ import type { SlashCommandItem } from './Composer.tsx'
 import { ConversationHistory } from './ConversationHistory.tsx'
 import { MessageList } from './MessageList.tsx'
 import { effortSelect, modelSelect, presetSelect } from './config.ts'
-import { readAttachReader, useChat, useReaderContext, writeAttachReader } from './useChat.ts'
+import { useChat, useReaderContext } from './useChat.ts'
 import { readerContextFullText, readerContextSummary } from './readerSummary.ts'
 import styles from './AgentPanel.module.css'
 
@@ -75,6 +75,10 @@ export function AgentPanel() {
     openSettings,
     shellView,
     videoChatAutoSwitch,
+    attachReader,
+    setAttachReader,
+    recoveredConversation,
+    persistActiveConversationId,
     activeConversationId,
     setActiveConversationId,
     recentFiles,
@@ -100,7 +104,6 @@ export function AgentPanel() {
   const timeNodes = useStore(app.store, s => s.chatTimeNodes[timeNodeKey] ?? EMPTY_TIME_NODES)
   const confirm = useConfirm()
   const panelRef = useRef<HTMLElement>(null)
-  const [attachReader, setAttachReader] = useState(readAttachReader)
   const [folioPresets, setFolioPresets] = useState<LearningPresetOption[]>([])
   const [activeFolioPreset, setActiveFolioPreset] = useState<string>(DEFAULT_CHAT_PRESET_ID)
   const [historyOpen, setHistoryOpen] = useState(false)
@@ -165,6 +168,7 @@ export function AgentPanel() {
       if (res.state === 'ready') {
         const replayedUpdates = finishReplay?.(res.sessionId) ?? []
         writeSavedActiveConvId(stamp.workspaceId, conversationId)
+        persistActiveConversationId(conversationId)
         app.activateConversationState(conversationId, res.sessionId, res.configOptions as ConfigOption[], {
           incompleteReplay: res.incompleteReplay,
           ...(replayedUpdates.length > 0 ? { replayedUpdates } : {}),
@@ -183,7 +187,7 @@ export function AgentPanel() {
       if (seq !== activationSeqRef.current) return
       setConvError({ conversationId, title, message: describeError(cause) })
     }
-  }, [app, client, layout.agentOpen, setActiveConversationId, workspaceStamp])
+  }, [app, client, layout.agentOpen, persistActiveConversationId, setActiveConversationId, workspaceStamp])
 
   // Restore the last active (or most recent prompted) conversation after a restart/reload
   // when not opening directly onto a video managed by `videoChatAutoSwitch`.
@@ -191,6 +195,7 @@ export function AgentPanel() {
     if (
       restoreKey === null
       || restoredKey === restoreKey
+      || recoveredConversation?.stampKey !== restoreKey
       || connection !== 'open'
       || trust !== 'trusted'
       || workspaceStamp === null
@@ -208,6 +213,7 @@ export function AgentPanel() {
     }
     let cancelled = false
     const stamp = workspaceStamp
+    const serverRecovered = recoveredConversation
     void client
       .request('conversation/list', {
         ...stamp,
@@ -218,7 +224,9 @@ export function AgentPanel() {
       .then(res => {
         if (cancelled) return
         if (currentConvIdRef.current === null) {
-          const savedId = readSavedActiveConvId(stamp.workspaceId)
+          const savedId = serverRecovered.authoritative
+            ? serverRecovered.conversationId
+            : (serverRecovered.conversationId ?? readSavedActiveConvId(stamp.workspaceId))
           const savedMatch = savedId === null
             ? undefined
             : res.rows.find(r => r.conversation.id === savedId && r.conversation.state !== 'archived' && r.conversation.sessionId !== undefined)
@@ -250,6 +258,7 @@ export function AgentPanel() {
     backendRunning,
     client,
     connection,
+    recoveredConversation,
     restoreKey,
     restoredKey,
     shellView,
@@ -679,6 +688,9 @@ export function AgentPanel() {
               if (workspaceId !== null && readSavedActiveConvId(workspaceId) === id) {
                 clearSavedActiveConvId(workspaceId)
               }
+              if (id === activeConversationId || recoveredConversation?.conversationId === id) {
+                persistActiveConversationId(null)
+              }
               if (id === activeConversationId) {
                 setActiveConversationId(null)
                 setConvTitle(null)
@@ -764,11 +776,7 @@ export function AgentPanel() {
             attachReader={attachReader}
             readerSummary={activeReader === undefined ? '' : readerContextSummary(activeReader)}
             readerDetail={activeReader === undefined ? '' : readerContextFullText(activeReader)}
-            onToggleReader={() => {
-              const next = !attachReader
-              setAttachReader(next)
-              writeAttachReader(next)
-            }}
+            onToggleReader={() => setAttachReader(!attachReader)}
             timeNodes={timeNodes}
             onRemoveTimeNode={key => app.removeChatTimeNode(key, activeConversationId)}
             onOpenTimeNode={node => openAnchor({ kind: 'time', materialId: node.materialId, t: node.t, ...(node.endT === undefined ? {} : { end: node.endT }) }, formatTimestamp(node.t))}

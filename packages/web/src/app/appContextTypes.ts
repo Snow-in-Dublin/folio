@@ -5,9 +5,11 @@ import type { Anchor, CompletionSettings } from '@folio/shared'
 import type { GatewayClient } from '../gateway/client.ts'
 import type { BackendState, ConnectionState, WorkspaceStamp } from '../gateway/types.ts'
 import type { PluginHostSnapshot, WebPluginHost } from '../plugins/host.ts'
+import type { Appearance } from '../state/appearance.ts'
 import type { AppStore, IsolatedDraft, WatchStatus } from '../state/appStore.ts'
 import type { DocumentStore } from '../state/documents.ts'
 import type { EditorAction, EditorGroupsState } from '../state/editorGroups.ts'
+import type { EditorViewMode } from '../state/editorPrefs.ts'
 import type { LayoutAction, LayoutState } from '../state/layout.ts'
 import type { MediaActions } from '../state/media.ts'
 import type { ToastApi } from '../ui/Toast.tsx'
@@ -130,6 +132,23 @@ export interface AppContextValue {
   /** User setting: editor AI Tab completion preferences (default disabled). */
   completionSettings: CompletionSettings
   updateCompletionSettings(patch: Partial<CompletionSettings>): void
+  /** User setting: editor content width (`wide` vs `standard`), synced to user settings. */
+  editorWideMode: boolean
+  setEditorWideMode(wide: boolean): void
+  /** User setting: editor view mode (`edit` vs `preview`), synced to user settings. */
+  editorViewMode: EditorViewMode
+  setEditorViewMode(mode: EditorViewMode): void
+  /** User setting: attach active reader context to Agent prompts, synced to user settings. */
+  attachReader: boolean
+  setAttachReader(on: boolean): void
+  /** Updates interface language locally and persists it in user settings. */
+  setAppLocale(next: Locale): void
+  /** Updates appearance theme locally and persists it in user settings. */
+  setAppTheme(next: Appearance): void
+  /** Server-recovered active conversation id for the current workspace binding. */
+  recoveredConversation: { stampKey: string; conversationId: string | null; authoritative: boolean } | null
+  /** Persists the active conversation id (or clears it with null) in server workspace recovery state. */
+  persistActiveConversationId(id: string | null): void
   /** Active conversation id tracked across AgentPanel / VideoConversationController. */
   activeConversationId: string | null
   setActiveConversationId(id: string | null): void

@@ -236,4 +236,64 @@ describe('settings gateway', () => {
       await t.stop()
     }
   })
+
+  it('persists user ui, editor, and agent preferences without restart and rejects them in workspace scope', async () => {
+    const t = await startTestServer({
+      files: {
+        '.folio/settings.yml': [
+          'ui:',
+          '  theme: dark',
+          '  locale: en-US',
+          'editor:',
+          '  wideMode: true',
+          '  viewMode: preview',
+          'agent:',
+          '  attachReader: false',
+          '',
+        ].join('\n'),
+      },
+    })
+    try {
+      const client = await t.connect()
+      const initial = await client.call('settings/get', {})
+      expect(initial.effective.ui).toBeUndefined()
+      expect(initial.effective.editor).toBeUndefined()
+      expect(initial.effective.agent).toBeUndefined()
+      const errText = initial.errors.map(e => e.message).join('\n')
+      expect(errText).toContain('界面外观或语言')
+      expect(errText).toContain('编辑器偏好')
+      expect(errText).toContain('Agent 交互偏好')
+
+      for (const patch of [
+        { ui: { theme: 'dark' as const } },
+        { editor: { wideMode: true } },
+        { agent: { attachReader: false } },
+      ]) {
+        const res = await client.request('settings/set', { scope: 'workspace', patch })
+        expect(res.ok).toBe(false)
+        if (!res.ok) expect(res.error.code).toBe('invalid_params')
+      }
+
+      const saved = await client.call('settings/set', {
+        scope: 'user',
+        patch: {
+          ui: { theme: 'dark', locale: 'en-US' },
+          editor: { wideMode: true, viewMode: 'preview', autoSave: '3s' },
+          agent: { attachReader: false },
+        },
+      })
+      expect(saved.restartRequired).toBe(false)
+      expect(saved.user.ui).toEqual({ theme: 'dark', locale: 'en-US' })
+      expect(saved.user.editor).toEqual({ wideMode: true, viewMode: 'preview', autoSave: '3s' })
+      expect(saved.user.agent).toEqual({ attachReader: false })
+
+      const reloaded = await client.call('settings/get', {})
+      expect(reloaded.effective.ui).toEqual({ theme: 'dark', locale: 'en-US' })
+      expect(reloaded.effective.editor).toEqual({ wideMode: true, viewMode: 'preview', autoSave: '3s' })
+      expect(reloaded.effective.agent).toEqual({ attachReader: false })
+      await client.close()
+    } finally {
+      await t.stop()
+    }
+  })
 })

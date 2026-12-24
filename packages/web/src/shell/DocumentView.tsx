@@ -32,25 +32,6 @@ import { StatusBadge } from '../ui/StatusBadge.tsx'
 import type { StatusTone } from '../ui/StatusBadge.tsx'
 import styles from './DocumentView.module.css'
 
-const WIDE_MODE_STORAGE_KEY = 'folio:editor-width-wide'
-const VIEW_MODE_STORAGE_KEY = 'folio:editor-view-mode'
-
-function readWideMode(): boolean {
-  try {
-    return window.localStorage.getItem(WIDE_MODE_STORAGE_KEY) === '1'
-  } catch {
-    return false
-  }
-}
-
-function readViewMode(): 'edit' | 'preview' {
-  try {
-    return window.localStorage.getItem(VIEW_MODE_STORAGE_KEY) === 'preview' ? 'preview' : 'edit'
-  } catch {
-    return 'edit'
-  }
-}
-
 function downloadNoteFile(filename: string, content: string, mime: string): void {
   const blob = new Blob([content], { type: mime })
   const url = URL.createObjectURL(blob)
@@ -263,7 +244,7 @@ function getWindowId(): string {
 }
 
 export function DocumentView({ path, visible = true }: { path: string; visible?: boolean }) {
-  const { app, runtime, docs, client, backend, workspaceId, workspaceStamp, layout, dispatchLayout, saveTab, openAnchor, openFile, revealFile, openSettings, consumeFocus, navigationSeq, activeTab, toast, pluginHost, pluginSnapshot, completionSettings, updateCompletionSettings, recentFiles, getEditor } = useApp()
+  const { app, runtime, docs, client, backend, workspaceId, workspaceStamp, layout, dispatchLayout, saveTab, openAnchor, openFile, revealFile, openSettings, consumeFocus, navigationSeq, activeTab, toast, pluginHost, pluginSnapshot, completionSettings, updateCompletionSettings, editorWideMode: wideMode, setEditorWideMode, editorViewMode: viewMode, setEditorViewMode, recentFiles, getEditor } = useApp()
   const entry = useStore(app.store, state => state.documents.get(path))
   const bookMaterial = useStore(app.store, state => state.media.index.byPath.get(path))
   const bookJump = useStore(app.store, state => state.media.bookJumps.get(path))
@@ -307,20 +288,13 @@ export function DocumentView({ path, visible = true }: { path: string; visible?:
   }, [app.media, bookMaterial, client, entry?.kind, path])
   const [toolbarOpen, setToolbarOpen] = useState(false)
   const [outlineOpen, setOutlineOpen] = useState(false)
-  const [wideMode, setWideMode] = useState(readWideMode)
-  const [viewMode, setViewMode] = useState<'edit' | 'preview'>(readViewMode)
   const [moreMenuAt, setMoreMenuAt] = useState<{ x: number; y: number } | null>(null)
   const moreBtnRef = useRef<HTMLButtonElement>(null)
   const toggleWideMode = () => {
-    setWideMode(prev => {
-      const next = !prev
-      try { window.localStorage.setItem(WIDE_MODE_STORAGE_KEY, next ? '1' : '0') } catch { /* ignore */ }
-      return next
-    })
+    setEditorWideMode(!wideMode)
   }
   const changeViewMode = (mode: 'edit' | 'preview') => {
-    setViewMode(mode)
-    try { window.localStorage.setItem(VIEW_MODE_STORAGE_KEY, mode) } catch { /* ignore */ }
+    setEditorViewMode(mode)
   }
   const windowIdRef = useRef(getWindowId())
 

@@ -83,6 +83,13 @@ export const settingsSchema = z.looseObject({
   workspace: z.looseObject({ defaultTrust: z.boolean().optional() }).optional(),
   /** Cold-start preference: resume last workspace or open Start page. User scope only. */
   startup: z.looseObject({ mode: z.enum(['resume', 'home']).optional() }).optional(),
+  /** User-scope UI appearance and language preferences. User scope only. */
+  ui: z
+    .looseObject({
+      theme: z.enum(['light', 'dark']).optional(),
+      locale: z.enum(['zh-CN', 'en-US']).optional(),
+    })
+    .optional(),
   /** Per-video default conversation behavior & optional local read-only copy. User scope only. */
   videoChat: z
     .looseObject({
@@ -90,10 +97,18 @@ export const settingsSchema = z.looseObject({
       localTranscriptCopy: z.boolean().optional(),
     })
     .optional(),
-  /** Editor autosave cadence (`1s` default). User scope only. */
+  /** Editor preferences (autosave cadence, width, view mode). User scope only. */
   editor: z
     .looseObject({
       autoSave: z.enum(['1s', '3s', 'blur', 'off']).optional(),
+      wideMode: z.boolean().optional(),
+      viewMode: z.enum(['edit', 'preview']).optional(),
+    })
+    .optional(),
+  /** Agent chat preferences (e.g. attach active reader context). User scope only. */
+  agent: z
+    .looseObject({
+      attachReader: z.boolean().optional(),
     })
     .optional(),
   /** Editor AI Tab completion preferences (default disabled). */
@@ -197,11 +212,21 @@ export function constrainWorkspaceSettings(workspace: Settings, user: Settings =
   if (workspace.startup?.mode !== undefined) {
     errors.push('工作区设置不能指定启动偏好，请在用户设置里配置')
   }
+  if (workspace.ui?.theme !== undefined || workspace.ui?.locale !== undefined) {
+    errors.push('工作区设置不能修改界面外观或语言，请在用户设置里配置')
+  }
   if (workspace.videoChat?.autoSwitch !== undefined || workspace.videoChat?.localTranscriptCopy !== undefined) {
     errors.push('工作区设置不能修改视频对话偏好，请在用户设置里配置')
   }
-  if (workspace.editor?.autoSave !== undefined) {
-    errors.push('工作区设置不能修改自动保存策略，请在用户设置里配置')
+  if (
+    workspace.editor?.autoSave !== undefined
+    || workspace.editor?.wideMode !== undefined
+    || workspace.editor?.viewMode !== undefined
+  ) {
+    errors.push('工作区设置不能修改编辑器偏好，请在用户设置里配置')
+  }
+  if (workspace.agent?.attachReader !== undefined) {
+    errors.push('工作区设置不能修改 Agent 交互偏好，请在用户设置里配置')
   }
   if (workspace.toolPolicy !== undefined) {
     const kept: Record<string, ToolAction> = {}

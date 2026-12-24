@@ -35,7 +35,7 @@ pnpm dev
 pnpm dev -- --workspace /path/to/your/notes --port 9000
 ```
 
-After startup, open the local URL printed in the terminal (default `http://127.0.0.1:8787/`) in your browser.
+After startup, open the local URL printed in the terminal (default `http://127.0.0.1:18787/`) in your browser.
 
 ## AI backend drivers
 

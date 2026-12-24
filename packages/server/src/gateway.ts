@@ -305,8 +305,10 @@ export const workspaceRecoveryStateSchema = z.object({
   updatedAt: z.number().int().nonnegative(),
   layoutUpdatedAt: z.number().int().nonnegative().optional(),
   tabsUpdatedAt: z.number().int().nonnegative().optional(),
+  activeConversationUpdatedAt: z.number().int().nonnegative().optional(),
   layout: recoveryLayoutSchema.optional(),
   tabs: recoveryTabsSchema.optional(),
+  activeConversationId: z.string().min(1).max(128).optional(),
   playback: z.record(z.string().refine(isSafeRecoveryRelativePath, 'invalid playback path'), playbackEntrySchema).optional(),
 })
 
@@ -315,6 +317,7 @@ export const workspaceStatePatchSchema = z.object({
   clientUpdatedAt: z.number().int().nonnegative().optional(),
   layout: recoveryLayoutSchema.optional(),
   tabs: recoveryTabsSchema.optional(),
+  activeConversationId: z.string().min(1).max(128).nullable().optional(),
   playback: z
     .record(
       z.string().refine(isSafeRecoveryRelativePath, 'invalid playback path'),

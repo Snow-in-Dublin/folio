@@ -2,7 +2,7 @@ import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import { parseArgs } from 'node:util'
 
-export const DEFAULT_PORT = 8787
+export const DEFAULT_PORT = 18787
 /** The server listens on loopback only. This is not configurable. */
 export const LISTEN_HOST = '127.0.0.1'
 
@@ -21,7 +21,7 @@ export interface ServerConfig {
   launchMode?: LaunchMode
   /** Create `workspaceRoot` if it does not exist. */
   createWorkspace?: boolean
-  /** TCP port on 127.0.0.1. 0 picks a free one. Default 8787. */
+  /** TCP port on 127.0.0.1. 0 picks a free one. Default 18787. */
   port?: number
   /** How to start the AI backend (explicit command override). */
   backend?: BackendCommand

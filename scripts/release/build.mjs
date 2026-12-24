@@ -9,6 +9,7 @@
  * Usage: node scripts/release/build.mjs
  */
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -328,6 +329,7 @@ writeFileSync(
     'Start:',
     '  Windows: double-click start.cmd',
     '  macOS / Linux: run ./start.sh in a terminal',
+    'Default address: http://127.0.0.1:18787/ (if occupied, pass --port <n> or set FOLIO_PORT=<n>).',
     'Close the terminal window or press Ctrl+C to stop.',
     '',
     'See LICENSE, THIRD_PARTY_NOTICES.md, and THIRD_PARTY_LICENSES.txt for licensing details.',
@@ -337,21 +339,38 @@ writeFileSync(
 
 const links = findLinks(stage)
 if (links.length > 0) throw new Error(`the release folder has symlinks; Windows would extract them as text files:\n${links.join('\n')}`)
+const producedArchives = []
 const tgz = path.join(releaseDir, `${archiveBase}.tar.gz`)
 rmSync(tgz, { force: true })
 run('tar', ['-czf', tgz, '-C', releaseDir, 'folio'])
+producedArchives.push(tgz)
 console.log(`release archive: ${tgz}`)
+
+const requireZip = process.env.CI === 'true' || process.env.FOLIO_RELEASE_REQUIRE_ZIP === '1'
 const zip = path.join(releaseDir, `${archiveBase}.zip`)
 rmSync(zip, { force: true })
 if (process.platform === 'win32') {
   const escPs = s => s.replaceAll("'", "''")
   run('powershell', ['-NoProfile', '-Command', `Compress-Archive -Path '${escPs(stage)}' -DestinationPath '${escPs(zip)}'`])
+  producedArchives.push(zip)
   console.log(`release archive: ${zip}`)
 } else {
   try {
     run('zip', ['-qry', zip, 'folio'], { cwd: releaseDir })
+    producedArchives.push(zip)
     console.log(`release archive: ${zip}`)
-  } catch {
+  } catch (error) {
+    if (requireZip) {
+      throw new Error(`failed to create required release zip archive ${zip}: ${error instanceof Error ? error.message : String(error)}`)
+    }
     console.log('zip is not installed; only the .tar.gz was written')
   }
 }
+
+const checksumLines = producedArchives.map(archivePath => {
+  const digest = createHash('sha256').update(readFileSync(archivePath)).digest('hex')
+  return `${digest}  ${path.basename(archivePath)}`
+})
+const sumsFile = path.join(releaseDir, 'SHA256SUMS.txt')
+writeFileSync(sumsFile, checksumLines.join('\n') + '\n', 'utf8')
+console.log(`release checksums: ${sumsFile}`)
