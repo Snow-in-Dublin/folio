@@ -275,6 +275,13 @@ export class IsolatedAcpV2LearningRunner implements LearningSessionRunner {
         )
       }
 
+      // Pre-set an explicit title on backends advertising `session.title` (e.g. codex-acp)
+      // so one-shot background tasks do not trigger background auto-title model calls.
+      if (client.supportsSessionTitle && !turnAbort.signal.aborted) {
+        const title = opts.enforceToolFreeProbe ? 'Folio verification probe' : `Folio ${request.purpose}`
+        await client.setSessionTitle({ sessionId, title }).catch(() => undefined)
+      }
+
       const blocks: ContentBlock[] = request.content.map(block => {
         if (block.type === 'text') return { type: 'text', text: block.text }
         return { type: 'image', data: block.data, mimeType: block.mimeType }

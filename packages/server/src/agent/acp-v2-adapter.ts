@@ -12,6 +12,22 @@ import type { WorkspaceCoordinator } from '../host/workspace-coordinator.ts'
 import { normalizeV2ConfigOptions } from './acp-v2-client.ts'
 import { resolveRoleModel } from '../settings/roles.ts'
 
+const MAX_INITIAL_TITLE_CHARS = 80
+
+function deriveInitialSessionTitle(prompt: readonly unknown[]): string {
+  for (const block of prompt) {
+    if (typeof block !== 'object' || block === null) continue
+    const rec = block as { type?: unknown; text?: unknown }
+    if (rec.type !== 'text' || typeof rec.text !== 'string') continue
+    const collapsed = rec.text.replace(/\s+/g, ' ').trim()
+    if (collapsed !== '') {
+      const chars = Array.from(collapsed)
+      return chars.length <= MAX_INITIAL_TITLE_CHARS ? collapsed : chars.slice(0, MAX_INITIAL_TITLE_CHARS).join('')
+    }
+  }
+  return 'Folio session'
+}
+
 /**
  * ACP v2 implementation of `AgentSessionPort`.
  * Uses `session/resume` (with `replayFrom` boundary), `systemPrompt.append` (when advertised),
@@ -34,6 +50,7 @@ export class AcpV2SessionAdapter implements AgentSessionPort {
       generation: number
       workspaceKey: string
       configOptions: GatewayResult<'session/new'>['configOptions']
+      needsTitle: boolean
     }
   >()
 
@@ -113,11 +130,12 @@ export class AcpV2SessionAdapter implements AgentSessionPort {
     generation: number,
     workspaceKey: string,
     configOptions: GatewayResult<'session/new'>['configOptions'],
+    needsTitle: boolean,
   ): void {
     for (const [id, entry] of this.#live) {
       if (entry.generation !== generation) this.#live.delete(id)
     }
-    this.#live.set(sessionId, { generation, workspaceKey, configOptions })
+    this.#live.set(sessionId, { generation, workspaceKey, configOptions, needsTitle })
   }
 
   async create(params: GatewayParams<'session/new'>): Promise<GatewayResult<'session/new'>> {
@@ -164,6 +182,7 @@ export class AcpV2SessionAdapter implements AgentSessionPort {
       generation,
       this.#workspaceKey(stamp),
       configOptions as GatewayResult<'session/new'>['configOptions'],
+      true,
     )
     this.#onConfigOptions?.(driverId, configOptions)
     return {
@@ -246,6 +265,7 @@ export class AcpV2SessionAdapter implements AgentSessionPort {
       resumeGeneration,
       this.#workspaceKey(preparedStamp),
       configOptions as GatewayResult<'session/load'>['configOptions'],
+      false,
     )
     this.#onConfigOptions?.(driverId, configOptions)
     return {
@@ -261,6 +281,19 @@ export class AcpV2SessionAdapter implements AgentSessionPort {
   ): Promise<GatewayResult<'session/prompt'>> {
     const client = this.#backend.clientV2()
     this.#bridge.note(sessionId, prompt)
+    // Pre-set an explicit title before the first turn on backends advertising `session.title`
+    // (notably `@agentclientprotocol/codex-acp`) so the adapter skips its background auto-title
+    // generator, which hardcodes a separate model (`gpt-5.6-luna`) regardless of session model.
+    const live = this.#live.get(sessionId)
+    if (live !== undefined && live.generation === this.#backend.generation && live.needsTitle) {
+      live.needsTitle = false
+      if (client.supportsSessionTitle) {
+        const title = deriveInitialSessionTitle(prompt)
+        await client.setSessionTitle({ sessionId, title }).catch(error => {
+          this.#log(`session/set_title (${sessionId}) failed: ${error instanceof Error ? error.message : String(error)}`)
+        })
+      }
+    }
     const payload: PromptRequest = {
       sessionId,
       prompt: prompt as unknown as ContentBlock[],

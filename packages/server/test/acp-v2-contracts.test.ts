@@ -26,6 +26,7 @@ import { agent as createV2Agent, methods, ndJsonStream, PROTOCOL_VERSION, Reques
 const mode = process.env.FAKE_V2_MODE || 'clean'
 const defaultModel = process.env.FAKE_V2_DEFAULT_MODEL || 'model-a'
 const mcpPath = process.env.FAKE_V2_MCP_CALL || ''
+const titleCap = process.env.FAKE_V2_TITLE_CAP || ''
 const logFile = process.env.FAKE_V2_LOG || ''
 const log = (entry) => { if (logFile) appendFileSync(logFile, JSON.stringify(entry) + '\\n') }
 
@@ -68,6 +69,7 @@ const app = createV2Agent({ name: 'fake-strict-v2' })
         prompt: { embeddedContext: {}, ...(mode === 'clean-image' ? { image: {} } : {}) },
         mcp: { http: {} },
         systemPrompt: {},
+        ...(titleCap ? { title: {} } : {}),
       },
     },
   }))
@@ -92,6 +94,11 @@ const app = createV2Agent({ name: 'fake-strict-v2' })
     }
     log({ event: 'set_config_option', sessionId: params.sessionId, configId: params.configId, value: params.value })
     return { configOptions: makeConfig(s) }
+  })
+  .onRequest(methods.agent.session.setTitle, ({ params }) => {
+    log({ event: 'session/set_title', sessionId: params.sessionId, title: params.title })
+    if (titleCap === 'fail') throw RequestError.internalError(undefined, 'title write failed')
+    return { title: params.title }
   })
   .onRequest(methods.agent.session.prompt, async ({ params, client }) => {
     const s = sessions.get(params.sessionId)
@@ -484,4 +491,152 @@ describe('ACP v2 blocker fixes', () => {
     expect(bindIdx).toBeGreaterThan(-1)
     expect(roWsIdx).toBeGreaterThan(bindIdx)
   })
+
+  it('pre-sets an explicit session title before the first prompt when session.title is advertised (and treats errors as non-fatal)', async () => {
+    const dir = await makeDir('folio-v2-title-')
+    const agent = await writeFakeV2Agent(dir, 'agent.mjs')
+    const chatLog = join(dir, 'chat.log')
+    const failLog = join(dir, 'fail.log')
+    const taskLog = join(dir, 'task.log')
+
+    // 1. Chat adapter: no set_title on session/new; set_title runs once before the first prompt only.
+    const server = await createWorkbenchServer(
+      {
+        workspaceRoot: dir,
+        port: 0,
+        driverId: 'custom',
+        backend: {
+          command: process.execPath,
+          args: [agent],
+          env: { FAKE_V2_TITLE_CAP: 'ok', FAKE_V2_LOG: chatLog },
+        },
+      },
+      {
+        userSettingsFile: join(dir, '.user.yml'),
+        workspacesFile: join(dir, '.workspaces.json'),
+        workspaceStateDir: join(dir, '.ws-state'),
+      },
+    )
+    const running = await server.start()
+    try {
+      const cookie = await openBrowserSession(running)
+      const client = await TestClient.connect(running, { cookie })
+      try {
+        await client.waitFor(m => m.type === 'hello')
+        await client.waitForBackend('running')
+
+        // Blank session that is never prompted must not call session/set_title.
+        await client.call('session/new', {})
+        // Prompted session calls session/set_title once before turn 1, never on turn 2.
+        const s2 = await client.call('session/new', {})
+        await client.call('session/prompt', { sessionId: s2.sessionId, prompt: [{ type: 'text', text: '  Explain   matrix\nrank  ' }] })
+        await client.call('session/prompt', { sessionId: s2.sessionId, prompt: [{ type: 'text', text: 'Follow up question' }] })
+      } finally {
+        await client.close()
+      }
+    } finally {
+      await server.stop()
+    }
+
+    const chatEvents = (await readFile(chatLog, 'utf8')).trim().split('\n').map(l => JSON.parse(l) as Record<string, unknown>)
+    expect(chatEvents.map(e => `${e['event']}:${e['sessionId']}`)).toEqual([
+      'session/new:fv2-1',
+      'session/new:fv2-2',
+      'session/set_title:fv2-2',
+      'prompt:fv2-2',
+      'prompt:fv2-2',
+    ])
+    expect(chatEvents[2]?.['title']).toBe('Explain matrix rank')
+
+    // 2. Non-fatal when session/set_title fails: prompt still succeeds.
+    const failServer = await createWorkbenchServer(
+      {
+        workspaceRoot: dir,
+        port: 0,
+        driverId: 'custom',
+        backend: {
+          command: process.execPath,
+          args: [agent],
+          env: { FAKE_V2_TITLE_CAP: 'fail', FAKE_V2_LOG: failLog },
+        },
+      },
+      {
+        userSettingsFile: join(dir, '.user2.yml'),
+        workspacesFile: join(dir, '.workspaces2.json'),
+        workspaceStateDir: join(dir, '.ws-state2'),
+      },
+    )
+    const failRunning = await failServer.start()
+    try {
+      const cookie = await openBrowserSession(failRunning)
+      const client = await TestClient.connect(failRunning, { cookie })
+      try {
+        await client.waitFor(m => m.type === 'hello')
+        await client.waitForBackend('running')
+        const s = await client.call('session/new', {})
+        const res = await client.call('session/prompt', { sessionId: s.sessionId, prompt: [{ type: 'text', text: 'still works' }] })
+        expect(res.stopReason).toBe('end_turn')
+      } finally {
+        await client.close()
+      }
+    } finally {
+      await failServer.stop()
+    }
+
+    // 3. IsolatedAcpV2LearningRunner also sets an explicit title before prompt.
+    const backend = new AiBackend({
+      command: process.execPath,
+      args: [agent],
+      cwd: dir,
+      driverId: 'custom',
+      protocolVersion: 2,
+      hooks: {
+        sessionUpdate: () => undefined,
+        requestPermission: async () => ({ outcome: { outcome: 'cancelled' } }),
+        completeDelta: () => undefined,
+        taskProgress: () => undefined,
+        messageAbandoned: () => undefined,
+      },
+    })
+    await backend.start()
+    try {
+      const runner = new IsolatedAcpV2LearningRunner({
+        backend,
+        resolveLaunch: async () => ({
+          driverId: 'custom',
+          launch: {
+            driverId: 'custom',
+            command: process.execPath,
+            args: [agent],
+            env: { FAKE_V2_TITLE_CAP: 'ok', FAKE_V2_LOG: taskLog },
+            preferredProtocol: 2,
+            strictV2: true,
+          },
+        }),
+      })
+      const ac = new AbortController()
+      const res = await runner.runPrompt(
+        {
+          purpose: 'completion',
+          systemPrompt: 'complete',
+          content: [{ type: 'text', text: 'hello' }],
+          model: 'model-b',
+          disableTools: true,
+        },
+        ac.signal,
+      )
+      expect(res.text).toBe('OK')
+    } finally {
+      await backend.stop()
+    }
+
+    const taskEvents = (await readFile(taskLog, 'utf8')).trim().split('\n').map(l => JSON.parse(l) as Record<string, unknown>)
+    expect(taskEvents.map(e => e['event'])).toEqual([
+      'session/new',
+      'set_config_option',
+      'session/set_title',
+      'prompt',
+    ])
+    expect(taskEvents[2]?.['title']).toBe('Folio completion')
+  }, 25_000)
 })

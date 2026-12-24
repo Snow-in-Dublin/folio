@@ -27,6 +27,8 @@ import type {
   ResumeSessionResponse,
   SetSessionConfigOptionRequest,
   SetSessionConfigOptionResponse,
+  SetSessionTitleRequest,
+  SetSessionTitleResponse,
   UpdateSessionNotification,
 } from '@agentclientprotocol/sdk/experimental/v2'
 import {
@@ -326,6 +328,7 @@ export class AcpV2Client {
   #downstreamVersion: number | undefined
   #downstreamAgentInfo: AgentInfo | undefined
   #supportsSystemPrompt = false
+  #supportsSessionTitle = false
 
   private constructor(connection: ClientConnection) {
     this.#connection = connection
@@ -431,6 +434,7 @@ export class AcpV2Client {
     }
     this.#capabilities = normalizeV2Capabilities(response.capabilities)
     this.#supportsSystemPrompt = response.capabilities?.session?.systemPrompt != null
+    this.#supportsSessionTitle = response.capabilities?.session?.title != null
     const bridgeMeta = (response.capabilities?._meta as Record<string, unknown> | null | undefined)?.['folioBridge']
     if (typeof bridgeMeta === 'object' && bridgeMeta !== null) {
       const rec = bridgeMeta as Record<string, unknown>
@@ -471,6 +475,10 @@ export class AcpV2Client {
 
   get supportsSystemPrompt(): boolean {
     return this.#supportsSystemPrompt
+  }
+
+  get supportsSessionTitle(): boolean {
+    return this.#supportsSessionTitle
   }
 
   get closed(): Promise<void> {
@@ -655,6 +663,10 @@ export class AcpV2Client {
 
   setConfigOption(params: SetSessionConfigOptionRequest): Promise<SetSessionConfigOptionResponse> {
     return this.#guard(() => this.#connection.agent.request(methods.agent.session.setConfigOption, params))
+  }
+
+  setSessionTitle(params: SetSessionTitleRequest): Promise<SetSessionTitleResponse> {
+    return this.#guard(() => this.#connection.agent.request(methods.agent.session.setTitle, params))
   }
 
   cancel(sessionId: string): Promise<void> {
