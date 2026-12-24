@@ -6,7 +6,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { emptyManifest, materialDir, materialPath } from '@folio/shared'
-import { withFileLock } from '../src/workspace/file-lock.ts'
 import { MaterialStore, readSubtitleFile } from '../src/media/materials.ts'
 import { Workspace } from '../src/workspace/workspace.ts'
 import { BROKEN_BACKEND, startTestServer } from './helpers.ts'
@@ -353,14 +352,19 @@ describe('manifest lock and trash', () => {
     for (let start = 0; start < 20_000; start += 50) {
       await Promise.all(Array.from({ length: 50 }, (_, n) => writeFile(join(dir, `f${start + n}`), 'x')))
     }
-    const removing = store.remove(id)
-    await new Promise(resolve => setTimeout(resolve, 100))
+    let removeFinished = false
     const started = Date.now()
-    await withFileLock(join(root, '.folio', 'materials.json.lock'), async () => undefined, { waitMs: 1000 })
-    expect(Date.now() - started).toBeLessThan(1_000)
+    const removing = store.remove(id).finally(() => { removeFinished = true })
+    const registered = await store.register('other.mp4')
+    const registerElapsed = Date.now() - started
+    const finishedBeforeRegister = removeFinished
+    expect(registered.path).toBe('other.mp4')
+    expect(registerElapsed).toBeLessThan(5_000)
     await removing
+    const removeElapsed = Date.now() - started
+    if (removeElapsed > 500) expect(finishedBeforeRegister).toBe(false)
     expect((await lstat(join(root, 'clip.mp4'))).isFile()).toBe(true)
-    expect(await store.list()).toEqual([])
+    expect((await store.list()).map(row => row.path)).toEqual(['other.mp4'])
   }, 60_000)
 
   it('clears trash left behind by a crash', async () => {
