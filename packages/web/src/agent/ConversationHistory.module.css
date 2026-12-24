@@ -247,6 +247,11 @@
   background: var(--bg-hover);
 }
 
+.menuItem:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .menuItem[data-danger='true'] {
   color: var(--status-danger);
 }

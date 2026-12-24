@@ -702,7 +702,8 @@ export const gatewayRequestSchemas = {
     .or(workspaceStampSchema.extend(conversationEditSchema.options[2].shape))
     .or(workspaceStampSchema.extend(conversationEditSchema.options[3].shape))
     .or(workspaceStampSchema.extend(conversationEditSchema.options[4].shape))
-    .or(workspaceStampSchema.extend(conversationEditSchema.options[5].shape)),
+    .or(workspaceStampSchema.extend(conversationEditSchema.options[5].shape))
+    .or(workspaceStampSchema.extend(conversationEditSchema.options[6].shape)),
   // File mentions & workspace full-text search (R4)
   'files/suggest': workspaceStampSchema.extend({
     requestId: z.string().min(1).max(128),

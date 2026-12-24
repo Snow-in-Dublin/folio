@@ -12,4 +12,5 @@ export interface AgentSessionPort {
   configure(params: GatewayParams<'session/set_config_option'>): Promise<GatewayResult<'session/set_config_option'>>
   cancel(sessionId: string): Promise<void>
   close?(sessionId: string): Promise<void>
+  delete?(sessionId: string): Promise<void>
 }

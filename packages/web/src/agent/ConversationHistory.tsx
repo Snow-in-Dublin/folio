@@ -29,7 +29,7 @@ export interface ConversationHistoryProps {
 }
 
 export function ConversationHistory({ activeId, draftIds, activeVideo, onSelect, onDeleted }: ConversationHistoryProps) {
-  const { app, client, workspaceStamp, toast } = useApp()
+  const { app, client, backend, workspaceStamp, toast } = useApp()
   useLocale()
   const confirm = useConfirm()
   const lastVideo = useStore(app.store, state => state.media.lastVideo)
@@ -222,15 +222,28 @@ export function ConversationHistory({ activeId, draftIds, activeVideo, onSelect,
     }
   }
 
+  const deleteDisabledReason = useCallback((row: ConversationListRow): string | null => {
+    if (row.conversation.sessionId === undefined) return null
+    if (backend?.status !== 'running') return t('agent2.history.deleteDisabledOffline')
+    const curDriver = backend.driverId === 'agy' ? 'agy' : 'codex'
+    if (row.conversation.driverId !== curDriver) {
+      return t('agent2.history.deleteDisabledDriver', { driver: row.conversation.driverId })
+    }
+    if (backend.features.acpRaw?.deleteSession !== true) {
+      return t('agent2.history.deleteDisabledUnsupported')
+    }
+    return null
+  }, [backend])
+
   const forgetLocal = async (row: ConversationListRow) => {
-    if (workspaceStamp === null) return
+    if (workspaceStamp === null || mutatingId !== null) return
     const choice = await confirm({
       title: t('agent2.history.forgetTitle', { title: row.conversation.title }),
       message: t('agent2.history.forgetMsg'),
       confirmLabel: t('agent2.history.forgetLocal'),
-      danger: true,
     })
     if (choice !== 'confirm') return
+    setMutatingId(row.conversation.id)
     try {
       await client.request('conversation/update', {
         ...workspaceStamp,
@@ -244,6 +257,41 @@ export function ConversationHistory({ activeId, draftIds, activeVideo, onSelect,
       await reload(query)
     } catch (cause) {
       toast(describeError(cause), 'error')
+      await reload(query)
+    } finally {
+      setMutatingId(null)
+    }
+  }
+
+  const deleteRow = async (row: ConversationListRow) => {
+    if (workspaceStamp === null || mutatingId !== null) return
+    const disabledReason = deleteDisabledReason(row)
+    if (disabledReason !== null) return
+    const hasBackendSession = row.conversation.sessionId !== undefined
+    const choice = await confirm({
+      title: t('agent2.history.deleteTitle', { title: row.conversation.title }),
+      message: hasBackendSession ? t('agent2.history.deleteMsg') : t('agent2.history.deleteMsgLocalOnly'),
+      confirmLabel: t('agent2.history.delete'),
+      danger: true,
+    })
+    if (choice !== 'confirm') return
+    setMutatingId(row.conversation.id)
+    try {
+      await client.request('conversation/update', {
+        ...workspaceStamp,
+        conversationId: row.conversation.id,
+        baseRevision: revision,
+        requestId: `cd-${Date.now()}`,
+        op: 'delete',
+      })
+      toast(t('agent2.history.deletedToast'), 'success')
+      onDeleted?.(row.conversation.id)
+      await reload(query)
+    } catch (cause) {
+      toast(describeError(cause), 'error')
+      await reload(query)
+    } finally {
+      setMutatingId(null)
     }
   }
 
@@ -451,15 +499,33 @@ export function ConversationHistory({ activeId, draftIds, activeVideo, onSelect,
               <button
                 type="button"
                 className={styles['menuItem']}
-                data-danger="true"
                 onClick={() => {
                   setMenuId(null)
                   void forgetLocal(menuRow)
                 }}
               >
-                <Icon name="trash" size="xs" />
+                <Icon name="close" size="xs" />
                 <span>{t('agent2.history.forgetLocal')}</span>
               </button>
+              {(() => {
+                const disabledReason = deleteDisabledReason(menuRow)
+                return (
+                  <button
+                    type="button"
+                    className={styles['menuItem']}
+                    data-danger="true"
+                    disabled={disabledReason !== null}
+                    title={disabledReason ?? undefined}
+                    onClick={() => {
+                      setMenuId(null)
+                      void deleteRow(menuRow)
+                    }}
+                  >
+                    <Icon name="trash" size="xs" />
+                    <span>{t('agent2.history.delete')}</span>
+                  </button>
+                )
+              })()}
             </>
           )
         })()}

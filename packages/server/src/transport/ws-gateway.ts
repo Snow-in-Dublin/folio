@@ -713,6 +713,14 @@ export class Gateway implements AcpClientHooks {
         hasPendingPermission: conn => [...this.#permissions.values()].some(p => p.recipients.has(conn)),
         subscribe: (conn, sessionId) => this.#subscribe(conn, sessionId),
         unsubscribe: (conn, sessionId) => this.#unsubscribe(conn, sessionId),
+        onSessionDeleted: sessionId => {
+          this.#bridge.revokeSession(sessionId)
+          this.#reviews.invalidateSession(sessionId)
+          const subs = this.#subscribers.get(sessionId)
+          if (subs !== undefined) {
+            for (const c of [...subs]) this.#unsubscribe(c, sessionId)
+          }
+        },
       }),
       ...createAiAndReviewRoutes({
         backend: this.#backend,

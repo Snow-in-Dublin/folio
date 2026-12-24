@@ -114,9 +114,8 @@ export async function openBrowserSession(running: RunningServer): Promise<string
 }
 
 const boundMethods = new Set<GatewayMethod>(['fs/create', 'fs/write', 'fs/mkdir', 'fs/delete', 'fs/rename', 'workspace/open', 'workspace/trust', 'workspace/state/set'])
-type TestParams<M extends GatewayMethod> = GatewayParams<M> extends WorkspaceStamp
-  ? Omit<GatewayParams<M>, keyof WorkspaceStamp> & Partial<WorkspaceStamp>
-  : GatewayParams<M>
+type WithOptionalStamp<T> = T extends WorkspaceStamp ? Omit<T, keyof WorkspaceStamp> & Partial<WorkspaceStamp> : T
+type TestParams<M extends GatewayMethod> = WithOptionalStamp<GatewayParams<M>>
 
 export class TestClient {
   readonly messages: ServerMessage[] = []

@@ -14,6 +14,7 @@ export interface AcpRawCapabilities {
   readonly loadSession: boolean
   readonly listSessions: boolean
   readonly resumeSession: boolean
+  readonly deleteSession: boolean
   readonly systemPromptAppend: boolean
   readonly imagePrompt: boolean
   readonly audioPrompt: boolean
@@ -141,6 +142,7 @@ export function enabledFeatures(
     loadSession: caps.loadSession === true,
     listSessions: caps.sessionCapabilities?.['list'] !== undefined,
     resumeSession: caps.sessionCapabilities?.['resume'] !== undefined,
+    deleteSession: caps.sessionCapabilities?.['delete'] !== undefined,
     systemPromptAppend: meta?.['systemPromptAppend'] === true,
     imagePrompt: caps.promptCapabilities?.image === true,
     audioPrompt: caps.promptCapabilities?.audio === true,

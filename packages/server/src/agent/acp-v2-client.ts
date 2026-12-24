@@ -96,7 +96,11 @@ export function normalizeV2Capabilities(raw: InitializeResponse['capabilities'])
   if (session !== undefined && session !== null) {
     // In ACP v2, supplying `session: {}` advertises the baseline session methods including `session/list` and `session/resume`.
     candidate['loadSession'] = true
-    candidate['sessionCapabilities'] = { list: {}, resume: {} }
+    candidate['sessionCapabilities'] = {
+      list: {},
+      resume: {},
+      ...(session.delete !== undefined && session.delete !== null ? { delete: {} } : {}),
+    }
     if (session.prompt !== undefined && session.prompt !== null) {
       candidate['promptCapabilities'] = {
         ...(session.prompt.image !== undefined && session.prompt.image !== null ? { image: true } : {}),
@@ -329,6 +333,7 @@ export class AcpV2Client {
   #downstreamAgentInfo: AgentInfo | undefined
   #supportsSystemPrompt = false
   #supportsSessionTitle = false
+  #supportsSessionDelete = false
 
   private constructor(connection: ClientConnection) {
     this.#connection = connection
@@ -435,6 +440,7 @@ export class AcpV2Client {
     this.#capabilities = normalizeV2Capabilities(response.capabilities)
     this.#supportsSystemPrompt = response.capabilities?.session?.systemPrompt != null
     this.#supportsSessionTitle = response.capabilities?.session?.title != null
+    this.#supportsSessionDelete = response.capabilities?.session?.delete != null
     const bridgeMeta = (response.capabilities?._meta as Record<string, unknown> | null | undefined)?.['folioBridge']
     if (typeof bridgeMeta === 'object' && bridgeMeta !== null) {
       const rec = bridgeMeta as Record<string, unknown>
@@ -479,6 +485,10 @@ export class AcpV2Client {
 
   get supportsSessionTitle(): boolean {
     return this.#supportsSessionTitle
+  }
+
+  get supportsSessionDelete(): boolean {
+    return this.#supportsSessionDelete
   }
 
   get closed(): Promise<void> {
@@ -549,6 +559,17 @@ export class AcpV2Client {
       await this.#guard(() => this.#connection.agent.request(methods.agent.session.close, { sessionId }))
     } catch (error) {
       // ACP v2 spec: `-32002` (session not found / not active) counts as a successful close.
+      if (error instanceof RequestError && error.code === -32002) return
+      throw error
+    }
+  }
+
+  async deleteSession(sessionId: string): Promise<void> {
+    this.#rejectWaiters(sessionId, new BackendUnavailableError('session deleted'))
+    try {
+      await this.#guard(() => this.#connection.agent.request(methods.agent.session.delete, { sessionId }))
+    } catch (error) {
+      // ACP v2 spec: `-32002` (session not found) means the session is already absent on the backend.
       if (error instanceof RequestError && error.code === -32002) return
       throw error
     }

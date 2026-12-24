@@ -1,8 +1,8 @@
 import type { ConversationEdit } from '@folio/protocol'
 import type { AgentSessionPort } from '../../agent/session-port.ts'
 import type { AiBackend } from '../../agent/ai-backend.ts'
-import { UnsupportedError } from '../../app/errors.ts'
-import type { ConversationService } from '../../conversations/service.ts'
+import { BackendUnavailableError, UnsupportedError } from '../../app/errors.ts'
+import { ConversationConflictError, type ConversationService } from '../../conversations/service.ts'
 import type { GatewayResult } from '../../gateway.ts'
 import type { WorkspaceCoordinator } from '../../host/workspace-coordinator.ts'
 import type { FileCatalogService } from '../../search/catalog.ts'
@@ -39,6 +39,7 @@ export interface ConversationSearchUploadDeps {
   readonly hasPendingPermission: (conn: GatewayConnection) => boolean
   readonly subscribe: (conn: GatewayConnection, sessionId: string) => void
   readonly unsubscribe: (conn: GatewayConnection, sessionId: string) => void
+  readonly onSessionDeleted?: (sessionId: string) => void
 }
 
 function errorText(error: unknown): string {
@@ -219,7 +220,45 @@ export function createConversationSearchUploadRoutes(
       if (deps.conversations === undefined) throw new UnsupportedError('conversation service is not configured')
       const raw = params as { edit?: ConversationEdit } & ConversationEdit
       const edit: ConversationEdit = raw.edit ?? raw
-      const res = await deps.conversations.update({ workspaceId: deps.scope.stamp.workspaceId, edit })
+      const workspaceId = deps.scope.stamp.workspaceId
+      if (edit.op === 'delete') {
+        const preflight = await deps.conversations.preflightDelete({ workspaceId, edit })
+        if (preflight.status === 'already_applied') {
+          return { revision: preflight.revision }
+        }
+        const conv = preflight.conversation
+        let deletedBackendSession = false
+        if (conv.sessionId !== undefined) {
+          const bState = deps.backend.state()
+          if (bState.status !== 'running') {
+            throw new BackendUnavailableError('AI 后端未运行，暂时无法删除后端会话')
+          }
+          const curDriver = bState.driverId === 'agy' ? 'agy' : 'codex'
+          if (conv.driverId !== curDriver) {
+            throw new UnsupportedError(`该对话属于 ${conv.driverId}，请切换回对应驱动后再删除`)
+          }
+          if (deps.sessions.delete === undefined || bState.capabilities?.sessionCapabilities?.['delete'] === undefined) {
+            throw new UnsupportedError('当前 AI 后端暂不支持删除会话记录')
+          }
+          await deps.sessions.delete(conv.sessionId)
+          deletedBackendSession = true
+          deps.onSessionDeleted?.(conv.sessionId)
+        }
+        try {
+          const res = await deps.conversations.update({ workspaceId, edit })
+          return { revision: res.revision }
+        } catch (error) {
+          if (deletedBackendSession && error instanceof ConversationConflictError) {
+            const retried = await deps.conversations.update({
+              workspaceId,
+              edit: { ...edit, baseRevision: error.currentRevision },
+            })
+            return { revision: retried.revision }
+          }
+          throw error
+        }
+      }
+      const res = await deps.conversations.update({ workspaceId, edit })
       return { revision: res.revision }
     },
 

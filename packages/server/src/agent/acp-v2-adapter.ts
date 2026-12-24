@@ -332,6 +332,15 @@ export class AcpV2SessionAdapter implements AgentSessionPort {
     await this.#backend.clientV2().closeSession(sessionId)
   }
 
+  async delete(sessionId: string): Promise<void> {
+    const client = this.#backend.clientV2()
+    if (!client.supportsSessionDelete) {
+      throw new UnsupportedError('当前 AI 后端暂不支持删除会话记录')
+    }
+    await client.deleteSession(sessionId)
+    this.#live.delete(sessionId)
+  }
+
   async #systemPrompt(presetId: string | undefined): Promise<string | undefined> {
     const id = presetId ?? DEFAULT_CHAT_PRESET_ID
     const overrides = await this.#presetOverrides()

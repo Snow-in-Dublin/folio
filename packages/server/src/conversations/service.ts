@@ -109,6 +109,13 @@ export class ConversationService {
     return this.store.list(input)
   }
 
+  preflightDelete(input: {
+    workspaceId: string
+    edit: Extract<ConversationEdit, { op: 'delete' }>
+  }): Promise<{ status: 'already_applied'; revision: number } | { status: 'ready'; conversation: Conversation }> {
+    return this.store.preflightDelete(input)
+  }
+
   update(input: {
     workspaceId: string
     edit: ConversationEdit

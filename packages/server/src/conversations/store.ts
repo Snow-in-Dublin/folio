@@ -659,6 +659,33 @@ export class ConversationStore {
     })
   }
 
+  /** Validates a `delete` edit's revision and target before mutating any external AI backend session. */
+  async preflightDelete(input: {
+    workspaceId: string
+    edit: Extract<ConversationEdit, { op: 'delete' }>
+  }): Promise<{ status: 'already_applied'; revision: number } | { status: 'ready'; conversation: Conversation }> {
+    assertSafeWorkspaceId(input.workspaceId)
+    const edit = conversationEditSchema.parse(input.edit) as Extract<ConversationEdit, { op: 'delete' }>
+    return this.#read(input.workspaceId, async () => {
+      const loaded = await this.#load(input.workspaceId)
+      if (loaded.corrupt) {
+        throw new ConversationCorruptError(loaded.error ?? 'conversations/index.json 已损坏，请先执行恢复')
+      }
+      const data = loaded.data
+      if (data.appliedRequestIds.includes(edit.requestId)) {
+        return { status: 'already_applied' as const, revision: data.revision }
+      }
+      if (edit.baseRevision !== data.revision) {
+        throw new ConversationConflictError('对话记录已被其他窗口修改，请刷新后重试', data.revision)
+      }
+      const conv = data.conversations.find(c => c.id === edit.conversationId)
+      if (conv === undefined) {
+        throw new ConversationConflictError('找不到要删除的对话', data.revision)
+      }
+      return { status: 'ready' as const, conversation: pickConversation(conv) }
+    })
+  }
+
   /**
    * Applies an atomic, revision-checked `ConversationEdit`.
    * Checks `baseRevision` against the workspace index revision and
@@ -781,10 +808,14 @@ export class ConversationStore {
           updated = conv
           break
         }
-        case 'forgetLocal': {
+        case 'forgetLocal':
+        case 'delete': {
           const conv = data.conversations.find(c => c.id === edit.conversationId)
           if (conv === undefined) {
-            throw new ConversationConflictError('找不到要移除的对话', data.revision)
+            throw new ConversationConflictError(
+              edit.op === 'delete' ? '找不到要删除的对话' : '找不到要移除的对话',
+              data.revision,
+            )
           }
           data.conversations = data.conversations.filter(c => c.id !== edit.conversationId)
           for (const binding of data.videoBindings) {

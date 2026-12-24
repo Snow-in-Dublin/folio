@@ -27,6 +27,7 @@ const mode = process.env.FAKE_V2_MODE || 'clean'
 const defaultModel = process.env.FAKE_V2_DEFAULT_MODEL || 'model-a'
 const mcpPath = process.env.FAKE_V2_MCP_CALL || ''
 const titleCap = process.env.FAKE_V2_TITLE_CAP || ''
+const deleteCap = process.env.FAKE_V2_DELETE_CAP || ''
 const logFile = process.env.FAKE_V2_LOG || ''
 const log = (entry) => { if (logFile) appendFileSync(logFile, JSON.stringify(entry) + '\\n') }
 
@@ -70,6 +71,7 @@ const app = createV2Agent({ name: 'fake-strict-v2' })
         mcp: { http: {} },
         systemPrompt: {},
         ...(titleCap ? { title: {} } : {}),
+        ...(deleteCap ? { delete: {} } : {}),
       },
     },
   }))
@@ -154,6 +156,12 @@ const app = createV2Agent({ name: 'fake-strict-v2' })
     return { messageId: userMessageId, stopReason: 'end_turn' }
   })
   .onRequest(methods.agent.session.close, () => ({}))
+  .onRequest(methods.agent.session.delete, ({ params }) => {
+    log({ event: 'session/delete', sessionId: params.sessionId })
+    if (deleteCap === 'fail') throw RequestError.internalError(undefined, 'delete failed on backend')
+    sessions.delete(params.sessionId)
+    return {}
+  })
 
 const stream = ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin))
 app.connect(stream).closed.then(() => process.exit(0), () => process.exit(1))
@@ -639,4 +647,243 @@ describe('ACP v2 blocker fixes', () => {
     ])
     expect(taskEvents[2]?.['title']).toBe('Folio completion')
   }, 25_000)
+
+  it('deletes backend session on op:delete when session.delete is advertised, aborts on backend failure, and keeps forgetLocal local-only', async () => {
+    const dir = await makeDir('folio-v2-delete-')
+    const agent = await writeFakeV2Agent(dir, 'agent.mjs')
+    const okLog = join(dir, 'ok.log')
+    const failLog = join(dir, 'fail.log')
+
+    // 1. Agent advertising session.delete: delete calls session/delete, forgetLocal does not, stale revision does not.
+    const server = await createWorkbenchServer(
+      {
+        workspaceRoot: dir,
+        port: 0,
+        driverId: 'custom',
+        backend: {
+          command: process.execPath,
+          args: [agent],
+          env: { FAKE_V2_DELETE_CAP: 'ok', FAKE_V2_LOG: okLog },
+        },
+      },
+      {
+        userSettingsFile: join(dir, 'cfg-ok', 'user.yml'),
+        workspacesFile: join(dir, 'cfg-ok', 'workspaces.json'),
+        workspaceStateDir: join(dir, 'cfg-ok', 'ws-state'),
+      },
+    )
+    const running = await server.start()
+    try {
+      const cookie = await openBrowserSession(running)
+      const client = await TestClient.connect(running, { cookie })
+      try {
+        await client.waitFor(m => m.type === 'hello')
+        const status = await client.waitForBackend('running')
+        expect(status.features.acpRaw?.deleteSession).toBe(true)
+        const stamp = client.stamp
+
+        // Create 3 conversations: c1 (activated -> will delete), c2 (activated -> will forgetLocal), c3 (never activated -> local-only delete)
+        const c1 = (await client.call('conversation/create', { ...stamp, title: 'To delete', requestId: 'c1' })).conversation
+        const act1 = await client.call('conversation/activate', {
+          ...stamp,
+          conversationId: c1.id,
+          requestId: 'a1',
+          seq: 1,
+          visible: true,
+          replay: false,
+        })
+        expect(act1.state).toBe('ready')
+        const c1SessionId = act1.state === 'ready' ? act1.sessionId : ''
+
+        const c2 = (await client.call('conversation/create', { ...stamp, title: 'To forget', requestId: 'c2' })).conversation
+        const act2 = await client.call('conversation/activate', {
+          ...stamp,
+          conversationId: c2.id,
+          requestId: 'a2',
+          seq: 2,
+          visible: true,
+          replay: false,
+        })
+        expect(act2.state).toBe('ready')
+
+        const c3 = (await client.call('conversation/create', { ...stamp, title: 'Local only', requestId: 'c3' })).conversation
+
+        let listed = await client.call('conversation/list', { ...stamp, requestId: 'l1', q: '', limit: 50 })
+        expect(listed.rows).toHaveLength(3)
+
+        // Stale baseRevision MUST fail BEFORE calling session/delete.
+        const staleRes = await client.request('conversation/update', {
+          ...stamp,
+          edit: {
+            conversationId: c1.id,
+            baseRevision: Math.max(0, listed.revision - 1),
+            requestId: 'd-stale',
+            op: 'delete',
+          },
+        })
+        expect(staleRes.ok).toBe(false)
+
+        // Delete c1 (with backend session).
+        await client.call('conversation/update', {
+          ...stamp,
+          edit: {
+            conversationId: c1.id,
+            baseRevision: listed.revision,
+            requestId: 'd-c1',
+            op: 'delete',
+          },
+        })
+
+        // Remove c2 from list only (forgetLocal).
+        listed = await client.call('conversation/list', { ...stamp, requestId: 'l2', q: '', limit: 50 })
+        expect(listed.rows.map(r => r.conversation.id)).not.toContain(c1.id)
+        await client.call('conversation/update', {
+          ...stamp,
+          edit: {
+            conversationId: c2.id,
+            baseRevision: listed.revision,
+            requestId: 'f-c2',
+            op: 'forgetLocal',
+          },
+        })
+
+        // Delete c3 (no backend session yet).
+        listed = await client.call('conversation/list', { ...stamp, requestId: 'l3', q: '', limit: 50 })
+        await client.call('conversation/update', {
+          ...stamp,
+          edit: {
+            conversationId: c3.id,
+            baseRevision: listed.revision,
+            requestId: 'd-c3',
+            op: 'delete',
+          },
+        })
+
+        listed = await client.call('conversation/list', { ...stamp, requestId: 'l4', q: '', limit: 50 })
+        expect(listed.rows).toHaveLength(0)
+
+        const events = (await readFile(okLog, 'utf8')).trim().split('\n').map(l => JSON.parse(l) as Record<string, unknown>)
+        const deletes = events.filter(e => e['event'] === 'session/delete')
+        expect(deletes).toEqual([{ event: 'session/delete', sessionId: c1SessionId }])
+      } finally {
+        await client.close()
+      }
+    } finally {
+      await server.stop()
+    }
+
+    // 2. Backend failure on session/delete MUST abort without silently removing Folio record.
+    const failServer = await createWorkbenchServer(
+      {
+        workspaceRoot: dir,
+        port: 0,
+        driverId: 'custom',
+        backend: {
+          command: process.execPath,
+          args: [agent],
+          env: { FAKE_V2_DELETE_CAP: 'fail', FAKE_V2_LOG: failLog },
+        },
+      },
+      {
+        userSettingsFile: join(dir, 'cfg-fail', 'user.yml'),
+        workspacesFile: join(dir, 'cfg-fail', 'workspaces.json'),
+        workspaceStateDir: join(dir, 'cfg-fail', 'ws-state'),
+      },
+    )
+    const failRunning = await failServer.start()
+    try {
+      const cookie = await openBrowserSession(failRunning)
+      const client = await TestClient.connect(failRunning, { cookie })
+      try {
+        await client.waitFor(m => m.type === 'hello')
+        await client.waitForBackend('running')
+        const stamp = client.stamp
+
+        const c = (await client.call('conversation/create', { ...stamp, title: 'Keep on fail', requestId: 'cf1' })).conversation
+        await client.call('conversation/activate', {
+          ...stamp,
+          conversationId: c.id,
+          requestId: 'af1',
+          seq: 1,
+          visible: true,
+          replay: false,
+        })
+        const listed = await client.call('conversation/list', { ...stamp, requestId: 'lf1', q: '', limit: 50 })
+
+        const res = await client.request('conversation/update', {
+          ...stamp,
+          edit: {
+            conversationId: c.id,
+            baseRevision: listed.revision,
+            requestId: 'df1',
+            op: 'delete',
+          },
+        })
+        expect(res.ok).toBe(false)
+
+        const after = await client.call('conversation/list', { ...stamp, requestId: 'lf2', q: '', limit: 50 })
+        expect(after.rows.map(r => r.conversation.id)).toContain(c.id)
+      } finally {
+        await client.close()
+      }
+    } finally {
+      await failServer.stop()
+    }
+
+    // 3. Agent NOT advertising session.delete exposes deleteSession: false and rejects op:delete.
+    const noDelServer = await createWorkbenchServer(
+      {
+        workspaceRoot: dir,
+        port: 0,
+        driverId: 'custom',
+        backend: { command: process.execPath, args: [agent] },
+      },
+      {
+        userSettingsFile: join(dir, 'cfg-nd', 'user.yml'),
+        workspacesFile: join(dir, 'cfg-nd', 'workspaces.json'),
+        workspaceStateDir: join(dir, 'cfg-nd', 'ws-state'),
+      },
+    )
+    const noDelRunning = await noDelServer.start()
+    try {
+      const cookie = await openBrowserSession(noDelRunning)
+      const client = await TestClient.connect(noDelRunning, { cookie })
+      try {
+        await client.waitFor(m => m.type === 'hello')
+        const status = await client.waitForBackend('running')
+        expect(status.features.acpRaw?.deleteSession).toBe(false)
+        const stamp = client.stamp
+
+        const c = (await client.call('conversation/create', { ...stamp, title: 'No delete cap', requestId: 'cnd1' })).conversation
+        await client.call('conversation/activate', {
+          ...stamp,
+          conversationId: c.id,
+          requestId: 'and1',
+          seq: 1,
+          visible: true,
+          replay: false,
+        })
+        const listed = await client.call('conversation/list', { ...stamp, requestId: 'lnd1', q: '', limit: 50 })
+
+        const res = await client.request('conversation/update', {
+          ...stamp,
+          edit: {
+            conversationId: c.id,
+            baseRevision: listed.revision,
+            requestId: 'dnd1',
+            op: 'delete',
+          },
+        })
+        expect(res.ok).toBe(false)
+        if (!res.ok) expect(res.error.code).toBe('unsupported')
+
+        const after = await client.call('conversation/list', { ...stamp, requestId: 'lnd2', q: '', limit: 50 })
+        expect(after.rows.map(r => r.conversation.id)).toContain(c.id)
+      } finally {
+        await client.close()
+      }
+    } finally {
+      await noDelServer.stop()
+    }
+  }, 30_000)
 })

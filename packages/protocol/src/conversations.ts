@@ -90,6 +90,12 @@ export const conversationEditSchema = z.discriminatedUnion('op', [
     requestId: z.string().min(1).max(128),
     op: z.literal('forgetLocal'),
   }),
+  z.object({
+    conversationId: z.string().min(1).max(128),
+    baseRevision: z.number().int().nonnegative(),
+    requestId: z.string().min(1).max(128),
+    op: z.literal('delete'),
+  }),
 ])
 export type ConversationEdit = z.infer<typeof conversationEditSchema>
 
