@@ -134,7 +134,8 @@ export type TranscribeParams = z.infer<typeof transcribeParamsSchema>
 export type TranscriptSegment = z.infer<typeof transcriptSegmentSchema>
 export type TranscribeResult = z.infer<typeof transcribeResultSchema>
 
-// ───────────────────────── _folio/ocr ─────────────────────────
+// ───────────────────────── _folio/ocr (WIP) ─────────────────────────
+// WIP: reserved protocol extension for future OCR support; not yet wired into the reader UI or production backends.
 
 export const ocrParamsSchema = z.object({
   /** Local path of the image. */

@@ -46,7 +46,7 @@ pnpm dev -- --workspace /path/to/your/notes --port 9000
 2. Opening a video starts local preprocessing covering metadata probing, subtitle extraction, keyframe thumbnails, and chunking.
 3. Click any transcript cue to jump to that timestamp. The player supports playback speed, A-B loop, inline transcript editing, frame capture, and excerpting into notes.
 4. Click an anchor link such as `[12:30](folio://m/<id>?t=750)` in a Markdown note to jump back to that video timestamp or book page.
-5. In PDF and EPUB readers, use the outline, search, and selection toolbar to highlight passages, save annotations, send excerpts to your note, or ask the Agent. For scanned PDFs, Folio can forward OCR requests when the active ACP backend supports `_folio/ocr`.
+5. In PDF and EPUB readers, use the outline, search, and selection toolbar to highlight passages, save annotations, send excerpts to your note, or ask the Agent.
 
 ## Agent assistant and settings
 

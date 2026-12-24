@@ -8,10 +8,10 @@ Folio 是一款 AI Native 的学习工作台，提供了基本的视频播放、
 
 - **工作区**：使用工作区来管理文件，可以有效组织和聚合相关文件。
 - **Markdown 编辑阅读**：基于 CodeMirror 6 实现了 Markdown 的基本阅读和编辑功能，支持 `/` 斜杠命令和 LaTeX 渲染。
-- **PDF 与 EPUB 阅读**：支持 PDF、EPUB 等电子书格式的阅读，并支持批注、搜索等功能；当所连接 ACP 后端支持 `_folio/ocr` 能力时，可转发扫描页进行文字识别。
+- **PDF 与 EPUB 阅读**：支持 PDF、EPUB 等电子书格式的阅读，并支持批注、搜索等功能。
 - **视频播放**：支持倍速、A-B 循环、字幕等基本功能，提供预处理流水线辅助 Agent 理解视频，并与 Markdown 编辑器联动，可将视频时间点与字幕内容摘录至 `.md` 文件中。
-- **Agent 辅助学习**：基于 ACP v2 与 MCP 两个协议提供与 Agent 交互的能力（目前仅测试了 `codex` 的可用性），可基于预处理结果提供视频实时答疑、按需生成 Markdown 笔记、整理已有笔记，并参考 Intelligent UI 提供了交互式的学习体验。
-- **ASR 与 OCR**：基于 Whisper 兼容格式提供 ASR 转录字幕能力，并支持向声明 `_folio/ocr` 能力的 ACP 后端转发 OCR 请求。
+- **Agent 辅助学习**：基于 ACP v2 与 MCP 两个协议提供与 Agent 交互的能力（目前尝试适配了 `codex` 和 `antigravity` 作为 AI 服务后端，并且仅测试了 `codex` 的可用性），可基于预处理结果提供视频实时答疑、按需生成 Markdown 笔记、整理已有笔记，并参考 Intelligent UI 提供了交互式的学习体验。
+- **ASR 字幕转录**：基于 Whisper 兼容格式提供 ASR 转录字幕能力。
 - **插件系统**：基于 Cordis 实现插件系统，可以自行对 Folio 进行功能扩展。
 
 ## 环境要求
@@ -20,7 +20,7 @@ Folio 是一款 AI Native 的学习工作台，提供了基本的视频播放、
 - pnpm 12
 - `ffmpeg` 与 `ffprobe`（用于视频元数据解析与截帧）
 - 可选：`pdftotext`（Poppler 工具集），用于在 Agent 通过 MCP 读取 PDF 正文（`folio_book_read`）时提取文本
-- 支持 ACP v2 协议的 Agent 客户端（目前仅测试了 `codex` 的可用性；使用 AI 功能前需自行安装官方 Codex CLI：`npm install -g @openai/codex`，并在终端执行 `codex login` 登录）
+- 支持 ACP v2 协议的 Agent 客户端（目前尝试适配了 `codex` 和 `antigravity` 作为 AI 服务后端，并且仅测试了 `codex` 的可用性；使用 AI 功能前需自行安装官方 Codex CLI：`npm install -g @openai/codex`，并在终端执行 `codex login` 登录）
 
 ## 快速开始
 

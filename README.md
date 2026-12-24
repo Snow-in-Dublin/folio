@@ -8,10 +8,10 @@ Folio is an AI-native study workspace. It provides video playback, PDF and EPUB 
 
 - **Workspace**: Organize and group related study files inside a local workspace folder.
 - **Markdown editing and reading**: Built on CodeMirror 6 with `/` slash commands and LaTeX math rendering.
-- **PDF and EPUB reading**: Read PDF and EPUB books with annotations and search. When an ACP backend advertises `_folio/ocr`, scanned pages can also be forwarded for OCR.
+- **PDF and EPUB reading**: Read PDF and EPUB books with annotations and search.
 - **Video playback**: Supports playback speed, A-B loop, and subtitles, plus a preprocessing pipeline that helps the agent understand video content. Connects to the Markdown editor so you can excerpt timestamps and subtitles directly into `.md` files.
-- **Agent-assisted study**: Connects to agents over ACP v2 and MCP (currently tested with `codex` only). Supports real-time Q&A grounded in preprocessed videos, generating Markdown notes, organizing existing notes, and interactive study flows inspired by Intelligent UI.
-- **ASR and OCR**: Supports Whisper-compatible ASR APIs for subtitle transcription, and forwards `_folio/ocr` requests when supported by the active ACP backend.
+- **Agent-assisted study**: Connects to agents over ACP v2 and MCP (currently attempting to adapt `codex` and `antigravity` as AI service backends, with only `codex` tested so far). Supports real-time Q&A grounded in preprocessed videos, generating Markdown notes, organizing existing notes, and interactive study flows inspired by Intelligent UI.
+- **ASR**: Supports Whisper-compatible ASR APIs for subtitle transcription.
 - **Plugin system**: Built on Cordis so you can extend Folio with local plugins.
 
 ## Prerequisites
@@ -20,7 +20,7 @@ Folio is an AI-native study workspace. It provides video playback, PDF and EPUB 
 - pnpm 12
 - `ffmpeg` and `ffprobe` on `PATH` for video metadata and frame extraction
 - Optional: `pdftotext` (Poppler) on `PATH` if you want the agent to extract text from PDFs via MCP (`folio_book_read`)
-- An agent client that supports the ACP v2 protocol (currently tested with `codex` only; install the official Codex CLI via `npm install -g @openai/codex` and run `codex login` before starting AI features)
+- An agent client that supports the ACP v2 protocol (currently attempting to adapt `codex` and `antigravity` as AI service backends, with only `codex` tested so far; install the official Codex CLI via `npm install -g @openai/codex` and run `codex login` before starting AI features)
 
 ## Quick start
 

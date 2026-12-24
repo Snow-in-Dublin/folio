@@ -228,6 +228,7 @@ export function createAiAndReviewRoutes(deps: AiAndReviewDeps): RouteHandlers<Ai
       deps.requireFeature(backend.state().features.transcription === 'backend', 'transcription')
       return deps.stream(conn, FOLIO_METHODS.transcribe, params)
     },
+    // WIP: reserved OCR forwarding route; not yet wired into the PDF reader UI or production backends.
     'ai/ocr': async (_conn, params) => {
       const client = backend.transport()
       deps.requireFeature(backend.state().features.ocr, 'OCR')
