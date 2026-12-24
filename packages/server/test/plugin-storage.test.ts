@@ -186,6 +186,6 @@ describe('plugin storage', () => {
     expect(await manager.storageGet(PLUGIN_ID, 'constructor')).toBeUndefined()
     await manager.runCommand(PLUGIN_ID, 'setMany', ['__proto__', 'constructor'])
     expect(await manager.storageGet(PLUGIN_ID, '__proto__')).toBe('__proto__')
-    expect(await manager.runCommand(PLUGIN_ID, 'keys')).toEqual(['__proto__', 'constructor'])
+    expect(((await manager.runCommand(PLUGIN_ID, 'keys')) as string[]).sort()).toEqual(['__proto__', 'constructor'])
   })
 })
