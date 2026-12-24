@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { homedir } from 'node:os'
 import path from 'node:path'
 import type { AiBackend } from '../agent/ai-backend.ts'
 import type { LearningPort } from '../learning/index.ts'
@@ -170,7 +171,11 @@ export class WorkspaceCoordinator {
         const dir = await ensureSampleWorkspace(userConfigDir(), params.locale ?? 'zh-CN')
         return { path: dir }
       },
-      'workspace/pick': async () => pickFolder({ initial: this.workspace.root }),
+      'workspace/pick': async () => {
+        const root = this.workspace.root
+        const initial = path.basename(root).startsWith('folio-unbound-') ? homedir() : root
+        return pickFolder({ initial, log: this.#log })
+      },
       'workspace/validate': async (_conn, params) => {
         const real = await resolveWorkspaceRoot(params.path)
         return { path: real, workspaceId: workspaceIdForRoot(real) }
