@@ -747,7 +747,12 @@ export class Gateway implements AcpClientHooks {
         streamLearningTask: (conn, params) => this.#streamLearningTask(conn, params),
         onSessionPrompted: async sessionId => {
           if (this.#isUnbound() || this.#conversations === undefined) return
-          await this.#conversations.recordSessionPrompted(this.#scope.stamp.workspaceId, sessionId)
+          const driverId = (this.#backend.state().driverId === 'agy' ? 'agy' : 'codex') as 'codex' | 'agy'
+          await this.#conversations.recordSessionPrompted(this.#scope.stamp.workspaceId, sessionId, {
+            driverId,
+            profileKey: `${driverId}:default`,
+            title: '新对话',
+          })
         },
         log: message => this.#log(message),
       }),

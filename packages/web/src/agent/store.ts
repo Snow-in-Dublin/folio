@@ -33,6 +33,7 @@ export function createChatActions(
   read: () => ChatState,
   dispatch: (action: ChatAction) => void,
   isCurrent: () => boolean,
+  onMessage?: (message: ServerMessage) => void,
 ) {
   let deferredId: string | undefined
   let replayingSessionId: string | undefined
@@ -40,6 +41,7 @@ export function createChatActions(
 
   function receive(message: ServerMessage) {
     if (!isCurrent()) return
+    onMessage?.(message)
     const { sessionId, resumeId, items } = read()
     if (message.type === 'review/proposal' || message.type === 'review/resolved') {
       const targetSession = message.proposal.sessionId

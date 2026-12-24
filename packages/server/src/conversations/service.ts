@@ -148,8 +148,12 @@ export class ConversationService {
     })
   }
 
-  recordSessionPrompted(workspaceId: string, sessionId: string): Promise<boolean> {
-    return this.store.markSessionPrompted(workspaceId, sessionId)
+  recordSessionPrompted(
+    workspaceId: string,
+    sessionId: string,
+    autoCreate?: { driverId: 'codex' | 'agy'; profileKey: string; title: string },
+  ): Promise<boolean> {
+    return this.store.markSessionPrompted(workspaceId, sessionId, autoCreate)
   }
 
   recordSessionFailed(

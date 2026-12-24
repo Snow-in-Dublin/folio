@@ -191,6 +191,18 @@ test.describe('agent panel', () => {
     await expect(agent.getByRole('log')).toContainText('remember me')
   })
 
+  test('restores the previous conversation and replays its messages after page reload', async ({ app: page }) => {
+    const { agent } = await send(page, 'persist across reload')
+    await expect(agent.getByRole('log')).toContainText('persist across reload')
+    await expect(agent.getByRole('log')).toContainText('Mock answer')
+
+    await page.reload()
+    const reloadedAgent = page.getByRole('complementary', { name: 'Agent' })
+    await expect(reloadedAgent.getByRole('textbox', { name: '给 Agent 的消息' })).toBeEnabled()
+    await expect(reloadedAgent.getByRole('log')).toContainText('persist across reload')
+    await expect(reloadedAgent.getByRole('log')).toContainText('Mock answer')
+  })
+
   test('starts a new session on request and when the backend restarts', async ({ app: page }) => {
     const { agent } = await ask(page, 'old question')
     await expect(agent.getByRole('log')).toContainText('old question')

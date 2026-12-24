@@ -922,17 +922,49 @@ export class ConversationStore {
     })
   }
 
-  /** Marks the conversation currently bound to `sessionId` as having completed at least one prompt turn. */
-  async markSessionPrompted(workspaceId: string, sessionId: string): Promise<boolean> {
+  /**
+   * Marks the conversation currently bound to `sessionId` as having completed at least one prompt turn.
+   * When `autoCreate` is supplied and no conversation owns `sessionId` yet (e.g. a default chat
+   * started via raw `session/new`), creates and binds a persisted ordinary conversation so it
+   * survives restarts and appears in conversation history without storing any prompt text.
+   */
+  async markSessionPrompted(
+    workspaceId: string,
+    sessionId: string,
+    autoCreate?: { driverId: 'codex' | 'agy'; profileKey: string; title: string },
+  ): Promise<boolean> {
     assertSafeWorkspaceId(workspaceId)
+    const cleanSessionId = assertBoundedText('sessionId', sessionId, 256)
     return this.#mutate(workspaceId, data => {
-      const conv = data.conversations.find(c => c.sessionId === sessionId)
-      if (conv === undefined || conv.hasPrompted === true) {
+      const conv = data.conversations.find(c => c.sessionId === cleanSessionId)
+      if (conv !== undefined) {
+        if (conv.hasPrompted === true) {
+          return { changed: false, result: false }
+        }
+        conv.hasPrompted = true
+        conv.lastUsedAt = this.#now()
+        conv.revision += 1
+        data.revision += 1
+        return { changed: true, result: true }
+      }
+      if (autoCreate === undefined) {
         return { changed: false, result: false }
       }
-      conv.hasPrompted = true
-      conv.lastUsedAt = this.#now()
-      conv.revision += 1
+      const now = this.#now()
+      const created: Conversation = {
+        id: this.#newId(),
+        workspaceId,
+        driverId: autoCreate.driverId,
+        profileKey: assertBoundedText('profileKey', autoCreate.profileKey, 128),
+        title: assertBoundedText('title', autoCreate.title, 200),
+        sessionId: cleanSessionId,
+        hasPrompted: true,
+        revision: 1,
+        createdAt: now,
+        lastUsedAt: now,
+        state: 'ready',
+      }
+      data.conversations.push(created)
       data.revision += 1
       return { changed: true, result: true }
     })

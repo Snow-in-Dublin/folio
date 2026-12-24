@@ -9,6 +9,7 @@ import { DEFAULT_CHAT_PRESET_ID } from '@folio/shared'
 import { useApp } from '../app/AppContext.tsx'
 import { describeError } from '../lib/errors.ts'
 import { basename, fileKind } from '../lib/files.ts'
+import { readJson, removeKey, writeJson } from '../lib/storage.ts'
 import { t } from '../i18n/index.ts'
 import { allTabs } from '../state/editorGroups.ts'
 import { LAYOUT_LIMITS } from '../state/layout.ts'
@@ -33,6 +34,21 @@ interface LearningPresetOption {
   id: string
   name: string
   description?: string
+}
+
+const ACTIVE_CONV_KEY_PREFIX = 'wb.activeConv.v1.'
+
+function readSavedActiveConvId(workspaceId: string): string | null {
+  const raw = readJson(`${ACTIVE_CONV_KEY_PREFIX}${workspaceId}`)
+  return typeof raw === 'string' && raw.trim() !== '' ? raw : null
+}
+
+function writeSavedActiveConvId(workspaceId: string, conversationId: string): void {
+  writeJson(`${ACTIVE_CONV_KEY_PREFIX}${workspaceId}`, conversationId)
+}
+
+function clearSavedActiveConvId(workspaceId: string): void {
+  removeKey(`${ACTIVE_CONV_KEY_PREFIX}${workspaceId}`)
 }
 
 function isExpiredSessionError(message: string): boolean {
@@ -66,7 +82,19 @@ export function AgentPanel() {
     pluginHost,
     pluginSnapshot,
   } = useApp()
-  const { state, send, cancel, answerPermission, decideProposal, setPreset, setModel, setEffort, backendRunning } = useChat()
+  const restoreKey =
+    workspaceStamp === null
+      ? null
+      : `${workspaceStamp.workspaceId}:${workspaceStamp.workspaceEpoch}:${workspaceStamp.backendInstanceId}`
+  const [restoredKey, setRestoredKey] = useState<string | null>(null)
+  const deferAutoCreate =
+    restoreKey !== null
+    && restoredKey !== restoreKey
+    && connection === 'open'
+    && trust === 'trusted'
+    && shellView === 'workbench'
+    && backend?.status === 'running'
+  const { state, send, cancel, answerPermission, decideProposal, setPreset, setModel, setEffort, backendRunning } = useChat({ deferAutoCreate })
   const materials = useStore(app.store, s => s.media.index)
   const timeNodeKey = app.chatTimeNodeKey(workspaceId, activeConversationId)
   const timeNodes = useStore(app.store, s => s.chatTimeNodes[timeNodeKey] ?? EMPTY_TIME_NODES)
@@ -102,11 +130,12 @@ export function AgentPanel() {
   const lastBoundVideoRef = useRef<string | null>(null)
   const activeConvSourceRef = useRef<'none' | 'video' | 'manual'>('none')
 
-  const activateConversation = useCallback(async (conversationId: string, title: string, replay = false, resetSession = false) => {
+  const activateConversation = useCallback(async (conversationId: string, title: string, replay?: boolean, resetSession = false) => {
     const stamp = workspaceStamp
     if (stamp === null) return
     const prevId = currentConvIdRef.current
     const seq = ++activationSeqRef.current
+    const wantReplay = resetSession ? false : (replay ?? !app.hasConversationItems(conversationId))
     if (prevId !== null && prevId !== conversationId) {
       void client.request('conversation/detach', {
         ...stamp,
@@ -118,6 +147,7 @@ export function AgentPanel() {
     setActiveConversationId(conversationId)
     setConvTitle(title)
     setConvError(null)
+    const finishReplay = wantReplay ? app.beginConversationReplay() : undefined
     try {
       const res = await client.request('conversation/activate', {
         ...stamp,
@@ -125,26 +155,108 @@ export function AgentPanel() {
         conversationId,
         seq,
         visible: layout.agentOpen,
-        replay,
+        replay: wantReplay,
         ...(resetSession ? { resetSession: true } : {}),
       })
-      if (seq !== activationSeqRef.current) return
+      if (seq !== activationSeqRef.current) {
+        finishReplay?.()
+        return
+      }
       if (res.state === 'ready') {
+        const replayedUpdates = finishReplay?.(res.sessionId) ?? []
+        writeSavedActiveConvId(stamp.workspaceId, conversationId)
         app.activateConversationState(conversationId, res.sessionId, res.configOptions as ConfigOption[], {
           incompleteReplay: res.incompleteReplay,
+          ...(replayedUpdates.length > 0 ? { replayedUpdates } : {}),
         })
       } else if (res.state === 'needs_attention') {
+        finishReplay?.()
         app.activateConversationState(conversationId, null)
         setConvError({ conversationId, title, message: res.message ?? res.reason ?? t('agent.convErrorDefault') })
       } else {
+        finishReplay?.()
         if (!layout.agentOpen) lastBoundVideoRef.current = null
         app.activateConversationState(conversationId, null)
       }
     } catch (cause) {
+      finishReplay?.()
       if (seq !== activationSeqRef.current) return
       setConvError({ conversationId, title, message: describeError(cause) })
     }
   }, [app, client, layout.agentOpen, setActiveConversationId, workspaceStamp])
+
+  // Restore the last active (or most recent prompted) conversation after a restart/reload
+  // when not opening directly onto a video managed by `videoChatAutoSwitch`.
+  useEffect(() => {
+    if (
+      restoreKey === null
+      || restoredKey === restoreKey
+      || connection !== 'open'
+      || trust !== 'trusted'
+      || workspaceStamp === null
+      || shellView !== 'workbench'
+      || !backendRunning
+    ) {
+      return
+    }
+    if (
+      currentConvIdRef.current !== null
+      || (videoChatAutoSwitch && activeFile !== null && fileKind(activeFile) === 'video')
+    ) {
+      setRestoredKey(restoreKey)
+      return
+    }
+    let cancelled = false
+    const stamp = workspaceStamp
+    void client
+      .request('conversation/list', {
+        ...stamp,
+        requestId: `restore-${Date.now()}`,
+        q: '',
+        limit: 20,
+      })
+      .then(res => {
+        if (cancelled) return
+        if (currentConvIdRef.current === null) {
+          const savedId = readSavedActiveConvId(stamp.workspaceId)
+          const savedMatch = savedId === null
+            ? undefined
+            : res.rows.find(r => r.conversation.id === savedId && r.conversation.state !== 'archived' && r.conversation.sessionId !== undefined)
+          const recentPrompted = res.rows.find(
+            r => r.conversation.state !== 'archived' && r.conversation.sessionId !== undefined && r.conversation.hasPrompted === true,
+          )
+          const target = savedMatch ?? recentPrompted
+          if (target !== undefined) {
+            if (target.video) {
+              lastBoundVideoRef.current = `${stamp.workspaceId}:${target.video.materialId}`
+              activeConvSourceRef.current = 'video'
+            } else {
+              activeConvSourceRef.current = 'manual'
+            }
+            void activateConversation(target.conversation.id, target.conversation.title)
+          }
+        }
+        setRestoredKey(restoreKey)
+      })
+      .catch(() => {
+        if (!cancelled) setRestoredKey(restoreKey)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [
+    activateConversation,
+    activeFile,
+    backendRunning,
+    client,
+    connection,
+    restoreKey,
+    restoredKey,
+    shellView,
+    trust,
+    videoChatAutoSwitch,
+    workspaceStamp,
+  ])
 
   useEffect(() => {
     if (
@@ -196,7 +308,7 @@ export function AgentPanel() {
           return
         }
         activeConvSourceRef.current = 'video'
-        void activateConversation(resolved.conversation.id, resolved.conversation.title, false)
+        void activateConversation(resolved.conversation.id, resolved.conversation.title)
       })
       .catch(cause => {
         if (seq !== activationSeqRef.current) return
@@ -255,7 +367,7 @@ export function AgentPanel() {
     } else {
       activeConvSourceRef.current = 'manual'
     }
-    void activateConversation(row.conversation.id, row.conversation.title, false)
+    void activateConversation(row.conversation.id, row.conversation.title)
   }, [activateConversation, workspaceId])
 
   const suggestFiles = useCallback(async (query: string) => {
@@ -395,7 +507,7 @@ export function AgentPanel() {
             : t('agent.convResumeFailed', { title: convError.title, message: convError.message })}
         </p>
         <div className={styles['noticeActions']}>
-          <Button size="sm" onClick={() => void activateConversation(convError.conversationId, convError.title, false, expired)}>
+          <Button size="sm" onClick={() => void activateConversation(convError.conversationId, convError.title, undefined, expired)}>
             {t('common.retry')}
           </Button>
           <Button size="sm" variant="ghost" onClick={() => setHistoryOpen(true)}>
@@ -564,6 +676,9 @@ export function AgentPanel() {
             draftIds={workspaceId === null ? new Set() : app.conversationDraftIds(workspaceId)}
             onSelect={selectHistoryRow}
             onDeleted={id => {
+              if (workspaceId !== null && readSavedActiveConvId(workspaceId) === id) {
+                clearSavedActiveConvId(workspaceId)
+              }
               if (id === activeConversationId) {
                 setActiveConversationId(null)
                 setConvTitle(null)

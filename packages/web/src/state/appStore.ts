@@ -6,7 +6,7 @@ import { createChatActions } from '../agent/store.ts'
 import { sameStamp } from '../gateway/client.ts'
 import type { CursorPosition } from '../editor/extensions.ts'
 import { GATEWAY_PROTOCOL_VERSION } from '../gateway/types.ts'
-import type { BackendState, ConfigOption, ConnectionState, HelloMessage, WorkspaceStamp } from '../gateway/types.ts'
+import type { BackendState, ConfigOption, ConnectionState, HelloMessage, ServerMessage, SessionUpdate, WorkspaceStamp } from '../gateway/types.ts'
 import { readJson } from '../lib/storage.ts'
 import type { PlannedDiscardItem } from '../workspace/switchWorkspace.ts'
 import type { DocEntry } from './documents.ts'
@@ -84,8 +84,40 @@ export function createAppStore({ client, docs, editors, videos }: AppRuntime) {
   const convStateKey = (convId: string | null) => convId ?? DEFAULT_CONV_KEY
   const composerDrafts = new Map<string, string>()
   const conversationStates = new Map<string, ChatState>()
+  const replayBuffers = new Map<symbol, Map<string, SessionUpdate[]>>()
   let currentConvKey: string | null = null
   const draftKeyFor = (wsId: string, convId?: string | null) => `${wsId}::${convId ?? '__default__'}`
+
+  function captureReplayMessage(message: ServerMessage) {
+    if (replayBuffers.size === 0 || message.type !== 'session/update') return
+    for (const bySession of replayBuffers.values()) {
+      let list = bySession.get(message.sessionId)
+      if (list === undefined) {
+        list = []
+        bySession.set(message.sessionId, list)
+      }
+      list.push(message.update)
+    }
+  }
+
+  function beginConversationReplay(): (sessionId?: string) => SessionUpdate[] {
+    const token = Symbol('replay')
+    const bySession = new Map<string, SessionUpdate[]>()
+    replayBuffers.set(token, bySession)
+    let finished = false
+    return (sessionId?: string) => {
+      if (finished) return []
+      finished = true
+      replayBuffers.delete(token)
+      return sessionId === undefined ? [] : (bySession.get(sessionId) ?? [])
+    }
+  }
+
+  function hasConversationItems(convId: string | null): boolean {
+    const key = convStateKey(convId)
+    if (key === convStateKey(currentConvKey)) return getState().chat.items.length > 0
+    return (conversationStates.get(key)?.items.length ?? 0) > 0
+  }
 
   function dispatchChat(action: ChatAction) {
     const { chat, workspace } = getState()
@@ -103,10 +135,16 @@ export function createAppStore({ client, docs, editors, videos }: AppRuntime) {
   }
 
   function chatActions(): ReturnType<typeof createChatActions> {
-    const actions = createChatActions({ client, docs }, () => getState().chat, dispatchChat, () => {
-      const { workspace } = getState()
-      return chat === actions && workspace.connection === 'open' && workspace.trust === 'trusted' && workspace.backend?.status === 'running'
-    })
+    const actions = createChatActions(
+      { client, docs },
+      () => getState().chat,
+      dispatchChat,
+      () => {
+        const { workspace } = getState()
+        return chat === actions && workspace.connection === 'open' && workspace.trust === 'trusted' && workspace.backend?.status === 'running'
+      },
+      captureReplayMessage,
+    )
     return actions
   }
   let chat = chatActions()
@@ -115,11 +153,13 @@ export function createAppStore({ client, docs, editors, videos }: AppRuntime) {
     nextConvId: string | null,
     sessionId: string | null,
     configOptions: ConfigOption[] = [],
-    options: { incompleteReplay?: boolean } = {},
+    options: { incompleteReplay?: boolean; replayedUpdates?: readonly SessionUpdate[] } = {},
   ) {
     const current = getState().chat
+    const replayed = options.replayedUpdates ?? []
     const sameLiveSession =
-      nextConvId === currentConvKey
+      replayed.length === 0
+      && nextConvId === currentConvKey
       && sessionId !== null
       && current.phase === 'ready'
       && current.sessionId === sessionId
@@ -136,9 +176,12 @@ export function createAppStore({ client, docs, editors, videos }: AppRuntime) {
     currentConvKey = nextConvId
     chat = chatActions()
     const cached = conversationStates.get(convStateKey(nextConvId))
-    let nextState = cached ?? initialChatState
+    let nextState = replayed.length > 0 ? initialChatState : (cached ?? initialChatState)
     if (sessionId !== null) {
       nextState = chatReducer(nextState, { type: 'session/created', sessionId, configOptions })
+      for (const update of replayed) {
+        nextState = chatReducer(nextState, { type: 'update', update })
+      }
       if (options.incompleteReplay === true) {
         nextState = chatReducer(nextState, { type: 'replay/incomplete' })
       }
@@ -244,6 +287,7 @@ export function createAppStore({ client, docs, editors, videos }: AppRuntime) {
     media.stop()
     videos.clear()
     conversationStates.clear()
+    replayBuffers.clear()
     currentConvKey = null
     const next = emptyMedia(media.generation + 1, getState().media.prefs)
     media = actionsFor(next.generation)
@@ -316,6 +360,8 @@ export function createAppStore({ client, docs, editors, videos }: AppRuntime) {
     get chat() { return chat },
     newSession,
     activateConversationState,
+    beginConversationReplay,
+    hasConversationItems,
     composerDraft: (id: string, convId?: string | null) => {
       const k = draftKeyFor(id, convId)
       return composerDrafts.get(k) ?? (convId == null ? composerDrafts.get(id) ?? '' : '')

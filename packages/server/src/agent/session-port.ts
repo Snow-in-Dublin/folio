@@ -7,7 +7,7 @@ export interface PromptAcceptedHook {
 export interface AgentSessionPort {
   create(params: GatewayParams<'session/new'>): Promise<GatewayResult<'session/new'>>
   list(): Promise<GatewayResult<'session/list'>>
-  load(sessionId: string, options?: { replayFrom?: { type: 'start' } }): Promise<GatewayResult<'session/load'> & { incompleteReplay?: boolean }>
+  load(sessionId: string, options?: { replayFrom?: { type: 'start' } }): Promise<GatewayResult<'session/load'> & { incompleteReplay?: boolean; replayedHistory?: boolean }>
   prompt(params: GatewayParams<'session/prompt'> & { submissionId?: string }, hooks?: PromptAcceptedHook): Promise<GatewayResult<'session/prompt'>>
   configure(params: GatewayParams<'session/set_config_option'>): Promise<GatewayResult<'session/set_config_option'>>
   cancel(sessionId: string): Promise<void>

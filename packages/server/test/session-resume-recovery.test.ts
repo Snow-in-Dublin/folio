@@ -31,17 +31,18 @@ const mcpReadFile = process.env.FAKE_MCP_READ || ''
 const log = (entry) => { if (logFile) appendFileSync(logFile, JSON.stringify(entry) + '\\n') }
 
 function loadPersisted() {
-  if (!persistedFile || !existsSync(persistedFile)) return new Set()
+  if (!persistedFile || !existsSync(persistedFile)) return {}
   try {
-    return new Set(JSON.parse(readFileSync(persistedFile, 'utf8')))
+    const parsed = JSON.parse(readFileSync(persistedFile, 'utf8'))
+    return Array.isArray(parsed) ? Object.fromEntries(parsed.map(id => [id, []])) : parsed
   } catch {
-    return new Set()
+    return {}
   }
 }
 
-function savePersisted(set) {
+function savePersisted(map) {
   if (!persistedFile) return
-  writeFileSync(persistedFile, JSON.stringify([...set]), 'utf8')
+  writeFileSync(persistedFile, JSON.stringify(map), 'utf8')
 }
 
 const sessions = new Map()
@@ -85,7 +86,7 @@ const app = createV2Agent({ name: 'fake-codex-v2' })
   .onRequest(methods.agent.session.resume, async ({ params, client }) => {
     const persisted = loadPersisted()
     const inMemory = sessions.get(params.sessionId)
-    const isPersisted = persisted.has(params.sessionId)
+    const isPersisted = Object.hasOwn(persisted, params.sessionId)
     const hasMcp = (params.mcpServers?.length || 0) > 0 || (inMemory?.mcpServers?.length || 0) > 0
     log({ event: 'session/resume', sessionId: params.sessionId, isPersisted, hasMcp, hasReplay: params.replayFrom !== undefined })
 
@@ -99,6 +100,22 @@ const app = createV2Agent({ name: 'fake-codex-v2' })
     const state = inMemory ?? { model: 'model-a', mcpServers: params.mcpServers || [] }
     if (params.mcpServers) state.mcpServers = params.mcpServers
     sessions.set(params.sessionId, state)
+    if (params.replayFrom !== undefined && params.replayFrom !== null) {
+      for (const turn of persisted[params.sessionId] || []) {
+        await client.notify(methods.client.session.update, {
+          sessionId: params.sessionId,
+          update: { sessionUpdate: 'user_message_chunk', messageId: turn.userId, content: { type: 'text', text: turn.userText } },
+        })
+        await client.notify(methods.client.session.update, {
+          sessionId: params.sessionId,
+          update: { sessionUpdate: 'agent_message_chunk', messageId: turn.agentId, content: { type: 'text', text: turn.agentText } },
+        })
+      }
+      await client.notify(methods.client.session.update, {
+        sessionId: params.sessionId,
+        update: { sessionUpdate: 'replay_complete' },
+      })
+    }
     await client.notify(methods.client.session.update, {
       sessionId: params.sessionId,
       update: { sessionUpdate: 'state_update', state: 'idle' },
@@ -133,19 +150,23 @@ const app = createV2Agent({ name: 'fake-codex-v2' })
       })
       log({ event: 'mcp_read', sessionId: params.sessionId, status: res.status, text: await res.text() })
     }
+    const userId = 'u-' + randomUUID()
+    const agentId = 'a-' + randomUUID()
+    const userText = params.prompt?.map(b => (b?.type === 'text' ? b.text : '')).join('') || ''
     const persisted = loadPersisted()
-    persisted.add(params.sessionId)
+    if (!Array.isArray(persisted[params.sessionId])) persisted[params.sessionId] = []
+    persisted[params.sessionId].push({ userId, userText, agentId, agentText: 'OK' })
     savePersisted(persisted)
     await client.notify(methods.client.session.update, {
       sessionId: params.sessionId,
-      update: { sessionUpdate: 'agent_message', messageId: 'a-' + randomUUID(), content: [{ type: 'text', text: 'OK' }] },
+      update: { sessionUpdate: 'agent_message', messageId: agentId, content: [{ type: 'text', text: 'OK' }] },
     })
     await client.notify(methods.client.session.update, {
       sessionId: params.sessionId,
       update: { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' },
     })
     log({ event: 'prompt_ok', sessionId: params.sessionId })
-    return { messageId: 'u-' + randomUUID(), stopReason: 'end_turn' }
+    return { messageId: userId, stopReason: 'end_turn' }
   })
   .onRequest(methods.agent.session.close, ({ params }) => {
     sessions.delete(params.sessionId)
@@ -462,6 +483,58 @@ describe('ACP v2 session resume & recovery', () => {
         prompt: [{ type: 'text', text: 'after retry' }],
       })
       expect(nextTurn.stopReason).toBe('end_turn')
+    } finally {
+      await fx.close()
+    }
+  }, 25_000)
+
+  it('auto-persists default session/new chats on first prompt and replays history after backend restart', async () => {
+    const fx = await setupFixture()
+    try {
+      // Simulate default Reader/Note chat started via raw `session/new` (no `conversation/create`).
+      const { sessionId } = await fx.client.call('session/new', {})
+      const turn = await fx.client.call('session/prompt', {
+        sessionId,
+        prompt: [{ type: 'text', text: 'remember across restart' }],
+      })
+      expect(turn.stopReason).toBe('end_turn')
+
+      // Verify a persisted conversation record was created automatically in `conversation/list`.
+      const listed = await fx.client.call('conversation/list', {
+        ...fx.stamp,
+        requestId: 'list-after-default',
+        q: '',
+        limit: 10,
+      })
+      const saved = listed.rows.find(r => r.conversation.sessionId === sessionId)
+      expect(saved).toBeDefined()
+      expect(saved?.conversation.hasPrompted).toBe(true)
+
+      // Restart backend and activate the saved conversation with `replay: true`.
+      await fx.client.call('backend/restart', {})
+      await fx.client.waitForBackend('running')
+
+      const beforeIndex = fx.client.messages.length
+      const restored = await fx.client.call('conversation/activate', {
+        ...fx.stamp,
+        requestId: 'restore-after-restart',
+        conversationId: saved!.conversation.id,
+        seq: 1,
+        visible: true,
+        replay: true,
+      })
+      expect(restored.state).toBe('ready')
+      if (restored.state !== 'ready') throw new Error('expected ready')
+      expect(restored.sessionId).toBe(sessionId)
+      expect(restored.incompleteReplay).toBe(false)
+
+      const replayedUpdates = fx.client.messages
+        .slice(beforeIndex)
+        .filter((m): m is Extract<typeof m, { type: 'session/update' }> => m.type === 'session/update' && m.sessionId === sessionId)
+      const updateKinds = replayedUpdates.map(m => (m.update as { sessionUpdate?: string }).sessionUpdate)
+      expect(updateKinds).toContain('user_message_chunk')
+      expect(updateKinds).toContain('agent_message_chunk')
+      expect(updateKinds).toContain('replay_complete')
     } finally {
       await fx.close()
     }

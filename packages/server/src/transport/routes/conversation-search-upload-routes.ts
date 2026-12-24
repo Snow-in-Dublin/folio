@@ -131,6 +131,9 @@ export function createConversationSearchUploadRoutes(
               try {
                 const loaded = await deps.sessions.load(conv.sessionId, params.replay ? { replayFrom: { type: 'start' } } : {})
                 await deps.conversations!.recordSessionCreated(deps.scope.stamp.workspaceId, conv.id, conv.sessionId)
+                if (loaded.replayedHistory === true && conv.hasPrompted !== true) {
+                  await deps.conversations!.recordSessionPrompted(deps.scope.stamp.workspaceId, conv.sessionId).catch(() => undefined)
+                }
                 return {
                   seq: params.seq,
                   conversationId: conv.id,

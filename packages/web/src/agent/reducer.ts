@@ -256,8 +256,17 @@ function applyChunk(state: ChatState, kind: 'assistant' | 'thought', messageId: 
   return push(state, key => stamped(state, { type: kind, key, messageId: id, text, materialId }))
 }
 
+/** Strips flattened `folio://context/reader` wrapper blocks echoed back by Codex history replay. */
+const FLATTENED_READER_CONTEXT_RE = /(?:\[[^\]]*\]\(folio:\/\/context\/reader\)\s*)?<context\s+ref="folio:\/\/context\/reader">[\s\S]*?<\/context>/g
+
+function stripFlattenedReaderContext(text: string): string {
+  if (!text.includes('folio://context/reader')) return text
+  return text.replace(FLATTENED_READER_CONTEXT_RE, '').trim()
+}
+
 function applyUserChunk(state: ChatState, text: string, messageId?: string | null): ChatState {
-  if (text === '') return state
+  const cleaned = stripFlattenedReaderContext(text)
+  if (cleaned === '') return state
   const id = typeof messageId === 'string' && messageId !== '' ? messageId : undefined
   if (id !== undefined) {
     const byId = state.items.findIndex(item => item.type === 'user' && item.messageId === id)
@@ -265,16 +274,16 @@ function applyUserChunk(state: ChatState, text: string, messageId?: string | nul
       const existing = state.items[byId] as UserItem
       // Append only when extending a live chunked message (not duplicating a local echo).
       if (existing.submissionId !== undefined) return state
-      return { ...state, items: replaceAt(state.items, byId, { ...existing, text: existing.text + text }) }
+      return { ...state, items: replaceAt(state.items, byId, { ...existing, text: existing.text + cleaned }) }
     }
-    return push(state, key => ({ type: 'user', key, messageId: id, text, context: null }))
+    return push(state, key => ({ type: 'user', key, messageId: id, text: cleaned, context: null }))
   }
   const last = state.items[state.items.length - 1]
   // Replayed history arrives as chunks of one user message; a local echo is never extended.
   if (last !== undefined && last.type === 'user' && last.context === null && last.submissionId === undefined && state.sessionId !== null && !state.running) {
-    return { ...state, items: replaceAt(state.items, state.items.length - 1, { ...last, text: last.text + text }) }
+    return { ...state, items: replaceAt(state.items, state.items.length - 1, { ...last, text: last.text + cleaned }) }
   }
-  return push(state, key => ({ type: 'user', key, text, context: null }))
+  return push(state, key => ({ type: 'user', key, text: cleaned, context: null }))
 }
 
 function applyFullMessage(
@@ -286,7 +295,8 @@ function applyFullMessage(
   if (messageId === '') return state
   if ((kind === 'assistant' || kind === 'thought') && state.abandoned.includes(messageId)) return state
   const hasContent = content !== undefined
-  const text = content === null ? '' : Array.isArray(content) ? content.map(blockText).join('') : ''
+  const rawText = content === null ? '' : Array.isArray(content) ? content.map(blockText).join('') : ''
+  const text = kind === 'user' ? stripFlattenedReaderContext(rawText) : rawText
 
   if (kind === 'user') {
     const idx = state.items.findIndex(item => item.type === 'user' && item.messageId === messageId)

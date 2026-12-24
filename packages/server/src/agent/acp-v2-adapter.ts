@@ -184,7 +184,7 @@ export class AcpV2SessionAdapter implements AgentSessionPort {
   async load(
     sessionId: string,
     options: { replayFrom?: { type: 'start' } } = {},
-  ): Promise<GatewayResult<'session/load'> & { incompleteReplay?: boolean }> {
+  ): Promise<GatewayResult<'session/load'> & { incompleteReplay?: boolean; replayedHistory?: boolean }> {
     const stamp = this.#scope.stamp
     const generation = this.#backend.generation
     const workspaceKey = this.#workspaceKey(stamp)
@@ -251,6 +251,7 @@ export class AcpV2SessionAdapter implements AgentSessionPort {
     return {
       configOptions: configOptions as GatewayResult<'session/load'>['configOptions'],
       ...(incompleteReplay ? { incompleteReplay: true } : {}),
+      ...(response.hasHistory === true ? { replayedHistory: true } : {}),
     }
   }
 

@@ -164,13 +164,14 @@ function bridgeV2UpdateToGateway(sessionId: string, update: AcpV2SessionUpdateLi
       ]
     }
 
+    case 'tool_call':
     case 'tool_call_update': {
-      const tc = update as Extract<AcpV2SessionUpdateLike, { sessionUpdate: 'tool_call_update' }>
+      const tc = update as Extract<AcpV2SessionUpdateLike, { sessionUpdate: 'tool_call_update' }> & { sessionUpdate: 'tool_call' | 'tool_call_update' }
       return [
         {
           sessionId,
           update: {
-            sessionUpdate: 'tool_call_update',
+            sessionUpdate: tc.sessionUpdate,
             toolCallId: tc.toolCallId,
             ...(tc.name !== undefined ? { name: tc.name } : {}),
             ...(tc.title !== undefined ? { title: tc.title } : {}),
@@ -514,15 +515,20 @@ export class AcpV2Client {
    */
   async resumeSession(
     params: ResumeSessionRequest,
-  ): Promise<ResumeSessionResponse & { receivedSnapshot: boolean; receivedReplayComplete?: boolean; truncated?: boolean }> {
+  ): Promise<ResumeSessionResponse & { receivedSnapshot: boolean; receivedReplayComplete?: boolean; truncated?: boolean; hasHistory?: boolean }> {
     const state = this.#entityOf(params.sessionId)
+    const beforeMessages = state.messages.size
     this.#replayGuard.begin(params.sessionId, state, {
       expectReplayComplete: params.replayFrom !== undefined && params.replayFrom !== null,
     })
     try {
       const response = await this.#guard(() => this.#connection.agent.request(methods.agent.session.resume, params))
       const boundary = this.#replayGuard.finish(params.sessionId, state)
-      return { ...response, ...boundary }
+      return {
+        ...response,
+        ...boundary,
+        ...(state.messages.size > beforeMessages || state.messages.size > 0 ? { hasHistory: true } : {}),
+      }
     } catch (error) {
       this.#replayGuard.finish(params.sessionId, state)
       throw error

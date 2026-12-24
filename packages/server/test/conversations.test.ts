@@ -646,6 +646,26 @@ describe('R3 Conversations store & service', () => {
     await service.recordSessionCreated(wsId, conv.id, 'sess-2')
     expect((await service.get(wsId, conv.id))?.hasPrompted).toBeUndefined()
 
+    // Auto-creates a persisted conversation for an unbound sessionId on first successful prompt.
+    const autoCreated = await service.recordSessionPrompted(wsId, 'sess-unbound', {
+      driverId: 'codex',
+      profileKey: 'codex:default',
+      title: '新对话',
+    })
+    expect(autoCreated).toBe(true)
+    const listed = await service.list({ workspaceId: wsId })
+    const unboundRow = listed.rows.find(r => r.conversation.sessionId === 'sess-unbound')
+    expect(unboundRow?.conversation.hasPrompted).toBe(true)
+    expect(unboundRow?.conversation.state).toBe('ready')
+    expect(unboundRow?.conversation.title).toBe('新对话')
+
+    // Second prompt on the same auto-created session is an idempotent no-op.
+    expect(await service.recordSessionPrompted(wsId, 'sess-unbound', {
+      driverId: 'codex',
+      profileKey: 'codex:default',
+      title: '新对话',
+    })).toBe(false)
+
     unsub()
     service.dispose()
   })

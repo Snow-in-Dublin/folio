@@ -131,7 +131,7 @@ export interface SendOptions {
   regenerate?: boolean
 }
 
-export function useChat() {
+export function useChat(options: { deferAutoCreate?: boolean } = {}) {
   const { app, media, runtime, backend, workspaceStamp, connectionId, trust, activeFile, videoChatAutoSwitch, activeConversationId, shellView, toast } = useApp()
   const state = useStore(app.store, snapshot => snapshot.chat)
   const materials = useStore(app.store, snapshot => snapshot.media.index)
@@ -141,8 +141,10 @@ export function useChat() {
   const managedByVideoController = videoChatAutoSwitch && shellView === 'workbench' && isRegisteredVideo
   useEffect(() => {
     if (chat.needsRecovery()) void chat.recoverSession(backend?.capabilities?.loadSession === true)
-    else if (state.phase === 'none' && !managedByVideoController && activeConversationId === null) void chat.createSession()
-  }, [chat, state.phase, state.resumeId, backend?.capabilities?.loadSession, backendRunning, workspaceStamp, connectionId, trust, managedByVideoController, activeConversationId])
+    else if (state.phase === 'none' && !managedByVideoController && options.deferAutoCreate !== true && activeConversationId === null) {
+      void chat.createSession()
+    }
+  }, [chat, state.phase, state.resumeId, backend?.capabilities?.loadSession, backendRunning, workspaceStamp, connectionId, trust, managedByVideoController, options.deferAutoCreate, activeConversationId])
 
   const newSession = useCallback(() => app.newSession(chat), [app, chat])
   const send = (text: string, options: SendOptions = {}) => chat.send(

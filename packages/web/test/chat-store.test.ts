@@ -296,4 +296,42 @@ describe('conversation state preservation across focus and switches', () => {
     expect(await sending).toBe(true)
     expect(state().running).toBe(false)
   })
+
+  it('captures replayed session updates arriving before conversation/activate resolves and strips flattened reader context', () => {
+    const { app, state } = setup()
+    expect(app.hasConversationItems('conv-restored')).toBe(false)
+
+    const finishReplay = app.beginConversationReplay()
+    app.chat.receive({
+      type: 'session/update',
+      sessionId: 's-restored',
+      update: {
+        sessionUpdate: 'user_message_chunk',
+        messageId: 'u-1',
+        content: {
+          type: 'text',
+          text: '请总结这段内容\n[@reader](folio://context/reader)\n<context ref="folio://context/reader">\nReader context\n</context>',
+        },
+      },
+    })
+    app.chat.receive({
+      type: 'session/update',
+      sessionId: 's-restored',
+      update: {
+        sessionUpdate: 'agent_message_chunk',
+        messageId: 'a-1',
+        content: { type: 'text', text: '好的，这是总结。' },
+      },
+    })
+
+    const replayedUpdates = finishReplay('s-restored')
+    app.activateConversationState('conv-restored', 's-restored', session.configOptions, { replayedUpdates })
+
+    expect(app.hasConversationItems('conv-restored')).toBe(true)
+    expect(state().sessionId).toBe('s-restored')
+    expect(state().items).toMatchObject([
+      { type: 'user', text: '请总结这段内容' },
+      { type: 'assistant', text: '好的，这是总结。' },
+    ])
+  })
 })
