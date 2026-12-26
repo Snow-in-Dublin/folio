@@ -765,7 +765,12 @@ export function mountInlineInkBlock(container, info, deps) {
     if (!inlineStore.canEdit(rec)) return
     const isIgnoredPen = e.pointerType === 'pen' && e.button === 2
     if (e.pointerType === 'pen' && !isIgnoredPen) activePenIds.add(e.pointerId)
-    if (e.pointerType === 'touch') activeTouchMap.set(e.pointerId, { x: e.clientX, y: e.clientY })
+    if (e.pointerType === 'touch') {
+      if (activePenIds.size > 0 && activeStroke === null && erasingPointerId === null) {
+        activePenIds.clear()
+      }
+      activeTouchMap.set(e.pointerId, { x: e.clientX, y: e.clientY })
+    }
 
     const inputMode = toolStore.getState().inputMode
     const action = classifyPointerInput(e, inputMode, {
@@ -780,6 +785,15 @@ export function mountInlineInkBlock(container, info, deps) {
         activeStroke = null
         activeStrokeId = null
         scheduleRender()
+      }
+      if (erasingPointerId !== null && activeTouchMap.has(erasingPointerId)) {
+        erasingPointerId = null
+        if (preEraseStrokes) {
+          rec.history.strokes = preEraseStrokes
+          inlineStore.notify(rec)
+        }
+        preEraseStrokes = null
+        erasedAny = false
       }
       scrollDrag = {
         pointerId: e.pointerId,
@@ -842,6 +856,7 @@ export function mountInlineInkBlock(container, info, deps) {
 
   canvas.addEventListener('pointermove', e => {
     if (scrollDrag && scrollDrag.pointerId === e.pointerId) {
+      e.preventDefault()
       const dx = scrollDrag.lastX - e.clientX
       const dy = scrollDrag.lastY - e.clientY
       scrollDrag.lastX = e.clientX

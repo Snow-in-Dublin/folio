@@ -1262,4 +1262,116 @@ test.describe('folio.handwriting plugin end-to-end regressions', () => {
 
     expect(problems).toEqual([])
   })
+
+  test('realistic finger touch drags smoothly in Edit and Preview handwriting modes (including after pen hover and two-finger in all-input mode) while still rejecting oversized palms', async ({
+    app: page,
+    problems,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 720 })
+    await enableHandwritingPlugin(page)
+
+    await page.getByRole('treeitem', { name: 'long.md', exact: true }).click()
+    await page.getByTestId('plugin-action-folio.handwriting-toggle-overlay').click()
+    const editCanvas = page.getByTestId('folio-hw-overlay-canvas-edit')
+    await expect(editCanvas).toHaveAttribute('data-writing', 'true')
+
+    const cdp = await page.context().newCDPSession(page)
+    const touchDrag = async (
+      startX: number,
+      startY: number,
+      endY: number,
+      opts: { radius: number; fingers?: number },
+    ) => {
+      const fingers = opts.fingers ?? 1
+      const mkPts = (y: number) =>
+        Array.from({ length: fingers }, (_, i) => ({
+          x: Math.round(startX + i * 44),
+          y: Math.round(y),
+          radiusX: opts.radius,
+          radiusY: opts.radius,
+          id: i + 1,
+        }))
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: mkPts(startY) })
+      const steps = 10
+      for (let i = 1; i <= steps; i++) {
+        const y = startY + ((endY - startY) * i) / steps
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: mkPts(y) })
+      }
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+      await page.waitForTimeout(60)
+    }
+
+    const editBox = await page.locator('.cm-scroller').boundingBox()
+    expect(editBox).not.toBeNull()
+    const cx = editBox!.x + editBox!.width * 0.45
+    const cy = editBox!.y + editBox!.height * 0.65
+
+    // 1. Edit mode (pen-only): realistic fingertip (radius=22 -> width=44px) scrolls cleanly without selecting text
+    const editStart = await page.locator('.cm-scroller').evaluate(el => {
+      el.scrollTop = 0
+      return el.scrollTop
+    })
+    await touchDrag(cx, cy, cy - 260, { radius: 22 })
+    const editAfter = await page.locator('.cm-scroller').evaluate(el => el.scrollTop)
+    expect(editAfter).toBeGreaterThan(editStart + 180)
+    expect(await page.evaluate(() => window.getSelection()?.toString() ?? '')).toBe('')
+
+    // 2. Oversized palm (radius=48 -> width=96px) is rejected and does not scroll
+    await page.locator('.cm-scroller').evaluate(el => {
+      el.scrollTop = 0
+    })
+    await touchDrag(cx, cy, cy - 260, { radius: 48 })
+    expect(await page.locator('.cm-scroller').evaluate(el => el.scrollTop)).toBe(0)
+
+    // 3. Even immediately after pen hover activates the canvas shield, a realistic finger touch drops the shield and scrolls
+    await page.evaluate(({ x, y }) => {
+      const target = document.elementFromPoint(x, y)
+      if (!target) throw new Error('no hover target')
+      target.dispatchEvent(
+        new PointerEvent('pointerover', {
+          bubbles: true,
+          cancelable: true,
+          pointerId: 301,
+          pointerType: 'pen',
+          isPrimary: true,
+          buttons: 0,
+          clientX: x,
+          clientY: y,
+        }),
+      )
+    }, { x: cx, y: cy })
+    await expect(editCanvas).toHaveAttribute('data-shield', 'true')
+    await touchDrag(cx, cy, cy - 260, { radius: 22 })
+    expect(await page.locator('.cm-scroller').evaluate(el => el.scrollTop)).toBeGreaterThan(180)
+    await expect(editCanvas).not.toHaveAttribute('data-shield', 'true')
+
+    // 4. Preview mode (pen-only): single-finger realistic touch drags smoothly
+    await page.getByTestId('doc-more-btn').click()
+    await page.getByRole('menuitem', { name: '阅读预览' }).click()
+    const preview = page.getByTestId('markdown-preview')
+    await expect(preview).toBeVisible()
+    await expect(page.getByTestId('folio-hw-overlay-canvas-preview')).toHaveAttribute('data-writing', 'true')
+    const pBox = await preview.boundingBox()
+    expect(pBox).not.toBeNull()
+    const px = pBox!.x + pBox!.width * 0.45
+    const py = pBox!.y + pBox!.height * 0.65
+
+    await preview.evaluate(el => {
+      el.scrollTop = 0
+    })
+    await touchDrag(px, py, py - 260, { radius: 22 })
+    expect(await preview.evaluate(el => el.scrollTop)).toBeGreaterThan(180)
+
+    // 5. All-input mode: two-finger realistic touch drags cleanly without drawing
+    await page.getByTestId('folio-hw-input-mode').click()
+    await preview.evaluate(el => {
+      el.scrollTop = 0
+    })
+    await touchDrag(px, py, py - 260, { radius: 22, fingers: 2 })
+    expect(await preview.evaluate(el => el.scrollTop)).toBeGreaterThan(180)
+    await expect(page.getByTestId('folio-hw-undo')).toBeDisabled()
+
+    await cdp.detach()
+    expect(problems).toEqual([])
+  })
 })

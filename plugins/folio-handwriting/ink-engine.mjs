@@ -85,7 +85,9 @@ export function classifyPointerInput(event, inputMode, options = {}) {
   }
 
   if (pointerType === 'touch') {
-    const isPalm = activePenCount > 0 || width > 36 || height > 36
+    // Real touchscreens (Windows Precision Touch / iPad / Android) routinely report normal fingertips
+    // and thumbs at 38–64 CSS px; only reject when a stylus is active or contact is genuinely palm-sized.
+    const isPalm = activePenCount > 0 || width > 80 || height > 80
     if (isPalm) return 'ignore-palm'
     if (inputMode === 'pen-only') return 'scroll'
     if (activeTouchCount >= 2) return 'scroll'

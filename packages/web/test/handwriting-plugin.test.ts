@@ -46,7 +46,9 @@ describe('folio.handwriting ink engine (pressure, palm rejection, eraser, histor
     expect(classifyPointerInput({ pointerType: 'pen', button: 0, buttons: 1 }, 'pen-only')).toBe('draw')
     expect(classifyPointerInput({ pointerType: 'pen', button: 5, buttons: 32 }, 'pen-only')).toBe('erase')
     expect(classifyPointerInput({ pointerType: 'touch', width: 14, height: 14 }, 'pen-only')).toBe('scroll')
-    expect(classifyPointerInput({ pointerType: 'touch', width: 48, height: 48 }, 'pen-only')).toBe('ignore-palm')
+    // Real touchscreens commonly report normal fingertips/thumbs at 38–64 CSS px
+    expect(classifyPointerInput({ pointerType: 'touch', width: 48, height: 48 }, 'pen-only')).toBe('scroll')
+    expect(classifyPointerInput({ pointerType: 'touch', width: 96, height: 96 }, 'pen-only')).toBe('ignore-palm')
     expect(classifyPointerInput({ pointerType: 'touch', width: 12, height: 12 }, 'pen-only', { activePenCount: 1 })).toBe('ignore-palm')
     expect(classifyPointerInput({ pointerType: 'mouse', button: 0 }, 'pen-only')).toBe('reject-mouse')
 
@@ -54,7 +56,9 @@ describe('folio.handwriting ink engine (pressure, palm rejection, eraser, histor
     expect(classifyPointerInput({ pointerType: 'mouse', button: 0 }, 'all')).toBe('draw')
     expect(classifyPointerInput({ pointerType: 'mouse', button: 2 }, 'all')).toBe('ignore')
     expect(classifyPointerInput({ pointerType: 'touch', width: 14, height: 14 }, 'all', { activeTouchCount: 1 })).toBe('draw')
-    expect(classifyPointerInput({ pointerType: 'touch', width: 14, height: 14 }, 'all', { activeTouchCount: 2 })).toBe('scroll')
+    expect(classifyPointerInput({ pointerType: 'touch', width: 48, height: 48 }, 'all', { activeTouchCount: 1 })).toBe('draw')
+    expect(classifyPointerInput({ pointerType: 'touch', width: 48, height: 48 }, 'all', { activeTouchCount: 2 })).toBe('scroll')
+    expect(classifyPointerInput({ pointerType: 'touch', width: 96, height: 96 }, 'all', { activeTouchCount: 1 })).toBe('ignore-palm')
     expect(classifyPointerInput({ pointerType: 'touch', width: 14, height: 14 }, 'all', { activePenCount: 1 })).toBe('ignore-palm')
   })
 

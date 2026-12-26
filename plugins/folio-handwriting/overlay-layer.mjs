@@ -48,6 +48,11 @@ import {
 import { createHandwritingDock } from './toolbar.mjs'
 
 const SAVE_DEBOUNCE_MS = 280
+const TOUCH_SCROLL_SLOP_PX = 4
+const TOUCH_INERTIA_MIN_VEL = 0.18
+const TOUCH_INERTIA_MAX_VEL = 2.4
+const TOUCH_INERTIA_STOP_VEL = 0.04
+const TOUCH_INERTIA_DECAY = 0.94
 
 function logPluginWarn(phase, error) {
   const msg = error instanceof Error ? error.message : String(error)
@@ -952,7 +957,13 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
   let seenPenHover = false
   let captureTarget = null
   let touchScrolling = false
+  let touchScrollMoved = false
+  let touchScrollStart = null
   let lastTouchCenter = null
+  let lastTouchMoveTs = 0
+  let touchVelX = 0
+  let touchVelY = 0
+  let inertiaRafId = null
   const activePenIds = new Set()
   const activeTouchMap = new Map()
 
@@ -1318,6 +1329,94 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
     return { x: sx / activeTouchMap.size, y: sy / activeTouchMap.size }
   }
 
+  function stopTouchInertia() {
+    if (inertiaRafId !== null) {
+      window.cancelAnimationFrame(inertiaRafId)
+      inertiaRafId = null
+    }
+  }
+
+  function resetTouchScrollState() {
+    touchScrolling = false
+    touchScrollMoved = false
+    touchScrollStart = null
+    lastTouchCenter = null
+    lastTouchMoveTs = 0
+    touchVelX = 0
+    touchVelY = 0
+  }
+
+  function startTouchInertia(vx, vy) {
+    stopTouchInertia()
+    const speed = Math.hypot(vx, vy)
+    if (speed < TOUCH_INERTIA_MIN_VEL || disposed) return
+    const scale = speed > TOUCH_INERTIA_MAX_VEL ? TOUCH_INERTIA_MAX_VEL / speed : 1
+    let curVx = vx * scale
+    let curVy = vy * scale
+    let accX = 0
+    let accY = 0
+    let lastTs = performance.now()
+    let expectedTop = scrollEl.scrollTop
+    let expectedLeft = scrollEl.scrollLeft
+
+    const step = now => {
+      inertiaRafId = null
+      if (disposed || touchScrolling || activePenIds.size > 0 || activeTouchMap.size > 0) return
+      if (Math.abs(scrollEl.scrollTop - expectedTop) > 2 || Math.abs(scrollEl.scrollLeft - expectedLeft) > 2) {
+        return
+      }
+      const dt = Math.min(48, Math.max(1, now - lastTs))
+      lastTs = now
+      const prevTop = scrollEl.scrollTop
+      const prevLeft = scrollEl.scrollLeft
+      accX += curVx * dt
+      accY += curVy * dt
+      const stepX = Math.trunc(accX)
+      const stepY = Math.trunc(accY)
+      accX -= stepX
+      accY -= stepY
+      if (stepY !== 0) {
+        scrollEl.scrollTop -= stepY
+        if (scrollEl.scrollTop === prevTop) curVy = 0
+      }
+      if (stepX !== 0) {
+        scrollEl.scrollLeft -= stepX
+        if (scrollEl.scrollLeft === prevLeft) curVx = 0
+      }
+      expectedTop = scrollEl.scrollTop
+      expectedLeft = scrollEl.scrollLeft
+      const decay = Math.pow(TOUCH_INERTIA_DECAY, dt / 16.67)
+      curVx *= decay
+      curVy *= decay
+      if (Math.hypot(curVx, curVy) < TOUCH_INERTIA_STOP_VEL) return
+      inertiaRafId = window.requestAnimationFrame(step)
+    }
+
+    inertiaRafId = window.requestAnimationFrame(step)
+  }
+
+  function endTouchPointer(pointerId, allowInertia) {
+    if (!activeTouchMap.delete(pointerId)) return
+    if (activeTouchMap.size === 0) {
+      const shouldCoast =
+        allowInertia
+        && touchScrolling
+        && touchScrollMoved
+        && activePenIds.size === 0
+        && performance.now() - lastTouchMoveTs < 65
+      const vx = touchVelX
+      const vy = touchVelY
+      resetTouchScrollState()
+      if (shouldCoast) startTouchInertia(vx, vy)
+      else stopTouchInertia()
+    } else if (touchScrolling) {
+      lastTouchCenter = computeTouchCentroid()
+      touchScrollStart = lastTouchCenter
+      touchVelX = 0
+      touchVelY = 0
+    }
+  }
+
   function syncDock() {
     const editableWriting = rec.writing && rec.status === 'ready'
     const mouseDraw = editableWriting && toolStore.getState().inputMode === 'all'
@@ -1330,8 +1429,8 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
     else delete scrollEl.dataset['folioHwMouseDraw']
     if (!editableWriting) {
       seenPenHover = false
-      touchScrolling = false
-      lastTouchCenter = null
+      resetTouchScrollState()
+      stopTouchInertia()
       setPenShield(false)
     }
     syncBanner()
@@ -1506,6 +1605,7 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
   const onScrollPenHoverCapture = e => {
     if (disposed || isElementHidden(container) || !rec.writing || !overlayStore.canEdit(docPath)) return
     if (e.pointerType !== 'pen') return
+    if (e.buttons === 0) activePenIds.delete(e.pointerId)
     if (isExcludedOverlayTarget(e.target, 'pen') || isPointOverCanvasPassThrough(e.clientX, e.clientY)) {
       if (activePenIds.size === 0 && activeStroke === null && erasingPointerId === null) {
         seenPenHover = false
@@ -1519,6 +1619,7 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
 
   const onCanvasPointerMove = e => {
     if (disposed || !rec.writing || !overlayStore.canEdit(docPath)) return
+    if (e.pointerType === 'pen' && e.buttons === 0) activePenIds.delete(e.pointerId)
     if (activeStroke !== null || erasingPointerId !== null || activePenIds.size > 0) return
     if (e.pointerType === 'pen') {
       if (isPointOverCanvasPassThrough(e.clientX, e.clientY)) {
@@ -1544,6 +1645,7 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
 
   const onCanvasWheel = e => {
     if (!penShieldActive || e.ctrlKey) return
+    stopTouchInertia()
     const factor = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? Math.max(120, scrollEl.clientHeight) : 1
     if (e.deltaY !== 0) scrollEl.scrollTop += e.deltaY * factor
     if (e.deltaX !== 0) scrollEl.scrollLeft += e.deltaX * factor
@@ -1568,9 +1670,15 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
     }
     if (isOnNativeScrollbar(scrollEl, e.clientX, e.clientY)) return
 
+    stopTouchInertia()
     const isIgnoredPen = e.pointerType === 'pen' && e.button === 2
     if (e.pointerType === 'pen' && !isIgnoredPen) activePenIds.add(e.pointerId)
-    if (e.pointerType === 'touch') activeTouchMap.set(e.pointerId, { x: e.clientX, y: e.clientY })
+    if (e.pointerType === 'touch') {
+      if (activePenIds.size > 0 && activeStroke === null && erasingPointerId === null) {
+        activePenIds.clear()
+      }
+      activeTouchMap.set(e.pointerId, { x: e.clientX, y: e.clientY })
+    }
 
     const inputMode = toolStore.getState().inputMode
     const action = classifyPointerInput(e, inputMode, {
@@ -1580,8 +1688,8 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
 
     // Palm rejection during active pen or oversized touch contact
     if (action === 'ignore-palm') {
-      touchScrolling = false
-      lastTouchCenter = null
+      resetTouchScrollState()
+      stopTouchInertia()
       e.preventDefault()
       e.stopPropagation()
       e.stopImmediatePropagation()
@@ -1608,11 +1716,27 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
         activeStrokeId = null
         scheduleRender()
       }
+      if (erasingPointerId !== null && activeTouchMap.has(erasingPointerId)) {
+        releaseCaptureSafe(erasingPointerId)
+        erasingPointerId = null
+        if (preEraseGroups) {
+          rec.history.groups = preEraseGroups
+          scheduleRender()
+        }
+        preEraseGroups = null
+        erasedAny = false
+      }
       if (activePenIds.size === 0) {
         seenPenHover = false
         setPenShield(false)
+        const center = computeTouchCentroid()
         touchScrolling = true
-        lastTouchCenter = computeTouchCentroid()
+        touchScrollMoved = activeTouchMap.size >= 2
+        touchScrollStart = center
+        lastTouchCenter = center
+        lastTouchMoveTs = performance.now()
+        touchVelX = 0
+        touchVelY = 0
       }
       return
     }
@@ -1620,8 +1744,8 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
     if (action === 'ignore') return
 
     // Intercept pen (always) or mouse/single-touch (when explicit `all` mode enabled)
-    touchScrolling = false
-    lastTouchCenter = null
+    resetTouchScrollState()
+    stopTouchInertia()
     setPenShield(true)
     e.preventDefault()
     e.stopPropagation()
@@ -1685,10 +1809,28 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
       if (touchScrolling && activePenIds.size === 0) {
         const nextCenter = computeTouchCentroid()
         if (nextCenter && lastTouchCenter) {
+          if (!touchScrollMoved && touchScrollStart) {
+            const dist = Math.hypot(nextCenter.x - touchScrollStart.x, nextCenter.y - touchScrollStart.y)
+            if (dist < TOUCH_SCROLL_SLOP_PX) return
+            touchScrollMoved = true
+          }
+          e.preventDefault()
+          suppressClickUntil = Date.now() + 260
           const dx = nextCenter.x - lastTouchCenter.x
           const dy = nextCenter.y - lastTouchCenter.y
           if (dy !== 0) scrollEl.scrollTop -= dy
           if (dx !== 0) scrollEl.scrollLeft -= dx
+          const now = performance.now()
+          const rawDt = now - lastTouchMoveTs
+          if (rawDt > 120) {
+            touchVelX = 0
+            touchVelY = 0
+          } else {
+            const dt = Math.max(4, rawDt)
+            touchVelX = touchVelX * 0.6 + (dx / dt) * 0.4
+            touchVelY = touchVelY * 0.6 + (dy / dt) * 0.4
+          }
+          lastTouchMoveTs = now
         }
         lastTouchCenter = nextCenter
       }
@@ -1724,14 +1866,7 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
 
   function finishPointer(e) {
     activePenIds.delete(e.pointerId)
-    if (activeTouchMap.delete(e.pointerId)) {
-      if (activeTouchMap.size === 0) {
-        touchScrolling = false
-        lastTouchCenter = null
-      } else if (touchScrolling) {
-        lastTouchCenter = computeTouchCentroid()
-      }
-    }
+    endTouchPointer(e.pointerId, true)
 
     if (erasingPointerId === e.pointerId) {
       e.preventDefault()
@@ -1833,14 +1968,7 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
       return
     }
     activePenIds.delete(e.pointerId)
-    if (activeTouchMap.delete(e.pointerId)) {
-      if (activeTouchMap.size === 0) {
-        touchScrolling = false
-        lastTouchCenter = null
-      } else if (touchScrolling) {
-        lastTouchCenter = computeTouchCentroid()
-      }
-    }
+    endTouchPointer(e.pointerId, false)
     if (erasingPointerId === e.pointerId) {
       releaseCaptureSafe(e.pointerId)
       erasingPointerId = null
@@ -1887,6 +2015,7 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
       || erasingPointerId !== null
       || activePenIds.size > 0
       || penShieldActive
+      || (touchScrolling && touchScrollMoved)
       || toolStore.getState().inputMode === 'all'
       || Date.now() < suppressClickUntil
     ) {
@@ -1914,7 +2043,13 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
   const onTouchMoveCapture = e => {
     if (disposed || !rec.writing || !overlayStore.canEdit(docPath)) return
     if (isExcludedOverlayTarget(e.target, 'touch')) return
-    if (hasStylusTouchInEvent(e) || activePenIds.size > 0 || activeStroke !== null || erasingPointerId !== null) {
+    if (
+      hasStylusTouchInEvent(e)
+      || activePenIds.size > 0
+      || activeStroke !== null
+      || erasingPointerId !== null
+      || (touchScrolling && touchScrollMoved)
+    ) {
       e.preventDefault()
       e.stopPropagation()
       e.stopImmediatePropagation()
@@ -1927,14 +2062,7 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
       return
     }
     activePenIds.delete(e.pointerId)
-    if (activeTouchMap.delete(e.pointerId)) {
-      if (activeTouchMap.size === 0) {
-        touchScrolling = false
-        lastTouchCenter = null
-      } else if (touchScrolling) {
-        lastTouchCenter = computeTouchCentroid()
-      }
-    }
+    endTouchPointer(e.pointerId, true)
   }
 
   const onWindowPointerCancel = e => {
@@ -1943,13 +2071,17 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
       return
     }
     activePenIds.delete(e.pointerId)
-    if (activeTouchMap.delete(e.pointerId)) {
-      if (activeTouchMap.size === 0) {
-        touchScrolling = false
-        lastTouchCenter = null
-      } else if (touchScrolling) {
-        lastTouchCenter = computeTouchCentroid()
-      }
+    endTouchPointer(e.pointerId, false)
+  }
+
+  const onWindowBlur = () => {
+    activePenIds.clear()
+    activeTouchMap.clear()
+    resetTouchScrollState()
+    stopTouchInertia()
+    if (activeStroke === null && erasingPointerId === null) {
+      seenPenHover = false
+      setPenShield(false)
     }
   }
 
@@ -1975,6 +2107,7 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
   window.addEventListener('pointermove', onPointerMoveCapture, true)
   window.addEventListener('pointerup', onWindowPointerEnd, true)
   window.addEventListener('pointercancel', onWindowPointerCancel, true)
+  window.addEventListener('blur', onWindowBlur)
 
   // Keyboard undo/redo routing:
   // - Just edited text -> CodeMirror handles Ctrl+Z / Ctrl+Y natively (never stolen by overlay)
@@ -2081,6 +2214,7 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
     delete scrollEl.dataset['folioHwMouseDraw']
     delete canvas.dataset['shield']
     if (rafId !== null) window.cancelAnimationFrame(rafId)
+    stopTouchInertia()
     canvas.removeEventListener('pointerdown', onPointerDownCapture)
     canvas.removeEventListener('pointermove', onCanvasPointerMove)
     canvas.removeEventListener('pointerleave', onCanvasPointerLeave)
@@ -2103,6 +2237,7 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
     window.removeEventListener('pointermove', onPointerMoveCapture, true)
     window.removeEventListener('pointerup', onWindowPointerEnd, true)
     window.removeEventListener('pointercancel', onWindowPointerCancel, true)
+    window.removeEventListener('blur', onWindowBlur)
     window.removeEventListener('keydown', onKeyDown, true)
     scrollEl.removeEventListener('scroll', onScroll)
     unsubDocChange?.()
