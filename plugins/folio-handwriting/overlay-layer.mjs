@@ -120,19 +120,37 @@ function isOnNativeScrollbar(scrollEl, clientX, clientY) {
   return false
 }
 
+function toElement(target) {
+  if (target instanceof Element) return target
+  if (target instanceof Node && target.parentElement instanceof Element) return target.parentElement
+  return null
+}
+
 function isExcludedOverlayTarget(target, pointerType) {
-  if (!(target instanceof Element)) return false
+  const el = toElement(target)
+  if (el === null) return false
   // Plugin chrome, inline ink blocks, dialogs/menus/popovers ALWAYS own their own events
   if (
-    target.closest(
+    el.closest(
       '.folio-hw-dock, .folio-hw-banner, .folio-hw-anchor-bar, .folio-hw-margin-peek, .folio-hw-block, [role="dialog"], [aria-modal="true"], [role="menu"], .cm-tooltip',
     ) !== null
   ) {
     return true
   }
   // In mouse-draw (`all`) mode, keep buttons/inputs/selects clickable inside widgets
-  if (pointerType === 'mouse' && target.closest('button, input, textarea, select, .cm-lp-widget-btn') !== null) {
+  if (pointerType === 'mouse' && el.closest('button, input, textarea, select, .cm-lp-widget-btn') !== null) {
     return true
+  }
+  return false
+}
+
+function hasStylusTouchInEvent(e) {
+  const lists = [e.touches, e.changedTouches]
+  for (const list of lists) {
+    if (!list) continue
+    for (let i = 0; i < list.length; i++) {
+      if (list[i]?.touchType === 'stylus') return true
+    }
   }
   return false
 }
@@ -930,6 +948,11 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
   let panX = 0
   let lastOverflow = { hasOverflow: false, rightOverflowPx: 0, leftOverflowPx: 0 }
   let lastAnchorAlertSig = ''
+  let penShieldActive = false
+  let seenPenHover = false
+  let captureTarget = null
+  let touchScrolling = false
+  let lastTouchCenter = null
   const activePenIds = new Set()
   const activeTouchMap = new Map()
 
@@ -1259,14 +1282,58 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
     hasStrokes: () => overlayStore.canEdit(docPath) && countGroupStrokes(rec.history.groups) > 0,
   }
 
+  function setPenShield(next) {
+    const allowed = Boolean(next) && rec.writing && rec.status === 'ready' && !disposed
+    if (penShieldActive === allowed) return
+    penShieldActive = allowed
+    if (allowed) {
+      canvas.dataset['shield'] = 'true'
+      scrollEl.dataset['folioHwPenActive'] = 'true'
+    } else {
+      delete canvas.dataset['shield']
+      delete scrollEl.dataset['folioHwPenActive']
+    }
+  }
+
+  function isPointOverCanvasPassThrough(clientX, clientY) {
+    if (isOnNativeScrollbar(scrollEl, clientX, clientY)) return true
+    const inlineBlocks = contentEl.querySelectorAll('.folio-hw-block')
+    for (const blk of inlineBlocks) {
+      const r = blk.getBoundingClientRect()
+      if (r.width > 0 && r.height > 0 && clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom) {
+        return true
+      }
+    }
+    return false
+  }
+
+  function computeTouchCentroid() {
+    if (activeTouchMap.size === 0) return null
+    let sx = 0
+    let sy = 0
+    for (const pt of activeTouchMap.values()) {
+      sx += pt.x
+      sy += pt.y
+    }
+    return { x: sx / activeTouchMap.size, y: sy / activeTouchMap.size }
+  }
+
   function syncDock() {
     const editableWriting = rec.writing && rec.status === 'ready'
     const mouseDraw = editableWriting && toolStore.getState().inputMode === 'all'
     canvas.dataset['writing'] = String(editableWriting)
     canvas.dataset['status'] = rec.status
     canvas.hidden = !rec.visible && !rec.writing
+    if (editableWriting) scrollEl.dataset['folioHwWriting'] = 'true'
+    else delete scrollEl.dataset['folioHwWriting']
     if (mouseDraw) scrollEl.dataset['folioHwMouseDraw'] = 'true'
     else delete scrollEl.dataset['folioHwMouseDraw']
+    if (!editableWriting) {
+      seenPenHover = false
+      touchScrolling = false
+      lastTouchCenter = null
+      setPenShield(false)
+    }
     syncBanner()
     syncMarginPeekUi()
     if (rec.writing) {
@@ -1431,17 +1498,74 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
     if (removed) scheduleRender()
   }
 
-  // ─────────── Hybrid capture-phase pointer routing on scrollEl ───────────
-  // Canvas stays `pointer-events: none`; stylus writes anywhere while mouse & keyboard edit natively.
+  // ─────────── Hybrid capture-phase pointer routing + pen-proximity canvas shield ───────────
+  // Mouse & keyboard interact natively with CodeMirror/Preview (`canvas` stays `pointer-events: none`).
+  // The instant a stylus hovers or touches down over body text, `<canvas data-shield="true">` steps in
+  // as a non-editable `touch-action: none; cursor: crosshair` surface so Windows Ink / Chromium Stylus
+  // Handwriting / iPadOS Scribble never show a text-selection I-beam cursor or swallow strokes.
+  const onScrollPenHoverCapture = e => {
+    if (disposed || isElementHidden(container) || !rec.writing || !overlayStore.canEdit(docPath)) return
+    if (e.pointerType !== 'pen') return
+    if (isExcludedOverlayTarget(e.target, 'pen') || isPointOverCanvasPassThrough(e.clientX, e.clientY)) {
+      if (activePenIds.size === 0 && activeStroke === null && erasingPointerId === null) {
+        seenPenHover = false
+        setPenShield(false)
+      }
+      return
+    }
+    seenPenHover = true
+    setPenShield(true)
+  }
+
+  const onCanvasPointerMove = e => {
+    if (disposed || !rec.writing || !overlayStore.canEdit(docPath)) return
+    if (activeStroke !== null || erasingPointerId !== null || activePenIds.size > 0) return
+    if (e.pointerType === 'pen') {
+      if (isPointOverCanvasPassThrough(e.clientX, e.clientY)) {
+        seenPenHover = false
+        setPenShield(false)
+      } else {
+        seenPenHover = true
+        setPenShield(true)
+      }
+      return
+    }
+    // User moved mouse/touch over shielded canvas -> immediately release shield so mouse works natively
+    seenPenHover = false
+    setPenShield(false)
+  }
+
+  const onCanvasPointerLeave = e => {
+    if (e.pointerType === 'pen' && activePenIds.size === 0 && activeStroke === null && erasingPointerId === null) {
+      seenPenHover = false
+      setPenShield(false)
+    }
+  }
+
+  const onCanvasWheel = e => {
+    if (!penShieldActive || e.ctrlKey) return
+    const factor = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? Math.max(120, scrollEl.clientHeight) : 1
+    if (e.deltaY !== 0) scrollEl.scrollTop += e.deltaY * factor
+    if (e.deltaX !== 0) scrollEl.scrollLeft += e.deltaX * factor
+    e.preventDefault()
+  }
+
   const onPointerDownCapture = e => {
     if (disposed || isElementHidden(container)) return
-    const target = e.target
-    if (target instanceof Element && !target.closest('.folio-hw-block') && !target.closest('.folio-hw-dock')) {
+    const targetEl = toElement(e.target)
+    if (targetEl !== null && targetEl !== canvas && !targetEl.closest('.folio-hw-block') && !targetEl.closest('.folio-hw-dock')) {
       controller.clearInlineTargetForDoc(docPath)
     }
 
     if (!rec.writing || !overlayStore.canEdit(docPath)) return
-    if (isExcludedOverlayTarget(target, e.pointerType)) return
+    if (e.currentTarget !== canvas && isExcludedOverlayTarget(e.target, e.pointerType)) return
+    if (e.currentTarget === canvas && isPointOverCanvasPassThrough(e.clientX, e.clientY)) {
+      if (activePenIds.size === 0 && activeStroke === null && erasingPointerId === null) {
+        seenPenHover = false
+        setPenShield(false)
+      }
+      return
+    }
     if (isOnNativeScrollbar(scrollEl, e.clientX, e.clientY)) return
 
     const isIgnoredPen = e.pointerType === 'pen' && e.button === 2
@@ -1456,27 +1580,39 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
 
     // Palm rejection during active pen or oversized touch contact
     if (action === 'ignore-palm') {
+      touchScrolling = false
+      lastTouchCenter = null
       e.preventDefault()
       e.stopPropagation()
+      e.stopImmediatePropagation()
       return
     }
 
     // Mouse in default `pen-only` mode: pass straight through to CodeMirror / Preview!
     if (action === 'reject-mouse') {
+      seenPenHover = false
+      setPenShield(false)
       suppressClickUntil = 0
-      if (overlayCtx.mode === 'edit' && target instanceof Element && target.closest('.cm-content') !== null) {
+      if (overlayCtx.mode === 'edit' && targetEl !== null && targetEl.closest('.cm-content') !== null) {
         rec.lastEditDomain = 'text'
       }
       return
     }
 
-    // Native touch scrolling: cancel any single-finger touch stroke if 2nd finger arrives, let browser scroll
+    // Finger touch scrolling (smooth JS pan because `touch-action: none` protects stylus on text)
     if (action === 'scroll') {
       if (activeStroke !== null && activeTouchMap.has(activeStrokeId)) {
+        releaseCaptureSafe(activeStrokeId)
         activeStroke = null
         activeStrokeOrigin = null
         activeStrokeId = null
         scheduleRender()
+      }
+      if (activePenIds.size === 0) {
+        seenPenHover = false
+        setPenShield(false)
+        touchScrolling = true
+        lastTouchCenter = computeTouchCentroid()
       }
       return
     }
@@ -1484,11 +1620,17 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
     if (action === 'ignore') return
 
     // Intercept pen (always) or mouse/single-touch (when explicit `all` mode enabled)
+    touchScrolling = false
+    lastTouchCenter = null
+    setPenShield(true)
     e.preventDefault()
     e.stopPropagation()
+    e.stopImmediatePropagation()
     suppressClickUntil = Date.now() + 450
+    const capEl = e.currentTarget === canvas ? canvas : scrollEl
+    captureTarget = capEl
     try {
-      scrollEl.setPointerCapture(e.pointerId)
+      capEl.setPointerCapture(e.pointerId)
     } catch {
       // synthetic events in tests may not support capture
     }
@@ -1526,32 +1668,75 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
     if (erasingPointerId === e.pointerId) {
       e.preventDefault()
       e.stopPropagation()
+      e.stopImmediatePropagation()
       eraseAtEvent(e)
       return
     }
     if (activeStroke && activeStrokeId === e.pointerId) {
       e.preventDefault()
       e.stopPropagation()
+      e.stopImmediatePropagation()
       appendEventPoints(e)
       scheduleRender()
+      return
+    }
+    if (e.pointerType === 'touch' && activeTouchMap.has(e.pointerId)) {
+      activeTouchMap.set(e.pointerId, { x: e.clientX, y: e.clientY })
+      if (touchScrolling && activePenIds.size === 0) {
+        const nextCenter = computeTouchCentroid()
+        if (nextCenter && lastTouchCenter) {
+          const dx = nextCenter.x - lastTouchCenter.x
+          const dy = nextCenter.y - lastTouchCenter.y
+          if (dy !== 0) scrollEl.scrollTop -= dy
+          if (dx !== 0) scrollEl.scrollLeft -= dx
+        }
+        lastTouchCenter = nextCenter
+      }
+      return
+    }
+    if (e.pointerType === 'mouse' && penShieldActive && activePenIds.size === 0 && activeStroke === null && erasingPointerId === null) {
+      seenPenHover = false
+      setPenShield(false)
     }
   }
 
   function releaseCaptureSafe(pointerId) {
+    const el = captureTarget ?? scrollEl
+    captureTarget = null
     try {
-      if (scrollEl.hasPointerCapture?.(pointerId)) scrollEl.releasePointerCapture(pointerId)
+      if (el.hasPointerCapture?.(pointerId)) el.releasePointerCapture(pointerId)
+    } catch {
+      // ignore
+    }
+    try {
+      if (el !== scrollEl && scrollEl.hasPointerCapture?.(pointerId)) scrollEl.releasePointerCapture(pointerId)
     } catch {
       // ignore
     }
   }
 
+  function maybeDropShieldAfterStroke(pointerType) {
+    if (activePenIds.size > 0 || activeStroke !== null || erasingPointerId !== null) return
+    if (pointerType !== 'pen' || !seenPenHover) {
+      setPenShield(false)
+    }
+  }
+
   function finishPointer(e) {
     activePenIds.delete(e.pointerId)
-    activeTouchMap.delete(e.pointerId)
+    if (activeTouchMap.delete(e.pointerId)) {
+      if (activeTouchMap.size === 0) {
+        touchScrolling = false
+        lastTouchCenter = null
+      } else if (touchScrolling) {
+        lastTouchCenter = computeTouchCentroid()
+      }
+    }
 
     if (erasingPointerId === e.pointerId) {
       e.preventDefault()
       e.stopPropagation()
+      e.stopImmediatePropagation()
       suppressClickUntil = Date.now() + 260
       releaseCaptureSafe(e.pointerId)
       erasingPointerId = null
@@ -1567,6 +1752,7 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
       }
       preEraseGroups = null
       erasedAny = false
+      maybeDropShieldAfterStroke(e.pointerType)
       scheduleRender()
       return
     }
@@ -1574,6 +1760,7 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
     if (activeStroke && activeStrokeId === e.pointerId) {
       e.preventDefault()
       e.stopPropagation()
+      e.stopImmediatePropagation()
       suppressClickUntil = Date.now() + 260
       releaseCaptureSafe(e.pointerId)
 
@@ -1629,13 +1816,31 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
         overlayStore.markDirty(docPath, box.width)
         syncDock()
       }
+      maybeDropShieldAfterStroke(e.pointerType)
       scheduleRender()
     }
   }
 
   function cancelPointer(e) {
+    // If an OS gesture interrupted an active stylus stroke after real movement, commit collected ink instead of swallowing it!
+    if (
+      activeStroke
+      && activeStrokeId === e.pointerId
+      && e.pointerType === 'pen'
+      && activeStroke.points.length >= 2
+    ) {
+      finishPointer(e)
+      return
+    }
     activePenIds.delete(e.pointerId)
-    activeTouchMap.delete(e.pointerId)
+    if (activeTouchMap.delete(e.pointerId)) {
+      if (activeTouchMap.size === 0) {
+        touchScrolling = false
+        lastTouchCenter = null
+      } else if (touchScrolling) {
+        lastTouchCenter = computeTouchCentroid()
+      }
+    }
     if (erasingPointerId === e.pointerId) {
       releaseCaptureSafe(e.pointerId)
       erasingPointerId = null
@@ -1645,6 +1850,7 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
       }
       preEraseGroups = null
       erasedAny = false
+      maybeDropShieldAfterStroke(e.pointerType)
       return
     }
     if (activeStroke && activeStrokeId === e.pointerId) {
@@ -1652,31 +1858,66 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
       activeStroke = null
       activeStrokeOrigin = null
       activeStrokeId = null
+      maybeDropShieldAfterStroke(e.pointerType)
       scheduleRender()
     }
   }
 
-  // Suppress stray compatibility mouse/click events right after an intercepted pen/draw gesture
+  // Suppress stray compatibility mouse/click/selection/drag events during pen/draw gestures
   const onCompatMouseOrClickCapture = e => {
     if (disposed || !rec.writing) return
     if (isExcludedOverlayTarget(e.target, 'pen')) return
-    if (activeStroke !== null || erasingPointerId !== null || Date.now() < suppressClickUntil) {
+    if (
+      activeStroke !== null
+      || erasingPointerId !== null
+      || activePenIds.size > 0
+      || Date.now() < suppressClickUntil
+    ) {
       e.preventDefault()
       e.stopPropagation()
+      e.stopImmediatePropagation()
     }
   }
 
-  // Only suppress native touchstart when an active stylus is down (palm rejection) or single-touch draw in `all` mode
+  const onSelectOrDragStartCapture = e => {
+    if (disposed || !rec.writing) return
+    if (isExcludedOverlayTarget(e.target, 'pen')) return
+    if (
+      activeStroke !== null
+      || erasingPointerId !== null
+      || activePenIds.size > 0
+      || penShieldActive
+      || toolStore.getState().inputMode === 'all'
+      || Date.now() < suppressClickUntil
+    ) {
+      e.preventDefault()
+      e.stopPropagation()
+      e.stopImmediatePropagation()
+    }
+  }
+
+  // Block iPadOS Scribble / native touch selection when stylus (`touchType === 'stylus'`) or palm or single-touch draw touches editor
   const onTouchStartCapture = e => {
     if (disposed || !rec.writing || !overlayStore.canEdit(docPath)) return
     if (isExcludedOverlayTarget(e.target, 'touch')) return
-    if (activePenIds.size > 0) {
+    if (hasStylusTouchInEvent(e) || activePenIds.size > 0) {
       e.preventDefault()
       e.stopPropagation()
+      e.stopImmediatePropagation()
       return
     }
     if (toolStore.getState().inputMode === 'all' && e.touches.length === 1) {
       e.preventDefault()
+    }
+  }
+
+  const onTouchMoveCapture = e => {
+    if (disposed || !rec.writing || !overlayStore.canEdit(docPath)) return
+    if (isExcludedOverlayTarget(e.target, 'touch')) return
+    if (hasStylusTouchInEvent(e) || activePenIds.size > 0 || activeStroke !== null || erasingPointerId !== null) {
+      e.preventDefault()
+      e.stopPropagation()
+      e.stopImmediatePropagation()
     }
   }
 
@@ -1686,7 +1927,14 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
       return
     }
     activePenIds.delete(e.pointerId)
-    activeTouchMap.delete(e.pointerId)
+    if (activeTouchMap.delete(e.pointerId)) {
+      if (activeTouchMap.size === 0) {
+        touchScrolling = false
+        lastTouchCenter = null
+      } else if (touchScrolling) {
+        lastTouchCenter = computeTouchCentroid()
+      }
+    }
   }
 
   const onWindowPointerCancel = e => {
@@ -1695,14 +1943,35 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
       return
     }
     activePenIds.delete(e.pointerId)
-    activeTouchMap.delete(e.pointerId)
+    if (activeTouchMap.delete(e.pointerId)) {
+      if (activeTouchMap.size === 0) {
+        touchScrolling = false
+        lastTouchCenter = null
+      } else if (touchScrolling) {
+        lastTouchCenter = computeTouchCentroid()
+      }
+    }
   }
 
+  canvas.addEventListener('pointerdown', onPointerDownCapture)
+  canvas.addEventListener('pointermove', onCanvasPointerMove)
+  canvas.addEventListener('pointerleave', onCanvasPointerLeave)
+  canvas.addEventListener('wheel', onCanvasWheel, { passive: false })
+  canvas.addEventListener('selectstart', onSelectOrDragStartCapture)
+  canvas.addEventListener('dragstart', onSelectOrDragStartCapture)
+  canvas.addEventListener('touchstart', onTouchStartCapture, { passive: false })
+  canvas.addEventListener('touchmove', onTouchMoveCapture, { passive: false })
+  scrollEl.addEventListener('pointerover', onScrollPenHoverCapture, true)
+  scrollEl.addEventListener('pointermove', onScrollPenHoverCapture, true)
   scrollEl.addEventListener('pointerdown', onPointerDownCapture, true)
-  scrollEl.addEventListener('lostpointercapture', cancelPointer)
   scrollEl.addEventListener('mousedown', onCompatMouseOrClickCapture, true)
+  scrollEl.addEventListener('mousemove', onCompatMouseOrClickCapture, true)
+  scrollEl.addEventListener('mouseup', onCompatMouseOrClickCapture, true)
   scrollEl.addEventListener('click', onCompatMouseOrClickCapture, true)
+  scrollEl.addEventListener('selectstart', onSelectOrDragStartCapture, true)
+  scrollEl.addEventListener('dragstart', onSelectOrDragStartCapture, true)
   scrollEl.addEventListener('touchstart', onTouchStartCapture, { capture: true, passive: false })
+  scrollEl.addEventListener('touchmove', onTouchMoveCapture, { capture: true, passive: false })
   window.addEventListener('pointermove', onPointerMoveCapture, true)
   window.addEventListener('pointerup', onWindowPointerEnd, true)
   window.addEventListener('pointercancel', onWindowPointerCancel, true)
@@ -1807,13 +2076,30 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
 
   return () => {
     disposed = true
+    delete scrollEl.dataset['folioHwWriting']
+    delete scrollEl.dataset['folioHwPenActive']
     delete scrollEl.dataset['folioHwMouseDraw']
+    delete canvas.dataset['shield']
     if (rafId !== null) window.cancelAnimationFrame(rafId)
+    canvas.removeEventListener('pointerdown', onPointerDownCapture)
+    canvas.removeEventListener('pointermove', onCanvasPointerMove)
+    canvas.removeEventListener('pointerleave', onCanvasPointerLeave)
+    canvas.removeEventListener('wheel', onCanvasWheel)
+    canvas.removeEventListener('selectstart', onSelectOrDragStartCapture)
+    canvas.removeEventListener('dragstart', onSelectOrDragStartCapture)
+    canvas.removeEventListener('touchstart', onTouchStartCapture)
+    canvas.removeEventListener('touchmove', onTouchMoveCapture)
+    scrollEl.removeEventListener('pointerover', onScrollPenHoverCapture, true)
+    scrollEl.removeEventListener('pointermove', onScrollPenHoverCapture, true)
     scrollEl.removeEventListener('pointerdown', onPointerDownCapture, true)
-    scrollEl.removeEventListener('lostpointercapture', cancelPointer)
     scrollEl.removeEventListener('mousedown', onCompatMouseOrClickCapture, true)
+    scrollEl.removeEventListener('mousemove', onCompatMouseOrClickCapture, true)
+    scrollEl.removeEventListener('mouseup', onCompatMouseOrClickCapture, true)
     scrollEl.removeEventListener('click', onCompatMouseOrClickCapture, true)
+    scrollEl.removeEventListener('selectstart', onSelectOrDragStartCapture, true)
+    scrollEl.removeEventListener('dragstart', onSelectOrDragStartCapture, true)
     scrollEl.removeEventListener('touchstart', onTouchStartCapture, true)
+    scrollEl.removeEventListener('touchmove', onTouchMoveCapture, true)
     window.removeEventListener('pointermove', onPointerMoveCapture, true)
     window.removeEventListener('pointerup', onWindowPointerEnd, true)
     window.removeEventListener('pointercancel', onWindowPointerCancel, true)

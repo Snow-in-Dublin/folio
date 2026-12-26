@@ -23,9 +23,53 @@
   pointer-events: none;
 }
 
-[data-folio-hw-mouse-draw='true'] {
+/* Active pen-proximity shield: sits over contenteditable text as a non-editable canvas so
+   Windows Ink / Chromium Stylus Handwriting / iPadOS Scribble never show an I-beam cursor or swallow strokes. */
+.folio-hw-overlay-canvas[data-writing='true'][data-shield='true'] {
+  pointer-events: auto;
+  touch-action: none;
   cursor: crosshair;
   user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+/* Disable browser compositor touch/stylus gestures on the editor surface while writing mode is ON
+   (even before hover, protecting non-hover styluses like Apple Pencil 1/2). Mouse wheel & selection stay native. */
+[data-folio-hw-writing='true'],
+[data-folio-hw-writing='true'] .cm-content,
+[data-folio-hw-writing='true'] [data-testid='markdown-preview'] {
+  touch-action: none;
+}
+
+/* While pen is in proximity or in explicit all-input draw mode, suppress text I-beam cursor & selection on body text. */
+[data-folio-hw-pen-active='true'],
+[data-folio-hw-pen-active='true'] *,
+[data-folio-hw-mouse-draw='true'],
+[data-folio-hw-mouse-draw='true'] * {
+  cursor: crosshair !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+  -webkit-touch-callout: none !important;
+}
+
+[data-folio-hw-mouse-draw='true'] button,
+[data-folio-hw-mouse-draw='true'] button *,
+[data-folio-hw-mouse-draw='true'] .cm-lp-widget-btn,
+[data-folio-hw-mouse-draw='true'] .cm-lp-widget-btn * {
+  cursor: pointer !important;
+}
+
+[data-folio-hw-mouse-draw='true'] .folio-hw-block-resize {
+  cursor: ns-resize !important;
+}
+
+[data-folio-hw-mouse-draw='true'] input,
+[data-folio-hw-mouse-draw='true'] textarea,
+[data-folio-hw-mouse-draw='true'] select {
+  cursor: auto !important;
+  user-select: text !important;
+  -webkit-user-select: text !important;
 }
 
 /* ───────────────────────── Right-side vertical compact floating dock ───────────────────────── */

@@ -1105,4 +1105,161 @@ test.describe('folio.handwriting plugin end-to-end regressions', () => {
 
     expect(problems).toEqual([])
   })
+
+  test('pen hovering and writing directly over body text activates non-editable canvas shield, suppresses I-beam cursor, never swallows strokes on pointercancel/selection, and hands back to mouse seamlessly', async ({
+    app: page,
+    server,
+    problems,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await enableHandwritingPlugin(page)
+
+    await page.getByRole('treeitem', { name: 'physics.md', exact: true }).click()
+    await page.waitForSelector('.cm-content .katex-html')
+    await page.getByTestId('plugin-action-folio.handwriting-toggle-overlay').click()
+    const canvas = page.getByTestId('folio-hw-overlay-canvas-edit')
+    await expect(canvas).toHaveAttribute('data-writing', 'true')
+
+    const textLine = page.locator('.cm-line', { hasText: '这是一段用于测试正文换行的合成介绍文字' }).first()
+    const tb = await textLine.boundingBox()
+    expect(tb).not.toBeNull()
+
+    // 1. Before pen approaches: mouse natively selects body text and sees normal `pointer-events: none` canvas
+    await expect(canvas).not.toHaveAttribute('data-shield', 'true')
+    await page.mouse.move(tb!.x + 12, tb!.y + 10)
+    await page.mouse.down()
+    await page.mouse.move(tb!.x + 140, tb!.y + 10, { steps: 8 })
+    await page.mouse.up()
+    const selectedBeforePen = await page.evaluate(() => window.getSelection()?.toString() ?? '')
+    expect(selectedBeforePen.length).toBeGreaterThan(2)
+
+    // Even before pen hover, `.cm-content` already has `touch-action: none` while writing mode is ON (protects non-hover styluses)
+    const contentTouchAction = await page.locator('.cm-content').evaluate(el => getComputedStyle(el).touchAction)
+    expect(contentTouchAction).toBe('none')
+
+    // 2. Pen tip hovers over the selected body text -> canvas shield activates IMMEDIATELY, cursor is `crosshair` (NOT `text` I-beam!), hit-test lands on `<canvas>` (non-editable!)
+    const hoverX = tb!.x + 60
+    const hoverY = tb!.y + 10
+    await page.evaluate(({ x, y }) => {
+      const target = document.elementFromPoint(x, y)
+      if (!target) throw new Error('no hover target')
+      target.dispatchEvent(
+        new PointerEvent('pointerover', {
+          bubbles: true,
+          cancelable: true,
+          pointerId: 101,
+          pointerType: 'pen',
+          isPrimary: true,
+          buttons: 0,
+          clientX: x,
+          clientY: y,
+        }),
+      )
+      target.dispatchEvent(
+        new PointerEvent('pointermove', {
+          bubbles: true,
+          cancelable: true,
+          pointerId: 101,
+          pointerType: 'pen',
+          isPrimary: true,
+          buttons: 0,
+          clientX: x,
+          clientY: y,
+        }),
+      )
+    }, { x: hoverX, y: hoverY })
+
+    await expect(canvas).toHaveAttribute('data-shield', 'true')
+    const hitDuringPenHover = await page.evaluate(({ x, y }) => {
+      const el = document.elementFromPoint(x, y)
+      return {
+        tag: el?.tagName ?? '',
+        testId: el?.getAttribute('data-testid') ?? '',
+        cursor: el ? getComputedStyle(el).cursor : '',
+        touchAction: el ? getComputedStyle(el).touchAction : '',
+      }
+    }, { x: hoverX, y: hoverY })
+    expect(hitDuringPenHover.tag).toBe('CANVAS')
+    expect(hitDuringPenHover.testId).toBe('folio-hw-overlay-canvas-edit')
+    expect(hitDuringPenHover.cursor).toBe('crosshair')
+    expect(hitDuringPenHover.touchAction).toBe('none')
+
+    // 3. Write directly over the selected body text (stroke #1) -> commits cleanly AND preserves existing text selection!
+    await dispatchPenStroke(
+      page,
+      [
+        { x: tb!.x + 20, y: tb!.y + 12 },
+        { x: tb!.x + 80, y: tb!.y + 12 },
+        { x: tb!.x + 160, y: tb!.y + 12 },
+      ],
+      101,
+    )
+    await expect
+      .poll(async () => {
+        try {
+          return countOverlayStrokes(await server.read('assets/physics.md.overlay.ink.json'))
+        } catch {
+          return 0
+        }
+      })
+      .toBe(1)
+    expect(await page.evaluate(() => window.getSelection()?.toString() ?? '')).toBe(selectedBeforePen)
+    // Shield stays ON between consecutive hovering strokes (no flicker back to I-beam!)
+    await expect(canvas).toHaveAttribute('data-shield', 'true')
+
+    // 4. Even if OS fires `pointercancel` mid-stroke on body text after real pen movement -> commits stroke #2 instead of swallowing!
+    await page.evaluate(({ x, y }) => {
+      const target = document.elementFromPoint(x, y)
+      if (!target) throw new Error('no target')
+      const mk = (type: string, px: number, py: number, buttons: number, pressure: number) =>
+        new PointerEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          pointerId: 102,
+          pointerType: 'pen',
+          isPrimary: true,
+          button: type === 'pointerdown' ? 0 : -1,
+          buttons,
+          pressure,
+          clientX: px,
+          clientY: py,
+        })
+      target.dispatchEvent(mk('pointerdown', x, y, 1, 0.55))
+      target.dispatchEvent(mk('pointermove', x + 45, y + 6, 1, 0.6))
+      target.dispatchEvent(mk('pointermove', x + 95, y + 8, 1, 0.6))
+      window.dispatchEvent(mk('pointercancel', x + 95, y + 8, 0, 0))
+    }, { x: tb!.x + 30, y: tb!.y + 24 })
+
+    await expect
+      .poll(async () => countOverlayStrokes(await server.read('assets/physics.md.overlay.ink.json')))
+      .toBe(2)
+
+    // 5. Moving mouse immediately drops the shield so mouse cursor & selection work natively again
+    await page.mouse.move(tb!.x + 200, tb!.y + 10)
+    await expect(canvas).not.toHaveAttribute('data-shield', 'true')
+    await page.mouse.move(tb!.x + 12, tb!.y + 10)
+    await page.mouse.down()
+    await page.mouse.move(tb!.x + 90, tb!.y + 10, { steps: 6 })
+    await page.mouse.up()
+    expect((await page.evaluate(() => window.getSelection()?.toString() ?? '')).length).toBeGreaterThan(1)
+
+    // 6. Switch to `全输入` (`all`) mode -> hovering body text shows `crosshair` (NO I-beam) and dragging mouse over body text draws stroke #3 without altering text selection!
+    await page.getByTestId('folio-hw-input-mode').click()
+    const allModeCursor = await page.locator('.cm-line', { hasText: '这是一段用于测试正文换行的合成介绍文字' }).first().evaluate(el => ({
+      cursor: getComputedStyle(el).cursor,
+      userSelect: getComputedStyle(el).userSelect,
+    }))
+    expect(allModeCursor.cursor).toBe('crosshair')
+    expect(allModeCursor.userSelect).toBe('none')
+
+    await page.mouse.move(tb!.x + 25, tb!.y + 14)
+    await page.mouse.down()
+    await page.mouse.move(tb!.x + 145, tb!.y + 18, { steps: 8 })
+    await page.mouse.up()
+    await expect
+      .poll(async () => countOverlayStrokes(await server.read('assets/physics.md.overlay.ink.json')))
+      .toBe(3)
+
+    expect(problems).toEqual([])
+  })
 })

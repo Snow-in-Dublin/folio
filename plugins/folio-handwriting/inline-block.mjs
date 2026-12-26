@@ -905,6 +905,10 @@ export function mountInlineInkBlock(container, info, deps) {
   }
 
   function cancelPointer(e) {
+    if (activeStroke && activeStrokeId === e.pointerId && e.pointerType === 'pen' && activeStroke.points.length >= 2) {
+      finishPointer(e)
+      return
+    }
     activePenIds.delete(e.pointerId)
     activeTouchMap.delete(e.pointerId)
     if (scrollDrag && scrollDrag.pointerId === e.pointerId) {
@@ -928,6 +932,20 @@ export function mountInlineInkBlock(container, info, deps) {
     }
   }
 
+  const onTouchBlockStylus = e => {
+    const lists = [e.touches, e.changedTouches]
+    for (const list of lists) {
+      if (!list) continue
+      for (let i = 0; i < list.length; i++) {
+        if (list[i]?.touchType === 'stylus') {
+          e.preventDefault()
+          e.stopPropagation()
+          return
+        }
+      }
+    }
+  }
+
   const onWindowPointerEnd = e => {
     activePenIds.delete(e.pointerId)
     activeTouchMap.delete(e.pointerId)
@@ -935,6 +953,8 @@ export function mountInlineInkBlock(container, info, deps) {
 
   canvas.addEventListener('pointerup', finishPointer)
   canvas.addEventListener('pointercancel', cancelPointer)
+  canvas.addEventListener('touchstart', onTouchBlockStylus, { passive: false })
+  canvas.addEventListener('touchmove', onTouchBlockStylus, { passive: false })
   window.addEventListener('pointerup', onWindowPointerEnd, true)
   window.addEventListener('pointercancel', onWindowPointerEnd, true)
 
