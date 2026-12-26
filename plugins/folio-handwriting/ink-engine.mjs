@@ -175,13 +175,9 @@ function circlePath(cx, cy, r) {
   return `M${x0} ${y}A${rx} ${rx} 0 1 0 ${x1} ${y}A${rx} ${rx} 0 1 0 ${x0} ${y}Z`
 }
 
-/**
- * Generates a closed, smooth SVG path string representing a variable-width pressure stroke
- * (or constant-width ribbon for highlighters).
- */
-export function strokeToSvgPath(stroke) {
+function buildStrokeGeometry(stroke) {
   const rawPoints = stroke?.points
-  if (!Array.isArray(rawPoints) || rawPoints.length === 0) return ''
+  if (!Array.isArray(rawPoints) || rawPoints.length === 0) return null
   const baseSize = clamp(Number(stroke.size) || 4, 0.8, 64)
   const isHighlighter = stroke.tool === 'highlighter'
 
@@ -191,7 +187,7 @@ export function strokeToSvgPath(stroke) {
     const r = isHighlighter
       ? baseSize * 0.5
       : Math.max(0.6, baseSize * 0.5 * (0.35 + 0.9 * clamp(p0.p ?? 0.5, 0.05, 1)))
-    return circlePath(p0.x, p0.y, r)
+    return { kind: 'circle', cx: p0.x, cy: p0.y, r }
   }
 
   // Compute cumulative arc length for clean start/end tapering
@@ -203,7 +199,7 @@ export function strokeToSvgPath(stroke) {
   if (totalLen < 0.35) {
     const p0 = pts[0]
     const r = Math.max(0.6, baseSize * 0.5 * (isHighlighter ? 1 : 0.35 + 0.9 * clamp(p0.p ?? 0.5, 0.05, 1)))
-    return circlePath(p0.x, p0.y, r)
+    return { kind: 'circle', cx: p0.x, cy: p0.y, r }
   }
 
   const taperLen = isHighlighter ? 0 : Math.min(baseSize * 2.4, totalLen * 0.25)
@@ -255,10 +251,8 @@ export function strokeToSvgPath(stroke) {
   // Round caps at start and end
   const first = pts[0]
   const last = pts[pts.length - 1]
-  const startL = left[0]
   const startR = right[0]
   const endL = left[left.length - 1]
-  const endR = right[right.length - 1]
 
   const endRadius = Math.hypot(endL[0] - last.x, endL[1] - last.y)
   const endAngleL = Math.atan2(endL[1] - last.y, endL[0] - last.x)
@@ -269,8 +263,20 @@ export function strokeToSvgPath(stroke) {
   const startCap = buildCapPoints(first.x, first.y, startAngleR, startAngleR - Math.PI, startRadius, 4)
 
   const outline = [...left, ...endCap, ...right.reverse(), ...startCap]
-  if (outline.length < 3) return ''
+  if (outline.length < 3) return null
+  return { kind: 'outline', outline }
+}
 
+/**
+ * Generates a closed, smooth SVG path string representing a variable-width pressure stroke
+ * (or constant-width ribbon for highlighters).
+ */
+export function strokeToSvgPath(stroke) {
+  const geom = buildStrokeGeometry(stroke)
+  if (!geom) return ''
+  if (geom.kind === 'circle') return circlePath(geom.cx, geom.cy, geom.r)
+
+  const { outline } = geom
   // Smooth closed quadratic bezier contour through midpoints
   const parts = []
   const lastPt = outline[outline.length - 1]
@@ -364,26 +370,78 @@ export function drawPaperBackground(ctx, width, height, paperStyle, dark) {
   ctx.restore()
 }
 
+const svgPathCache = new WeakMap()
 const pathCache = new WeakMap()
+const sanitizedStrokeSet = new WeakSet()
+
+export function markStrokeSanitized(stroke) {
+  if (stroke && typeof stroke === 'object') sanitizedStrokeSet.add(stroke)
+  return stroke
+}
+
+export function isStrokeSanitized(stroke) {
+  return Boolean(stroke && typeof stroke === 'object' && sanitizedStrokeSet.has(stroke))
+}
+
+export function getCachedStrokeSvgPath(stroke) {
+  if (!stroke || typeof stroke !== 'object') return ''
+  if (stroke._live) return strokeToSvgPath(stroke)
+  let cached = svgPathCache.get(stroke)
+  if (cached === undefined) {
+    cached = strokeToSvgPath(stroke)
+    svgPathCache.set(stroke, cached)
+  }
+  return cached
+}
 
 function getCachedPath2D(stroke) {
   if (typeof Path2D === 'undefined') return null
-  if (stroke._live) {
-    const d = strokeToSvgPath(stroke)
-    return d ? new Path2D(d) : null
-  }
+  if (stroke._live) return null
   let cached = pathCache.get(stroke)
   if (!cached) {
-    const d = strokeToSvgPath(stroke)
+    const d = getCachedStrokeSvgPath(stroke)
     cached = d ? new Path2D(d) : null
     if (cached) pathCache.set(stroke, cached)
   }
   return cached
 }
 
+/** Direct Canvas2D path fill for live strokes (zero SVG string build / C++ Path2D parse per frame). */
+function fillLiveStrokeDirect(ctx, stroke, dark) {
+  const geom = buildStrokeGeometry(stroke)
+  if (!geom) return
+  ctx.save()
+  ctx.globalAlpha = resolveStrokeOpacity(stroke, dark)
+  ctx.fillStyle = resolveStrokeColor(stroke.colorId, stroke.tool, dark)
+  ctx.beginPath()
+  if (geom.kind === 'circle') {
+    ctx.arc(geom.cx, geom.cy, geom.r, 0, Math.PI * 2)
+  } else {
+    const { outline } = geom
+    const lastPt = outline[outline.length - 1]
+    const firstPt = outline[0]
+    ctx.moveTo((lastPt[0] + firstPt[0]) * 0.5, (lastPt[1] + firstPt[1]) * 0.5)
+    for (let i = 0; i < outline.length; i++) {
+      const cur = outline[i]
+      const nxt = outline[(i + 1) % outline.length]
+      ctx.quadraticCurveTo(cur[0], cur[1], (cur[0] + nxt[0]) * 0.5, (cur[1] + nxt[1]) * 0.5)
+    }
+    ctx.closePath()
+  }
+  ctx.fill()
+  ctx.restore()
+}
+
 export function renderStroke(ctx, stroke, dark) {
+  if (stroke?._live) {
+    fillLiveStrokeDirect(ctx, stroke, dark)
+    return
+  }
   const path = getCachedPath2D(stroke)
-  if (!path) return
+  if (!path) {
+    fillLiveStrokeDirect(ctx, stroke, dark)
+    return
+  }
   ctx.save()
   ctx.globalAlpha = resolveStrokeOpacity(stroke, dark)
   ctx.fillStyle = resolveStrokeColor(stroke.colorId, stroke.tool, dark)

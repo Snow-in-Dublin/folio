@@ -162,6 +162,7 @@ export function activate(ctx) {
   let pendingAutoFocusPath = null
 
   let statusItem = null
+  let lastStatusSig = ''
 
   function resolveTargetDoc(args) {
     if (args && typeof args === 'object' && typeof args.docPath === 'string' && args.docPath !== '') {
@@ -178,12 +179,16 @@ export function activate(ctx) {
       if (statusItem !== null) {
         statusItem.dispose()
         statusItem = null
+        lastStatusSig = ''
       }
       return
     }
     const modeLabel = toolStore.getState().inputMode === 'pen-only' ? '仅笔' : '全输入'
+    const text = writing ? `整页手写中 · ${modeLabel}` : `手写块 · ${modeLabel}`
+    if (statusItem !== null && text === lastStatusSig) return
+    lastStatusSig = text
     const payload = {
-      text: writing ? `整页手写中 · ${modeLabel}` : `手写块 · ${modeLabel}`,
+      text,
       title: '点击切换「仅手写笔防误触」与「笔+鼠标触屏」模式',
       onClick: () => {
         const next = toolStore.getState().inputMode === 'pen-only' ? 'all' : 'pen-only'

@@ -28,9 +28,9 @@ import {
   applyDocumentChangeToLiveAnchors,
   blockMatchesAnchorExact,
   cloneAnchor,
-  cloneGroups,
   computeGroupProjection,
   computeHorizontalOverflow,
+  computeProjectedGroupCanvasBBox,
   convertViewportStrokeToGroupLocal,
   countGroupStrokes,
   sameHeadingPath,
@@ -47,7 +47,8 @@ import {
 } from './svg-codec.mjs'
 import { createHandwritingDock } from './toolbar.mjs'
 
-const SAVE_DEBOUNCE_MS = 280
+const SAVE_DEBOUNCE_MS = 600
+const ERASE_SAMPLE_MIN_DIST_SQ = 6.25 // 2.5px squared to skip redundant coalesced eraser samples
 const TOUCH_SCROLL_SLOP_PX = 4
 const TOUCH_INERTIA_MIN_VEL = 0.18
 const TOUCH_INERTIA_MAX_VEL = 2.4
@@ -945,10 +946,18 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
   let rafId = null
   let activeStroke = null // live stroke in fixed content-box coordinates during pointer capture
   let activeStrokeOrigin = null // { left, top } of contentBox at pointerdown
+  let activeStrokeHostRect = null // hostRect at pointerdown (avoids per-frame DOM reads while drawing)
   let activeStrokeId = null
   let erasingPointerId = null
   let erasedAny = false
   let preEraseGroups = null
+  let eraseSession = null // cached visible group projections & canvas bboxes during active erase drag
+  let staticDirty = true
+  let staticCanvasSynced = false
+  let lastUnpannedMap = new Map() // groupId -> unpanned projection from last static render
+  let lastHostRect = null
+  let lastContentBox = null
+  let lastRenderDpr = 1
   let suppressClickUntil = 0
   let panX = 0
   let lastOverflow = { hasOverflow: false, rightOverflowPx: 0, leftOverflowPx: 0 }
@@ -993,6 +1002,16 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
   canvas.dataset['testid'] = `folio-hw-overlay-canvas-${overlayCtx.mode}`
   canvas.dataset['writing'] = String(rec.writing)
   container.append(canvas)
+
+  // Offscreen static backing canvas: caches all committed strokes so live 60/120Hz pen drawing
+  // only blits one bitmap + renders the single active stroke (zero anchor resolves / zero full redraw).
+  const staticCanvas = document.createElement('canvas')
+
+  function invalidateStatic() {
+    staticDirty = true
+    staticCanvasSynced = false
+    eraseSession = null
+  }
 
   // Non-blocking status / error / conflict banner inside the overlay layer
   const banner = document.createElement('div')
@@ -1041,6 +1060,7 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
       panX = lastOverflow.leftOverflowPx
     }
     syncMarginPeekUi()
+    invalidateStatic()
     scheduleRender()
   })
   container.append(marginPeekBtn)
@@ -1160,42 +1180,54 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
 
   function convertGroupToFreePage(groupId) {
     if (!overlayStore.canEdit(docPath)) return
-    const next = cloneGroups(rec.history.groups)
-    const idx = next.findIndex(g => g.id === groupId)
+    const idx = rec.history.groups.findIndex(g => g.id === groupId)
     if (idx < 0) return
-    const g = next[idx]
-    const fb = g.fallbackOrigin ?? { x: g.referenceBounds?.x ?? 0, y: g.referenceBounds?.y ?? 0 }
-    g.anchor = { kind: 'page' }
-    g.transform = 'translate'
-    g.strokes = g.strokes.map(st => {
-      const pts = st.points.map(pt => ({ ...pt, x: round2(pt.x + fb.x), y: round2(pt.y + fb.y) }))
-      return { ...st, points: pts, bbox: computeStrokeBBox(pts, st.size) }
-    })
-    g.fallbackOrigin = { x: 0, y: 0 }
+    const prev = rec.history.groups[idx]
+    const fb = prev.fallbackOrigin ?? { x: prev.referenceBounds?.x ?? 0, y: prev.referenceBounds?.y ?? 0 }
+    const converted = {
+      ...prev,
+      anchor: { kind: 'page' },
+      transform: 'translate',
+      strokes: prev.strokes.map(st => {
+        const pts = st.points.map(pt => ({ ...pt, x: round2(pt.x + fb.x), y: round2(pt.y + fb.y) }))
+        return { ...st, points: pts, bbox: computeStrokeBBox(pts, st.size) }
+      }),
+      fallbackOrigin: { x: 0, y: 0 },
+    }
+    const next = rec.history.groups.slice()
+    next[idx] = converted
     rec.liveAnchors.delete(groupId)
     rec.history.commitGroups(next)
     rec.lastEditDomain = 'ink'
     overlayStore.markDirty(docPath, getContentBox(contentEl).width)
     syncDock()
+    invalidateStatic()
     scheduleRender()
   }
 
   function reattachAmbiguousGroup(groupId, candidateBlock) {
     if (!overlayStore.canEdit(docPath) || !anchors) return
-    const next = cloneGroups(rec.history.groups)
-    const g = next.find(item => item.id === groupId)
-    if (!g || !g.anchor || (g.anchor.kind !== 'block' && g.anchor.kind !== 'margin')) return
-    const { orphaned: _cleared, orphanMeta: _clearedMeta, ...baseAnchor } = g.anchor
-    g.anchor = {
-      ...baseAnchor,
-      blockType: candidateBlock.blockType,
-      source: sourceFromBlock(candidateBlock),
+    const idx = rec.history.groups.findIndex(item => item.id === groupId)
+    if (idx < 0) return
+    const prev = rec.history.groups[idx]
+    if (!prev || !prev.anchor || (prev.anchor.kind !== 'block' && prev.anchor.kind !== 'margin')) return
+    const { orphaned: _cleared, orphanMeta: _clearedMeta, ...baseAnchor } = prev.anchor
+    const updated = {
+      ...prev,
+      anchor: {
+        ...baseAnchor,
+        blockType: candidateBlock.blockType,
+        source: sourceFromBlock(candidateBlock),
+      },
     }
+    const next = rec.history.groups.slice()
+    next[idx] = updated
     rec.liveAnchors.set(groupId, makeActiveLiveState(candidateBlock))
     rec.history.commitGroups(next)
     rec.lastEditDomain = 'ink'
     overlayStore.markDirty(docPath, getContentBox(contentEl).width)
     syncDock()
+    invalidateStatic()
     scheduleRender()
   }
 
@@ -1257,6 +1289,7 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
       if (!rec.history.undo()) return
       rec.lastEditDomain = 'ink'
       overlayStore.markDirty(docPath, getContentBox(contentEl).width)
+      invalidateStatic()
       scheduleRender()
       syncDock()
     },
@@ -1265,6 +1298,7 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
       if (!rec.history.redo()) return
       rec.lastEditDomain = 'ink'
       overlayStore.markDirty(docPath, getContentBox(contentEl).width)
+      invalidateStatic()
       scheduleRender()
       syncDock()
     },
@@ -1276,6 +1310,7 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
       rec.lastEditDomain = 'ink'
       panX = 0
       overlayStore.markDirty(docPath, getContentBox(contentEl).width)
+      invalidateStatic()
       scheduleRender()
       syncDock()
     },
@@ -1452,6 +1487,47 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
   function renderNow() {
     rafId = null
     if (disposed) return
+    const g = canvas.getContext('2d')
+    if (!g) return
+
+    // Ultra-fast live-stroke composite path: blit cached static bitmap + draw ONLY the single active stroke!
+    if (
+      !staticDirty
+      && activeStroke
+      && activeStrokeOrigin
+      && activeStrokeHostRect
+      && canvas.width > 0
+      && canvas.height > 0
+    ) {
+      if (!staticCanvasSynced) {
+        if (staticCanvas.width !== canvas.width || staticCanvas.height !== canvas.height) {
+          staticCanvas.width = canvas.width
+          staticCanvas.height = canvas.height
+        }
+        const sg = staticCanvas.getContext('2d')
+        if (sg) {
+          sg.setTransform(1, 0, 0, 1, 0, 0)
+          sg.clearRect(0, 0, staticCanvas.width, staticCanvas.height)
+          sg.drawImage(canvas, 0, 0)
+          staticCanvasSynced = true
+        }
+      }
+      if (staticCanvasSynced && staticCanvas.width === canvas.width && staticCanvas.height === canvas.height) {
+        const dark = isDarkTheme()
+        const dpr = lastRenderDpr
+        g.setTransform(1, 0, 0, 1, 0, 0)
+        g.clearRect(0, 0, canvas.width, canvas.height)
+        g.drawImage(staticCanvas, 0, 0)
+        const originX = (activeStrokeOrigin.left - activeStrokeHostRect.left) + panX
+        const originY = activeStrokeOrigin.top - activeStrokeHostRect.top
+        g.save()
+        g.setTransform(dpr, 0, 0, dpr, originX * dpr, originY * dpr)
+        renderStroke(g, activeStroke, dark)
+        g.restore()
+        return
+      }
+    }
+
     const hostRect = container.getBoundingClientRect()
     if (hostRect.width <= 0 || hostRect.height <= 0) return
     const box = getContentBox(contentEl)
@@ -1461,77 +1537,123 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
     if (canvas.width !== targetW || canvas.height !== targetH) {
       canvas.width = targetW
       canvas.height = targetH
+      staticDirty = true
+      staticCanvasSynced = false
     }
-    const g = canvas.getContext('2d')
-    if (!g) return
-    g.setTransform(1, 0, 0, 1, 0, 0)
-    g.clearRect(0, 0, targetW, targetH)
+
+    lastHostRect = hostRect
+    lastContentBox = box
+    lastRenderDpr = dpr
+
+    const dark = isDarkTheme()
     if (!rec.visible && !rec.writing) {
+      g.setTransform(1, 0, 0, 1, 0, 0)
+      g.clearRect(0, 0, targetW, targetH)
+      staticDirty = false
+      staticCanvasSynced = false
+      lastUnpannedMap = new Map()
       syncAnchorAlert([], [])
       return
     }
 
-    const dark = isDarkTheme()
-    const ambiguousList = []
-    const deletedList = []
-    const unpannedMap = new Map()
+    const renderCommittedTo = targetCtx => {
+      targetCtx.setTransform(1, 0, 0, 1, 0, 0)
+      targetCtx.clearRect(0, 0, targetW, targetH)
 
-    for (const group of rec.history.groups) {
-      const unpanned = resolveGroupInFrame(group, box, hostRect, 0)
-      unpannedMap.set(group.id, unpanned)
-      if (unpanned.status === 'ambiguous') {
-        ambiguousList.push({ group, candidates: unpanned.candidates })
-      } else if (unpanned.status === 'deleted') {
-        deletedList.push(group)
+      const ambiguousList = []
+      const deletedList = []
+      const unpannedMap = new Map()
+
+      for (const group of rec.history.groups) {
+        const unpanned = resolveGroupInFrame(group, box, hostRect, 0)
+        unpannedMap.set(group.id, unpanned)
+        if (unpanned.status === 'ambiguous') {
+          ambiguousList.push({ group, candidates: unpanned.candidates })
+        } else if (unpanned.status === 'deleted') {
+          deletedList.push(group)
+        }
+        if (!unpanned.visible) continue
+
+        const tx = unpanned.tx + panX
+        const ty = unpanned.ty
+        const sx = unpanned.sx
+        const sy = unpanned.sy
+        const cullBounds = [
+          (-tx - 48) / sx,
+          (-ty - 48) / sy,
+          (hostRect.width - tx + 48) / sx,
+          (hostRect.height - ty + 48) / sy,
+        ]
+        targetCtx.save()
+        if (unpanned.alpha < 0.999) targetCtx.globalAlpha = unpanned.alpha
+        targetCtx.setTransform(dpr * sx, 0, 0, dpr * sy, tx * dpr, ty * dpr)
+        renderStrokes(targetCtx, group.strokes, { dark, cullBounds })
+        targetCtx.restore()
       }
-      if (!unpanned.visible) continue
 
-      const tx = unpanned.tx + panX
-      const ty = unpanned.ty
-      const sx = unpanned.sx
-      const sy = unpanned.sy
-      const cullBounds = [
-        (-tx - 48) / sx,
-        (-ty - 48) / sy,
-        (hostRect.width - tx + 48) / sx,
-        (hostRect.height - ty + 48) / sy,
-      ]
-      g.save()
-      if (unpanned.alpha < 0.999) g.globalAlpha = unpanned.alpha
-      g.setTransform(dpr * sx, 0, 0, dpr * sy, tx * dpr, ty * dpr)
-      renderStrokes(g, group.strokes, { dark, cullBounds })
-      g.restore()
+      lastUnpannedMap = unpannedMap
+      staticDirty = false
+
+      // Check narrow-screen horizontal margin overflow (without altering stored points!)
+      const nextOverflow = computeHorizontalOverflow(
+        rec.history.groups,
+        grp => unpannedMap.get(grp.id) ?? { visible: false, status: 'not_rendered' },
+        hostRect.width,
+      )
+      if (!nextOverflow.hasOverflow && panX !== 0) {
+        panX = 0
+        staticDirty = true
+        staticCanvasSynced = false
+        scheduleRender()
+      }
+      if (
+        nextOverflow.hasOverflow !== lastOverflow.hasOverflow
+        || nextOverflow.rightOverflowPx !== lastOverflow.rightOverflowPx
+        || nextOverflow.leftOverflowPx !== lastOverflow.leftOverflowPx
+      ) {
+        lastOverflow = nextOverflow
+        syncMarginPeekUi()
+      }
+      syncAnchorAlert(ambiguousList, deletedList)
     }
 
-    // Check narrow-screen horizontal margin overflow (without altering stored points!)
-    const nextOverflow = computeHorizontalOverflow(
-      rec.history.groups,
-      grp => unpannedMap.get(grp.id) ?? { visible: false, status: 'not_rendered' },
-      hostRect.width,
-    )
-    if (!nextOverflow.hasOverflow && panX !== 0) {
-      panX = 0
-      scheduleRender()
+    // When idle / scrolling / erasing (no activeStroke), draw straight to the visible canvas with ZERO offscreen copy!
+    if (!activeStroke || !activeStrokeOrigin) {
+      if (staticDirty) {
+        renderCommittedTo(g)
+        staticCanvasSynced = false
+      } else if (staticCanvasSynced && staticCanvas.width === targetW && staticCanvas.height === targetH) {
+        g.setTransform(1, 0, 0, 1, 0, 0)
+        g.clearRect(0, 0, targetW, targetH)
+        g.drawImage(staticCanvas, 0, 0)
+      }
+      return
     }
-    if (
-      nextOverflow.hasOverflow !== lastOverflow.hasOverflow
-      || nextOverflow.rightOverflowPx !== lastOverflow.rightOverflowPx
-      || nextOverflow.leftOverflowPx !== lastOverflow.leftOverflowPx
-    ) {
-      lastOverflow = nextOverflow
-      syncMarginPeekUi()
-    }
-    syncAnchorAlert(ambiguousList, deletedList)
 
-    // Render in-progress live stroke in fixed content-box coordinates (zero mid-stroke tearing!)
-    if (activeStroke && activeStrokeOrigin) {
-      const originX = (box.left - hostRect.left) + panX
-      const originY = box.top - hostRect.top
-      g.save()
-      g.setTransform(dpr, 0, 0, dpr, originX * dpr, originY * dpr)
-      renderStroke(g, activeStroke, dark)
-      g.restore()
+    // Active stroke starting while static layer is dirty: render committed strokes to staticCanvas once, then blit + overlay.
+    if (staticCanvas.width !== targetW || staticCanvas.height !== targetH) {
+      staticCanvas.width = targetW
+      staticCanvas.height = targetH
+      staticDirty = true
     }
+    const sg = staticCanvas.getContext('2d')
+    if (sg) {
+      renderCommittedTo(sg)
+      staticCanvasSynced = true
+      g.setTransform(1, 0, 0, 1, 0, 0)
+      g.clearRect(0, 0, targetW, targetH)
+      g.drawImage(staticCanvas, 0, 0)
+    } else {
+      renderCommittedTo(g)
+      staticCanvasSynced = false
+    }
+
+    const originX = (box.left - hostRect.left) + panX
+    const originY = box.top - hostRect.top
+    g.save()
+    g.setTransform(dpr, 0, 0, dpr, originX * dpr, originY * dpr)
+    renderStroke(g, activeStroke, dark)
+    g.restore()
   }
 
   function scheduleRender() {
@@ -1564,37 +1686,118 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
     }
   }
 
-  function eraseAtEvent(ev) {
+  function buildEraseSession(preHostRect, preBox) {
+    const canReuse = !staticDirty && lastHostRect !== null && lastContentBox !== null
+    const hostRect = preHostRect ?? (canReuse ? lastHostRect : container.getBoundingClientRect())
+    const box = preBox ?? (canReuse ? lastContentBox : getContentBox(contentEl))
+    const entries = []
+    for (let i = 0; i < rec.history.groups.length; i++) {
+      const group = rec.history.groups[i]
+      let proj = null
+      if (canReuse) {
+        const unpanned = lastUnpannedMap.get(group.id)
+        if (unpanned) {
+          proj = panX === 0 ? unpanned : { ...unpanned, tx: unpanned.tx + panX }
+        }
+      }
+      if (!proj) proj = resolveGroupInFrame(group, box, hostRect, panX)
+      if (!proj.visible) continue
+      const gBox = computeProjectedGroupCanvasBBox(group, proj)
+      if (!gBox) continue
+      const scale = Math.max(0.35, Math.min(Math.abs(proj.sx || 1), Math.abs(proj.sy || 1)))
+      const radius = 14 / scale
+      const pad = 16
+      entries.push({
+        groupId: group.id,
+        group,
+        proj,
+        radius,
+        minX: gBox.left - pad,
+        minY: gBox.top - pad,
+        maxX: gBox.right + pad,
+        maxY: gBox.bottom + pad,
+      })
+    }
+    return { hostRect, entries, lastX: null, lastY: null }
+  }
+
+  function eraseAtEvent(ev, preHostRect = null, preBox = null) {
     const events = typeof ev.getCoalescedEvents === 'function' ? ev.getCoalescedEvents() : []
     const list = events && events.length > 0 ? events : [ev]
-    const hostRect = container.getBoundingClientRect()
-    const box = getContentBox(contentEl)
+    if (!eraseSession) {
+      eraseSession = buildEraseSession(preHostRect, preBox)
+    }
+    const session = eraseSession
+    const { hostRect, entries } = session
+    if (entries.length === 0) return
+
     let removed = false
+    const updatedById = new Map()
 
     for (const sample of list) {
       const canvasX = sample.clientX - hostRect.left
       const canvasY = sample.clientY - hostRect.top
-      const nextGroups = []
-      for (const group of rec.history.groups) {
-        const proj = resolveGroupInFrame(group, box, hostRect, panX)
-        if (!proj.visible) {
-          nextGroups.push(group)
+      if (session.lastX !== null) {
+        const dx = canvasX - session.lastX
+        const dy = canvasY - session.lastY
+        if (dx * dx + dy * dy < ERASE_SAMPLE_MIN_DIST_SQ) continue
+      }
+      session.lastX = canvasX
+      session.lastY = canvasY
+
+      for (let i = entries.length - 1; i >= 0; i--) {
+        const entry = entries[i]
+        if (canvasX < entry.minX || canvasX > entry.maxX || canvasY < entry.minY || canvasY > entry.maxY) {
           continue
         }
-        const loc = unprojectPoint(proj, canvasX, canvasY)
-        const radius = 14 / Math.max(0.35, Math.min(Math.abs(proj.sx || 1), Math.abs(proj.sy || 1)))
-        const kept = group.strokes.filter(st => !hitTestStroke(st, loc.x, loc.y, radius))
-        if (kept.length !== group.strokes.length) {
+        const loc = unprojectPoint(entry.proj, canvasX, canvasY)
+        const prevStrokes = entry.group.strokes
+        let kept = null
+        for (let j = 0; j < prevStrokes.length; j++) {
+          const st = prevStrokes[j]
+          if (hitTestStroke(st, loc.x, loc.y, entry.radius)) {
+            if (kept === null) kept = prevStrokes.slice(0, j)
+          } else if (kept !== null) {
+            kept.push(st)
+          }
+        }
+        if (kept !== null) {
           removed = true
           erasedAny = true
-          if (kept.length > 0) nextGroups.push({ ...group, strokes: kept })
-        } else {
-          nextGroups.push(group)
+          if (kept.length > 0) {
+            const nextGroup = { ...entry.group, strokes: kept }
+            entry.group = nextGroup
+            updatedById.set(entry.groupId, nextGroup)
+            const gBox = computeProjectedGroupCanvasBBox(nextGroup, entry.proj)
+            if (gBox) {
+              entry.minX = gBox.left - 16
+              entry.minY = gBox.top - 16
+              entry.maxX = gBox.right + 16
+              entry.maxY = gBox.bottom + 16
+            }
+          } else {
+            updatedById.set(entry.groupId, null)
+            entries.splice(i, 1)
+          }
         }
       }
-      if (removed) rec.history.groups = nextGroups
     }
-    if (removed) scheduleRender()
+
+    if (removed) {
+      const nextGroups = []
+      for (const grp of rec.history.groups) {
+        if (!updatedById.has(grp.id)) {
+          nextGroups.push(grp)
+        } else {
+          const replacement = updatedById.get(grp.id)
+          if (replacement !== null) nextGroups.push(replacement)
+        }
+      }
+      rec.history.groups = nextGroups
+      staticDirty = true
+      staticCanvasSynced = false
+      scheduleRender()
+    }
   }
 
   // ─────────── Hybrid capture-phase pointer routing + pen-proximity canvas shield ───────────
@@ -1713,14 +1916,17 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
         releaseCaptureSafe(activeStrokeId)
         activeStroke = null
         activeStrokeOrigin = null
+        activeStrokeHostRect = null
         activeStrokeId = null
         scheduleRender()
       }
       if (erasingPointerId !== null && activeTouchMap.has(erasingPointerId)) {
         releaseCaptureSafe(erasingPointerId)
         erasingPointerId = null
+        eraseSession = null
         if (preEraseGroups) {
           rec.history.groups = preEraseGroups
+          invalidateStatic()
           scheduleRender()
         }
         preEraseGroups = null
@@ -1746,6 +1952,9 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
     // Intercept pen (always) or mouse/single-touch (when explicit `all` mode enabled)
     resetTouchScrollState()
     stopTouchInertia()
+    // Read layout rects BEFORE mutating `data-shield`/`data-folio-hw-pen-active` to avoid forced sync style recalc
+    const downHostRect = !staticDirty && lastHostRect !== null ? lastHostRect : container.getBoundingClientRect()
+    const downBox = !staticDirty && lastContentBox !== null ? lastContentBox : getContentBox(contentEl)
     setPenShield(true)
     e.preventDefault()
     e.stopPropagation()
@@ -1763,19 +1972,21 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
     if (action === 'erase' || toolState.tool === 'eraser') {
       erasingPointerId = e.pointerId
       erasedAny = false
-      preEraseGroups = cloneGroups(rec.history.groups)
-      eraseAtEvent(e)
+      // Structural sharing: `eraseAtEvent` never mutates strokes/groups in place, so O(1) ref preserves undo + WeakMap caches!
+      preEraseGroups = rec.history.groups
+      eraseSession = buildEraseSession(downHostRect, downBox)
+      eraseAtEvent(e, downHostRect, downBox)
       return
     }
 
-    const box = getContentBox(contentEl)
-    if (!rec.refWidthLocked && countGroupStrokes(rec.history.groups) === 0 && box.width > 200) {
-      rec.refWidth = Math.round(box.width)
+    if (!rec.refWidthLocked && countGroupStrokes(rec.history.groups) === 0 && downBox.width > 200) {
+      rec.refWidth = Math.round(downBox.width)
     }
 
     const tool = toolState.tool === 'highlighter' ? 'highlighter' : 'pen'
     activeStrokeId = e.pointerId
-    activeStrokeOrigin = { left: box.left, top: box.top }
+    activeStrokeOrigin = { left: downBox.left, top: downBox.top }
+    activeStrokeHostRect = downHostRect
     activeStroke = {
       id: makeStrokeId(),
       tool,
@@ -1875,15 +2086,17 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
       suppressClickUntil = Date.now() + 260
       releaseCaptureSafe(e.pointerId)
       erasingPointerId = null
+      eraseSession = null
       if (erasedAny && preEraseGroups && overlayStore.canEdit(docPath)) {
         const after = rec.history.groups
         rec.history.groups = preEraseGroups
         rec.history.commitGroups(after)
         rec.lastEditDomain = 'ink'
-        overlayStore.markDirty(docPath, getContentBox(contentEl).width)
+        overlayStore.markDirty(docPath, (lastContentBox ?? getContentBox(contentEl)).width)
         syncDock()
       } else if (preEraseGroups && !overlayStore.canEdit(docPath)) {
         rec.history.groups = preEraseGroups
+        invalidateStatic()
       }
       preEraseGroups = null
       erasedAny = false
@@ -1901,13 +2114,16 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
 
       const finishedRaw = activeStroke
       const origin = activeStrokeOrigin
+      const downHostRect = activeStrokeHostRect
       activeStroke = null
       activeStrokeOrigin = null
+      activeStrokeHostRect = null
       activeStrokeId = null
 
       if (finishedRaw.points.length > 0 && origin && overlayStore.canEdit(docPath)) {
-        const hostRect = container.getBoundingClientRect()
-        const box = getContentBox(contentEl)
+        const canReuseLayout = !staticDirty && lastHostRect !== null && lastContentBox !== null
+        const hostRect = canReuseLayout ? lastHostRect : (downHostRect ?? container.getBoundingClientRect())
+        const box = canReuseLayout ? lastContentBox : getContentBox(contentEl)
         const viewportStroke = {
           id: finishedRaw.id,
           tool: finishedRaw.tool,
@@ -1926,18 +2142,29 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
           strokeSize: viewportStroke.size,
           visibleBlocks,
           existingGroups: rec.history.groups,
-          getProjection: grp => resolveGroupInFrame(grp, box, hostRect, panX),
+          getProjection: grp => {
+            if (canReuseLayout) {
+              const unpanned = lastUnpannedMap.get(grp.id)
+              if (unpanned) return panX === 0 ? unpanned : { ...unpanned, tx: unpanned.tx + panX }
+            }
+            return resolveGroupInFrame(grp, box, hostRect, panX)
+          },
           contentBox: box,
           hostRect,
           panX,
         })
 
         const localStroke = convertViewportStrokeToGroupLocal(viewportStroke, selected.proj, hostRect)
-        const nextGroups = cloneGroups(rec.history.groups)
+        // Structural sharing: copy only the modified group so every existing stroke keeps its WeakMap Path2D cache!
+        const nextGroups = rec.history.groups.slice()
         if (selected.kind === 'existing') {
-          const target = nextGroups.find(g => g.id === selected.group.id)
-          if (target) target.strokes.push(localStroke)
-          else nextGroups.push({ ...selected.group, strokes: [...selected.group.strokes, localStroke] })
+          const idx = nextGroups.findIndex(g => g.id === selected.group.id)
+          if (idx >= 0) {
+            const target = nextGroups[idx]
+            nextGroups[idx] = { ...target, strokes: [...target.strokes, localStroke] }
+          } else {
+            nextGroups.push({ ...selected.group, strokes: [...selected.group.strokes, localStroke] })
+          }
         } else {
           selected.group.strokes.push(localStroke)
           if (selected.proj.resolvedBlock) {
@@ -1948,6 +2175,7 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
 
         rec.history.commitGroups(nextGroups)
         rec.lastEditDomain = 'ink'
+        invalidateStatic()
         overlayStore.markDirty(docPath, box.width)
         syncDock()
       }
@@ -1972,8 +2200,10 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
     if (erasingPointerId === e.pointerId) {
       releaseCaptureSafe(e.pointerId)
       erasingPointerId = null
+      eraseSession = null
       if (preEraseGroups) {
         rec.history.groups = preEraseGroups
+        invalidateStatic()
         scheduleRender()
       }
       preEraseGroups = null
@@ -1985,6 +2215,7 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
       releaseCaptureSafe(e.pointerId)
       activeStroke = null
       activeStrokeOrigin = null
+      activeStrokeHostRect = null
       activeStrokeId = null
       maybeDropShieldAfterStroke(e.pointerType)
       scheduleRender()
@@ -2160,6 +2391,7 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
     if (change.isExternal) {
       rec.liveAnchors.clear()
       rec.anchorDirty = false
+      invalidateStatic()
       scheduleRender()
       return
     }
@@ -2174,41 +2406,60 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
     if (!change.isUndo && !change.isRedo) {
       rec.lastEditDomain = 'text'
     }
+    invalidateStatic()
     scheduleRender()
   })
 
-  const onScroll = () => scheduleRender()
+  const onScroll = () => {
+    invalidateStatic()
+    scheduleRender()
+  }
   scrollEl.addEventListener('scroll', onScroll, { passive: true })
-  const unsubLayout = overlayCtx.onLayoutChange(() => scheduleRender())
+  const unsubLayout = overlayCtx.onLayoutChange(() => {
+    invalidateStatic()
+    scheduleRender()
+  })
   const unsubDoc = overlayStore.subscribe(docPath, () => {
     syncDock()
+    invalidateStatic()
     scheduleRender()
   })
 
   let mo
   if (typeof MutationObserver !== 'undefined') {
-    mo = new MutationObserver(() => scheduleRender())
+    mo = new MutationObserver(() => {
+      invalidateStatic()
+      scheduleRender()
+    })
     mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
   }
 
   if (typeof document !== 'undefined' && document.fonts?.ready) {
     void document.fonts.ready.then(() => {
-      if (!disposed) scheduleRender()
+      if (!disposed) {
+        invalidateStatic()
+        scheduleRender()
+      }
     })
   }
 
   void overlayStore.ensureLoaded(docPath).then(() => {
     if (!disposed) {
       syncDock()
+      invalidateStatic()
       scheduleRender()
     }
   })
 
   syncDock()
+  invalidateStatic()
   scheduleRender()
 
   return () => {
     disposed = true
+    eraseSession = null
+    staticCanvas.width = 0
+    staticCanvas.height = 0
     delete scrollEl.dataset['folioHwWriting']
     delete scrollEl.dataset['folioHwPenActive']
     delete scrollEl.dataset['folioHwMouseDraw']

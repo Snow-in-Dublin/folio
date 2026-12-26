@@ -21,6 +21,7 @@ import {
   hitTestStroke,
   isDarkTheme,
   makeStrokeId,
+  markStrokeSanitized,
   renderStroke,
   renderStrokes,
   round2,
@@ -38,7 +39,8 @@ import { createSvgIcon } from './toolbar.mjs'
 
 const MIN_BLOCK_HEIGHT = 140
 const MAX_BLOCK_HEIGHT = 900
-const SAVE_DEBOUNCE_MS = 220
+const SAVE_DEBOUNCE_MS = 500
+const ERASE_SAMPLE_MIN_DIST_SQ = 4
 
 function logPluginWarn(phase, error) {
   const msg = error instanceof Error ? error.message : String(error)
@@ -644,7 +646,22 @@ export function mountInlineInkBlock(container, info, deps) {
     banner.hidden = true
   }
 
+  let lastStatusSig = ''
+  const staticCanvas = document.createElement('canvas')
+  let staticDirty = true
+  let lastRenderDpr = 1
+  let lastRenderScale = 1
+  let lastErasePos = null
+
+  function invalidateStatic() {
+    staticDirty = true
+  }
+
   function updateStatusText() {
+    const mode = toolStore.getState().inputMode
+    const sig = `${rec.status}|${rec.paper}|${rec.saving}|${rec.dirty}|${rec.saveError ?? ''}|${rec.history.strokes.length}|${mode}|${activeStroke !== null}`
+    if (sig === lastStatusSig) return
+    lastStatusSig = sig
     const pLabel = PAPER_STYLES.find(p => p.id === rec.paper)?.label ?? '点阵'
     paperBtn.textContent = pLabel
     paperBtn.disabled = !inlineStore.canEdit(rec)
@@ -663,7 +680,7 @@ export function mountInlineInkBlock(container, info, deps) {
     } else if (rec.dirty) {
       statusEl.textContent = '未保存'
     } else {
-      const modeText = toolStore.getState().inputMode === 'pen-only' ? '仅手写笔' : '笔+鼠标'
+      const modeText = mode === 'pen-only' ? '仅手写笔' : '笔+鼠标'
       statusEl.textContent = rec.history.strokes.length > 0 ? `${rec.history.strokes.length} 笔 · ${modeText}` : modeText
     }
     emptyHint.hidden = rec.status !== 'ready' || rec.history.strokes.length > 0 || activeStroke !== null
@@ -676,6 +693,27 @@ export function mountInlineInkBlock(container, info, deps) {
       updateStatusText()
       return
     }
+    const g = canvas.getContext('2d')
+    if (!g) return
+
+    // Fast path during live stroke: blit cached static paper+strokes bitmap and draw ONLY activeStroke!
+    if (
+      !staticDirty
+      && activeStroke
+      && staticCanvas.width > 0
+      && staticCanvas.height > 0
+      && canvas.width === staticCanvas.width
+      && canvas.height === staticCanvas.height
+    ) {
+      const dark = isDarkTheme()
+      g.setTransform(1, 0, 0, 1, 0, 0)
+      g.clearRect(0, 0, canvas.width, canvas.height)
+      g.drawImage(staticCanvas, 0, 0)
+      g.setTransform(lastRenderDpr * lastRenderScale, 0, 0, lastRenderDpr * lastRenderScale, 0, 0)
+      renderStroke(g, activeStroke, dark)
+      return
+    }
+
     const stageRect = stage.getBoundingClientRect()
     const cssW = Math.max(120, Math.round(stageRect.width || rec.logicalWidth))
     const scale = currentScale(cssW)
@@ -690,17 +728,36 @@ export function mountInlineInkBlock(container, info, deps) {
     if (canvas.width !== targetW || canvas.height !== targetH) {
       canvas.width = targetW
       canvas.height = targetH
+      staticDirty = true
     }
-    const g = canvas.getContext('2d')
-    if (!g) return
+    if (staticCanvas.width !== targetW || staticCanvas.height !== targetH) {
+      staticCanvas.width = targetW
+      staticCanvas.height = targetH
+      staticDirty = true
+    }
+    lastRenderDpr = dpr
+    lastRenderScale = scale
     const dark = isDarkTheme()
-    g.setTransform(dpr * scale, 0, 0, dpr * scale, 0, 0)
-    const logicalViewW = cssW / scale
-    const logicalViewH = displayH / scale
-    g.clearRect(0, 0, logicalViewW, logicalViewH)
-    drawPaperBackground(g, logicalViewW, logicalViewH, rec.paper, dark)
-    renderStrokes(g, rec.history.strokes, { dark })
-    if (activeStroke) renderStroke(g, activeStroke, dark)
+
+    if (staticDirty) {
+      const sg = staticCanvas.getContext('2d')
+      if (!sg) return
+      sg.setTransform(dpr * scale, 0, 0, dpr * scale, 0, 0)
+      const logicalViewW = cssW / scale
+      const logicalViewH = displayH / scale
+      sg.clearRect(0, 0, logicalViewW, logicalViewH)
+      drawPaperBackground(sg, logicalViewW, logicalViewH, rec.paper, dark)
+      renderStrokes(sg, rec.history.strokes, { dark })
+      staticDirty = false
+    }
+
+    g.setTransform(1, 0, 0, 1, 0, 0)
+    g.clearRect(0, 0, targetW, targetH)
+    g.drawImage(staticCanvas, 0, 0)
+    if (activeStroke) {
+      g.setTransform(dpr * scale, 0, 0, dpr * scale, 0, 0)
+      renderStroke(g, activeStroke, dark)
+    }
     updateStatusText()
   }
 
@@ -709,9 +766,7 @@ export function mountInlineInkBlock(container, info, deps) {
     rafId = window.requestAnimationFrame(renderNow)
   }
 
-  function localCoords(ev) {
-    const rect = canvas.getBoundingClientRect()
-    const scale = currentScale(rect.width)
+  function localCoordsWithRect(ev, rect, scale) {
     return {
       x: round2((ev.clientX - rect.left) / scale),
       y: round2((ev.clientY - rect.top) / scale),
@@ -723,8 +778,10 @@ export function mountInlineInkBlock(container, info, deps) {
     if (!activeStroke) return
     const events = typeof ev.getCoalescedEvents === 'function' ? ev.getCoalescedEvents() : []
     const list = events && events.length > 0 ? events : [ev]
+    const rect = canvas.getBoundingClientRect()
+    const scale = currentScale(rect.width)
     for (const sample of list) {
-      const pos = localCoords(sample)
+      const pos = localCoordsWithRect(sample, rect, scale)
       const prev = activeStroke.points[activeStroke.points.length - 1] ?? null
       const p = computeSamplePressure(
         {
@@ -746,18 +803,41 @@ export function mountInlineInkBlock(container, info, deps) {
   function eraseAtEvent(ev) {
     const events = typeof ev.getCoalescedEvents === 'function' ? ev.getCoalescedEvents() : []
     const list = events && events.length > 0 ? events : [ev]
+    if (rec.history.strokes.length === 0) return
+    const rect = canvas.getBoundingClientRect()
+    const scale = currentScale(rect.width)
+    const radius = 12 / scale
     let removed = false
+    let strokes = rec.history.strokes
     for (const sample of list) {
-      const pos = localCoords(sample)
-      const radius = 12 / pos.scale
-      const next = rec.history.strokes.filter(st => !hitTestStroke(st, pos.x, pos.y, radius))
-      if (next.length !== rec.history.strokes.length) {
-        rec.history.strokes = next
+      const pos = localCoordsWithRect(sample, rect, scale)
+      if (lastErasePos !== null) {
+        const dx = pos.x - lastErasePos.x
+        const dy = pos.y - lastErasePos.y
+        if (dx * dx + dy * dy < ERASE_SAMPLE_MIN_DIST_SQ) continue
+      }
+      lastErasePos = pos
+      let next = null
+      for (let i = 0; i < strokes.length; i++) {
+        const st = strokes[i]
+        if (hitTestStroke(st, pos.x, pos.y, radius)) {
+          if (next === null) next = strokes.slice(0, i)
+        } else if (next !== null) {
+          next.push(st)
+        }
+      }
+      if (next !== null) {
+        strokes = next
         removed = true
         erasedAny = true
+        if (strokes.length === 0) break
       }
     }
-    if (removed) inlineStore.notify(rec)
+    if (removed) {
+      rec.history.strokes = strokes
+      invalidateStatic()
+      inlineStore.notify(rec)
+    }
   }
 
   // Pointer handling (pressure + tilt + palm rejection + finger scroll forwarding + ready guard)
@@ -835,6 +915,7 @@ export function mountInlineInkBlock(container, info, deps) {
     if (action === 'erase' || toolState.tool === 'eraser') {
       erasingPointerId = e.pointerId
       erasedAny = false
+      lastErasePos = null
       preEraseStrokes = rec.history.strokes
       eraseAtEvent(e)
       return
@@ -885,14 +966,17 @@ export function mountInlineInkBlock(container, info, deps) {
     }
     if (erasingPointerId === e.pointerId) {
       erasingPointerId = null
+      lastErasePos = null
       if (erasedAny && preEraseStrokes && inlineStore.canEdit(rec)) {
         const after = rec.history.strokes
         rec.history.strokes = preEraseStrokes
         rec.history.commit(after)
+        invalidateStatic()
         inlineStore.markDirty(rec)
         controller.syncDock()
       } else if (preEraseStrokes && !inlineStore.canEdit(rec)) {
         rec.history.strokes = preEraseStrokes
+        invalidateStatic()
         inlineStore.notify(rec)
       }
       preEraseStrokes = null
@@ -900,18 +984,19 @@ export function mountInlineInkBlock(container, info, deps) {
       return
     }
     if (activeStroke && activeStrokeId === e.pointerId) {
-      const finished = {
+      const finished = markStrokeSanitized({
         id: activeStroke.id,
         tool: activeStroke.tool,
         colorId: activeStroke.colorId,
         size: activeStroke.size,
         points: activeStroke.points.map(({ t: _t, ...pt }) => pt),
         bbox: computeStrokeBBox(activeStroke.points, activeStroke.size),
-      }
+      })
       activeStroke = null
       activeStrokeId = null
       if (finished.points.length > 0 && inlineStore.canEdit(rec)) {
         rec.history.commit([...rec.history.strokes, finished])
+        invalidateStatic()
         inlineStore.markDirty(rec)
         controller.syncDock()
       }
@@ -932,8 +1017,10 @@ export function mountInlineInkBlock(container, info, deps) {
     }
     if (erasingPointerId === e.pointerId) {
       erasingPointerId = null
+      lastErasePos = null
       if (preEraseStrokes) {
         rec.history.strokes = preEraseStrokes
+        invalidateStatic()
         inlineStore.notify(rec)
       }
       preEraseStrokes = null
@@ -1005,23 +1092,30 @@ export function mountInlineInkBlock(container, info, deps) {
 
   let ro
   if (typeof ResizeObserver !== 'undefined') {
-    ro = new ResizeObserver(() => scheduleRender())
+    ro = new ResizeObserver(() => {
+      invalidateStatic()
+      scheduleRender()
+    })
     ro.observe(stage)
   }
   let mo
   if (typeof MutationObserver !== 'undefined') {
-    mo = new MutationObserver(() => scheduleRender())
+    mo = new MutationObserver(() => {
+      invalidateStatic()
+      scheduleRender()
+    })
     mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
   }
   const unsubTools = toolStore.subscribe(() => {
     updateStatusText()
-    scheduleRender()
   })
 
   let resourcesReleased = false
   function releaseResources() {
     if (resourcesReleased) return
     resourcesReleased = true
+    staticCanvas.width = 0
+    staticCanvas.height = 0
     if (rafId !== null) {
       window.cancelAnimationFrame(rafId)
       rafId = null
@@ -1044,6 +1138,7 @@ export function mountInlineInkBlock(container, info, deps) {
       renderFallbackImage(container, info)
       return
     }
+    invalidateStatic()
     scheduleRender()
     controller.syncDock()
   })

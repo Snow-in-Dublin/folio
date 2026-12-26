@@ -42,9 +42,10 @@
   touch-action: none;
 }
 
-/* While pen is in proximity or in explicit all-input draw mode, suppress text I-beam cursor & selection on body text. */
+/* While pen is in proximity or in explicit all-input draw mode, suppress text I-beam cursor & selection on body text.
+   Note: during pen proximity `<canvas data-shield="true">` already intercepts pointer hit-testing over body text,
+   so avoid a universal `[data-folio-hw-pen-active='true'] *` selector that would trigger full-document style recalc on every stroke. */
 [data-folio-hw-pen-active='true'],
-[data-folio-hw-pen-active='true'] *,
 [data-folio-hw-mouse-draw='true'],
 [data-folio-hw-mouse-draw='true'] * {
   cursor: crosshair !important;

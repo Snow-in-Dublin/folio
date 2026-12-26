@@ -9,10 +9,12 @@
 import {
   clamp,
   computeStrokeBBox,
+  getCachedStrokeSvgPath,
+  isStrokeSanitized,
+  markStrokeSanitized,
   resolveStrokeColor,
   resolveStrokeOpacity,
   round2,
-  strokeToSvgPath,
 } from './ink-engine.mjs'
 
 export const INK_FORMAT_VERSION = 1
@@ -71,7 +73,7 @@ function validateAndSanitizeStrokes(raw) {
     if (typeof item.opacity === 'number' && Number.isFinite(item.opacity)) {
       stroke.opacity = round2(clamp(item.opacity, 0.05, 1))
     }
-    out.push(stroke)
+    out.push(markStrokeSanitized(stroke))
   }
   return { ok: true, strokes: out }
 }
@@ -108,7 +110,7 @@ export function sanitizeStrokes(raw) {
     if (typeof item.opacity === 'number' && Number.isFinite(item.opacity)) {
       stroke.opacity = round2(clamp(item.opacity, 0.05, 1))
     }
-    out.push(stroke)
+    out.push(markStrokeSanitized(stroke))
   }
   return out
 }
@@ -147,6 +149,26 @@ function paperPatternMarkup(paper, width, height) {
   return ''
 }
 
+/** Fast serializer for already-sanitized strokes (avoids allocating new point arrays on every auto-save). */
+function toSerializableStroke(item) {
+  if (!item || typeof item !== 'object' || !Array.isArray(item.points) || item.points.length === 0) return null
+  if (isStrokeSanitized(item)) {
+    const out = {
+      id: item.id,
+      tool: item.tool,
+      colorId: item.colorId,
+      size: item.size,
+      points: item.points,
+    }
+    if (typeof item.opacity === 'number' && Number.isFinite(item.opacity)) out.opacity = item.opacity
+    return out
+  }
+  const clean = sanitizeStrokes([item])[0]
+  if (!clean) return null
+  const { bbox: _bbox, ...rest } = clean
+  return rest
+}
+
 /**
  * Encodes an inline handwriting block as standalone SVG 1.1 with embedded pressure JSON metadata.
  */
@@ -154,7 +176,23 @@ export function encodeInkBlockSvg(doc) {
   const width = Math.max(240, Math.round(Number(doc?.width) || DEFAULT_BLOCK_WIDTH))
   const height = Math.max(120, Math.round(Number(doc?.height) || DEFAULT_BLOCK_HEIGHT))
   const paper = ['dot', 'grid', 'ruled', 'blank'].includes(doc?.paper) ? doc.paper : 'dot'
-  const strokes = sanitizeStrokes(doc?.strokes ?? [])
+  const rawStrokes = Array.isArray(doc?.strokes) ? doc.strokes : []
+  const serializedStrokes = []
+  const paths = []
+
+  for (const raw of rawStrokes) {
+    const clean = isStrokeSanitized(raw) ? raw : sanitizeStrokes([raw])[0]
+    if (!clean) continue
+    const serialized = toSerializableStroke(clean)
+    if (!serialized) continue
+    serializedStrokes.push(serialized)
+    const d = getCachedStrokeSvgPath(clean)
+    if (!d) continue
+    const fill = resolveStrokeColor(clean.colorId, clean.tool, false)
+    const opacity = resolveStrokeOpacity(clean, false)
+    const opAttr = opacity < 0.999 ? ` fill-opacity="${round2(opacity)}"` : ''
+    paths.push(`    <path d="${d}" fill="${fill}"${opAttr}/>`)
+  }
 
   const payload = {
     v: INK_FORMAT_VERSION,
@@ -162,17 +200,7 @@ export function encodeInkBlockSvg(doc) {
     width,
     height,
     paper,
-    strokes: strokes.map(({ bbox: _bbox, ...rest }) => rest),
-  }
-
-  const paths = []
-  for (const stroke of strokes) {
-    const d = strokeToSvgPath(stroke)
-    if (!d) continue
-    const fill = resolveStrokeColor(stroke.colorId, stroke.tool, false)
-    const opacity = resolveStrokeOpacity(stroke, false)
-    const opAttr = opacity < 0.999 ? ` fill-opacity="${round2(opacity)}"` : ''
-    paths.push(`    <path d="${d}" fill="${fill}"${opAttr}/>`)
+    strokes: serializedStrokes,
   }
 
   const bg = paperPatternMarkup(paper, width, height)
@@ -411,7 +439,11 @@ export function encodeOverlayJson(doc) {
       if (!g || !Array.isArray(g.strokes) || g.strokes.length === 0) continue
       const anchor = validateAndSanitizeAnchor(g.anchor)
       if (!anchor) continue
-      const strokes = sanitizeStrokes(g.strokes).map(({ bbox: _bbox, ...rest }) => rest)
+      const strokes = []
+      for (const st of g.strokes) {
+        const ser = toSerializableStroke(st)
+        if (ser) strokes.push(ser)
+      }
       if (strokes.length === 0) continue
       const refBounds = sanitizeRect(g.referenceBounds) ?? { x: 0, y: 0, width: refWidth, height: 100 }
       const entry = {

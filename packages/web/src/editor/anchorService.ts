@@ -392,35 +392,47 @@ interface PreviewTaggedEl {
   readonly isImage: boolean
 }
 
-function collectPreviewTaggedElements(paperEl: HTMLElement): PreviewTaggedEl[] {
+interface PreviewTaggedIndex {
+  readonly list: readonly PreviewTaggedEl[]
+  readonly exactByRange: ReadonlyMap<string, readonly PreviewTaggedEl[]>
+}
+
+function collectPreviewTaggedIndex(paperEl: HTMLElement): PreviewTaggedIndex {
   const nodes = paperEl.querySelectorAll('[data-folio-src-from][data-folio-src-to]')
-  const out: PreviewTaggedEl[] = []
+  const list: PreviewTaggedEl[] = []
+  const exactByRange = new Map<string, PreviewTaggedEl[]>()
   for (const el of nodes) {
     const from = Number(el.getAttribute('data-folio-src-from'))
     const to = Number(el.getAttribute('data-folio-src-to'))
     if (!Number.isFinite(from) || !Number.isFinite(to)) continue
-    out.push({
+    const item: PreviewTaggedEl = {
       el,
       from,
       to,
       isMath: el.getAttribute('role') === 'math' || el.hasAttribute('data-math') || el.classList.contains('cm-math'),
       isImage: el.tagName === 'IMG',
-    })
+    }
+    list.push(item)
+    const key = `${from}:${to}`
+    const bucket = exactByRange.get(key)
+    if (bucket !== undefined) bucket.push(item)
+    else exactByRange.set(key, [item])
   }
-  return out
+  return { list, exactByRange }
 }
 
 function matchPreviewElement(
-  tagged: readonly PreviewTaggedEl[],
+  index: PreviewTaggedIndex,
   block: PluginDocumentBlock,
 ): Element | null {
   const wantMath = block.blockType === 'math-block'
   const wantImg = block.blockType === 'image'
 
-  // 1. Exact range match with type preference
+  // 1. O(1) exact range match with type preference
   let exactAny: Element | null = null
-  for (const item of tagged) {
-    if (item.from === block.from && item.to === block.to) {
+  const exactBucket = index.exactByRange.get(`${block.from}:${block.to}`)
+  if (exactBucket !== undefined) {
+    for (const item of exactBucket) {
       if ((wantMath && item.isMath) || (wantImg && item.isImage)) return item.el
       if (!wantMath && !wantImg && !item.isMath && !item.isImage) return item.el
       if (exactAny === null) exactAny = item.el
@@ -441,7 +453,7 @@ function matchPreviewElement(
   // 2. Closest overlapping element (handles slight whitespace/fence offset differences in remark)
   let best: PreviewTaggedEl | null = null
   let bestScore = Infinity
-  for (const item of tagged) {
+  for (const item of index.list) {
     const overlap = Math.min(item.to, block.to) - Math.max(item.from, block.from)
     if (overlap <= 0) continue
     if (wantMath && !item.isMath && item.el.querySelector('[role="math"], .cm-math') === null) continue
@@ -468,6 +480,8 @@ function matchPreviewElement(
 
 /**
  * Generic document anchor service backed by rendered `MarkdownPreview` DOM with source offset tags.
+ * Caches parsed blocks and DOM tag index until document text or layout changes so frame renders & erasing
+ * never repeat `querySelectorAll` per group.
  */
 export function createPreviewAnchorService(options: {
   readonly getText: () => string
@@ -477,6 +491,12 @@ export function createPreviewAnchorService(options: {
   let cachedRaw: string | null = null
   let cachedNorm = ''
   let cachedBlocks: readonly PluginDocumentBlock[] = []
+  let cachedTaggedPaper: HTMLElement | null = null
+  let cachedTaggedIndex: PreviewTaggedIndex | null = null
+
+  const invalidateTaggedIndex = (): void => {
+    cachedTaggedIndex = null
+  }
 
   const getCached = (): { text: string; blocks: readonly PluginDocumentBlock[]; paperEl: HTMLElement | null } => {
     const raw = options.getText()
@@ -484,8 +504,22 @@ export function createPreviewAnchorService(options: {
       cachedRaw = raw
       cachedNorm = normalizeDocText(raw)
       cachedBlocks = indexMarkdownBlocks(cachedNorm)
+      cachedTaggedIndex = null
     }
     return { text: cachedNorm, blocks: cachedBlocks, paperEl: options.getPaperEl() }
+  }
+
+  const getTaggedIndex = (paperEl: HTMLElement): PreviewTaggedIndex => {
+    if (
+      cachedTaggedIndex !== null
+      && cachedTaggedPaper === paperEl
+      && (cachedTaggedIndex.list.length === 0 || cachedTaggedIndex.list[0]!.el.isConnected)
+    ) {
+      return cachedTaggedIndex
+    }
+    cachedTaggedPaper = paperEl
+    cachedTaggedIndex = collectPreviewTaggedIndex(paperEl)
+    return cachedTaggedIndex
   }
 
   const getBlocks = (): readonly PluginDocumentBlock[] => getCached().blocks
@@ -493,12 +527,18 @@ export function createPreviewAnchorService(options: {
   const getVisibleBlocks = (): readonly PluginDocumentHit[] => {
     const { blocks, paperEl } = getCached()
     if (paperEl === null) return []
-    const tagged = collectPreviewTaggedElements(paperEl)
+    const tagged = getTaggedIndex(paperEl)
+    const viewportH = typeof window !== 'undefined' ? window.innerHeight : 1200
     const hits: PluginDocumentHit[] = []
     for (const block of blocks) {
       if (block.blockType === 'frontmatter') continue
       const el = matchPreviewElement(tagged, block)
       if (el === null) continue
+      // Skip elements far outside the visible viewport before creating KaTeX Range measurements
+      const quickRect = el.getBoundingClientRect()
+      if ((quickRect.width <= 0 && quickRect.height <= 0) || quickRect.bottom < -160 || quickRect.top > viewportH + 160) {
+        continue
+      }
       const measured = measureTightElementRects(el, block.blockType)
       if (measured !== null) {
         hits.push({ block, rect: measured.rect, contentRect: measured.contentRect })
@@ -570,7 +610,7 @@ export function createPreviewAnchorService(options: {
     const matched = resolveAnchorInBlocks(anchor, blocks, text, resolveOpts)
     if (matched.status === 'deleted') return { status: 'deleted' }
     if (matched.status === 'ambiguous') return { status: 'ambiguous', candidates: matched.candidates }
-    const tagged = collectPreviewTaggedElements(paperEl)
+    const tagged = getTaggedIndex(paperEl)
     const el = matchPreviewElement(tagged, matched.block)
     if (el === null) return { status: 'not_rendered', block: matched.block }
     const measured = measureTightElementRects(el, matched.block.blockType)
@@ -586,7 +626,7 @@ export function createPreviewAnchorService(options: {
   const getRects = (range: PluginSourceRange): readonly PluginDocumentRect[] => {
     const { blocks, paperEl } = getCached()
     if (paperEl === null) return []
-    const tagged = collectPreviewTaggedElements(paperEl)
+    const tagged = getTaggedIndex(paperEl)
     const block = blocks.find(b => b.from <= range.from && b.to >= range.to) ?? getBlockAt(range.from)
     if (block === null) return []
     const el = matchPreviewElement(tagged, block)
@@ -603,7 +643,11 @@ export function createPreviewAnchorService(options: {
     resolve,
     getRects,
     getBlockAt,
-    onLayoutChange: options.subscribeLayoutChange,
+    onLayoutChange: listener =>
+      options.subscribeLayoutChange(() => {
+        invalidateTaggedIndex()
+        listener()
+      }),
     onDocumentChange: () => () => undefined,
   }
 }

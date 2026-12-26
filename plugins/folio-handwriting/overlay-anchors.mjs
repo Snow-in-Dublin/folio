@@ -6,7 +6,7 @@
  * so coordinates stay strictly consistent across Edit, Preview, narrow/wide viewports, and reloads.
  */
 
-import { clamp, computeStrokeBBox, round2 } from './ink-engine.mjs'
+import { clamp, computeStrokeBBox, markStrokeSanitized, round2 } from './ink-engine.mjs'
 
 export function makeGroupId() {
   return `g-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`
@@ -30,6 +30,17 @@ export function cloneAnchor(anchor) {
     }
   }
   return next
+}
+
+/** Shallow structural clone preserving immutable stroke references so `WeakMap` path caches stay warm. */
+export function shallowCloneGroups(groups) {
+  return groups.map(g => ({
+    ...g,
+    anchor: cloneAnchor(g.anchor),
+    referenceBounds: g.referenceBounds ? { ...g.referenceBounds } : undefined,
+    fallbackOrigin: g.fallbackOrigin ? { ...g.fallbackOrigin } : undefined,
+    strokes: Array.isArray(g.strokes) ? g.strokes.slice() : [],
+  }))
 }
 
 export function cloneGroups(groups) {
@@ -68,7 +79,7 @@ export class GroupHistory {
   constructor(initialGroups = []) {
     this.undoStack = []
     this.redoStack = []
-    this.groups = cloneGroups(initialGroups)
+    this.groups = shallowCloneGroups(initialGroups)
   }
 
   get strokes() {
@@ -109,7 +120,7 @@ export class GroupHistory {
   resetGroups(groups) {
     this.undoStack = []
     this.redoStack = []
-    this.groups = cloneGroups(groups)
+    this.groups = shallowCloneGroups(groups)
   }
 
   reset(strokes) {
@@ -723,14 +734,14 @@ export function convertViewportStrokeToGroupLocal(viewportStroke, proj, hostRect
   })
   const avgScale = (Math.abs(proj.sx || 1) + Math.abs(proj.sy || 1)) / 2
   const localSize = round2(clamp(viewportStroke.size / Math.max(0.25, avgScale), 0.8, 64))
-  return {
+  return markStrokeSanitized({
     id: viewportStroke.id,
     tool: viewportStroke.tool,
     colorId: viewportStroke.colorId,
     size: localSize,
     points: localPoints,
     bbox: computeStrokeBBox(localPoints, localSize),
-  }
+  })
 }
 
 // ───────────────────────── Live transaction mapping ─────────────────────────
