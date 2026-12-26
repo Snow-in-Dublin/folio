@@ -14,6 +14,7 @@ import { registerDefaultBookReaders } from './reader/registerDefaults.ts'
 import { allTabs } from './state/editorGroups.ts'
 import { splitGeometry } from './state/layout.ts'
 import { SettingsModal } from './settings/SettingsModal.tsx'
+import { BackgroundTasksPopover } from './library/BackgroundTasksPopover.tsx'
 import { EditorArea } from './shell/EditorArea.tsx'
 import { SidePanel } from './shell/SidePanel.tsx'
 import { StatusBar } from './shell/StatusBar.tsx'
@@ -290,6 +291,7 @@ function Shell() {
         </div>
       </div>
       <StatusBar />
+      {!unbound && <BackgroundTasksPopover />}
       <SettingsModal open={settingsOpen} onClose={closeSettings} />
         {paletteMode !== null && (
           <CommandPalette

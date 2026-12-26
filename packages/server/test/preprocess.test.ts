@@ -131,7 +131,12 @@ describe('preprocess gateway', () => {
     expect(again?.runId).toBeTruthy()
     expect(again?.runId).not.toBe(previousRun)
     expect(again?.runStartedAt === undefined || previousStarted === undefined || again.runStartedAt > previousStarted).toBe(true)
-    const forced = await next.call('preprocess/start', { materialId: id, mode: 'restart' }, 20_000)
+    const currentMeta = await next.call('materials/get', { id })
+    const forced = await next.call(
+      'preprocess/start',
+      { materialId: id, mode: 'restart', expectedTranscriptRevision: currentMeta.transcriptRevision },
+      20_000,
+    )
     expect(['queued', 'running', 'done']).toContain(forced.status.phase)
     const cancelled = await next.call('preprocess/cancel', { materialId: id })
     expect(['cancelled', 'done', 'queued', 'running']).toContain(cancelled.status.phase)

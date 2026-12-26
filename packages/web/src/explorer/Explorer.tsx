@@ -24,7 +24,7 @@ import { namesIn, visibleRows } from './treeModel.ts'
 import type { TreeRow } from './treeModel.ts'
 import { useFileTree } from './useFileTree.ts'
 import { FolderDialog } from '../workspace/FolderDialog.tsx'
-import { switchWorkspace } from '../workspace/switchWorkspace.ts'
+import { createPreprocessSwitchHooks, switchWorkspace } from '../workspace/switchWorkspace.ts'
 import { TrashModal } from '../workspace/TrashModal.tsx'
 import { TrustDialog } from '../workspace/TrustDialog.tsx'
 import { WorkspaceMenu } from '../workspace/WorkspaceMenu.tsx'
@@ -263,6 +263,8 @@ export function Explorer() {
       docs,
       confirm,
       saveTab,
+      ...createPreprocessSwitchHooks({ client, media: app.media, toast }),
+      beforeOpenFlush: () => app.pluginHost.flushSaveParticipants('workspace-switch'),
       onBeforeOpen: (discarded, sStamp, targetPath) => markPlannedDiscard(discarded, sStamp, targetPath),
       onOpenFailed: sStamp => clearPlannedDiscard(sStamp),
       onAfterOpen: () => {

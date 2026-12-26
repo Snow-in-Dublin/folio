@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { GatewayClient } from '../src/gateway/client.ts'
 import { setMessages } from '../src/i18n/index.ts'
 import { zhCN } from '../src/i18n/zh-CN.ts'
-import { removeMaterial, staleAction, staleCopy } from '../src/library/materialActions.ts'
+import { removeMaterial, resolveRestartTranscriptRevision, staleAction, staleCopy } from '../src/library/materialActions.ts'
 import { readableArtifactsOf } from '../src/library/TaskCard.tsx'
 import { t } from '../src/i18n/index.ts'
 import { testMedia } from './media-fixture.ts'
@@ -135,5 +135,40 @@ describe('stale source', () => {
         aiAvailable: true,
       }),
     ).toEqual({ transcript: true, outline: false })
+  })
+
+  it('U2 client guard: retries reading transcriptRevision on transient failure and blocks unversioned restart when unavailable', async () => {
+    // Attempt 1 fails, Attempt 2 returns fresh revision -> succeeds with fresh revision!
+    let attempts = 0
+    const retryClient = {
+      request: vi.fn(async () => {
+        attempts += 1
+        if (attempts === 1) throw new Error('temporary network blip')
+        return { transcriptRevision: 'rev-fresh-2' }
+      }),
+    } as unknown as Pick<GatewayClient, 'request'>
+    const okRetry = await resolveRestartTranscriptRevision(retryClient, 'clip', 'rev-old-cache')
+    expect(okRetry.revision).toBe('rev-fresh-2')
+    expect(attempts).toBe(2)
+
+    // Both attempts fail AND no cached revision -> returns undefined + error (never submits unversioned restart!).
+    let failAttempts = 0
+    const brokenClient = {
+      request: vi.fn(async () => {
+        failAttempts += 1
+        throw new Error('metadata unavailable')
+      }),
+    } as unknown as Pick<GatewayClient, 'request'>
+    const blocked = await resolveRestartTranscriptRevision(brokenClient, 'clip', undefined)
+    expect(blocked.revision).toBeUndefined()
+    expect(blocked.error).toBeInstanceOf(Error)
+    expect(failAttempts).toBe(2)
+
+    // Both attempts omit revision AND cached revision is empty -> still returns undefined!
+    const emptyClient = {
+      request: vi.fn(async () => ({})),
+    } as unknown as Pick<GatewayClient, 'request'>
+    const emptyRes = await resolveRestartTranscriptRevision(emptyClient, 'clip', '   ')
+    expect(emptyRes.revision).toBeUndefined()
   })
 })

@@ -22,6 +22,7 @@ export interface MountWorkspaceOptions {
   readonly preprocess: PreprocessService
   readonly reader: ReaderStateStore
   readonly onPreprocessEvent: (status: Parameters<Parameters<PreprocessService['onEvent']>[0]>[0]) => void
+  readonly onPreprocessQueueEvent?: (queue: Parameters<Parameters<PreprocessService['onQueueEvent']>[0]>[0]) => void
   readonly onTranscriptChanged: (id: string, revision: string) => void
   readonly log?: (message: string) => void
 }
@@ -88,6 +89,7 @@ export class HostRuntime {
       preprocess: options.preprocess,
       reader: options.reader,
       onPreprocessEvent: options.onPreprocessEvent,
+      ...(options.onPreprocessQueueEvent === undefined ? {} : { onPreprocessQueueEvent: options.onPreprocessQueueEvent }),
       onTranscriptChanged: options.onTranscriptChanged,
       log: options.log ?? (() => undefined),
       onEffectDelta: delta => {

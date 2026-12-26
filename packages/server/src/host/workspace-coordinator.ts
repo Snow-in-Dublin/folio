@@ -12,6 +12,7 @@ import type { ReaderStateStore } from '../mcp/reader-state.ts'
 import { CommitBarrier, HostRuntime, type WorkspaceScopeHandle } from './index.ts'
 import { MaterialStore } from '../media/materials.ts'
 import { createPreprocessService, type PreprocessService } from '../media/preprocess.ts'
+import { PreprocessQueueStore } from '../media/preprocess-queue-store.ts'
 import { AnnotationStore } from '../workspace/annotations.ts'
 import { CollectionStore } from '../workspace/collections.ts'
 import { Workspace, WorkspaceError } from '../workspace/workspace.ts'
@@ -43,6 +44,7 @@ export interface CoordinatorOptions {
   learning?: LearningPort
   registry: WorkspaceRegistry
   stateStore?: WorkspaceStateStore
+  preprocessQueueStore?: PreprocessQueueStore
   trustInitialWorkspace?: boolean
   onRebind?: (binding: WorkspaceBinding) => void
   log?: (message: string) => void
@@ -85,6 +87,7 @@ export class WorkspaceCoordinator {
   readonly #settings: SettingsStore | undefined
   readonly #registry: WorkspaceRegistry
   readonly #stateStore: WorkspaceStateStore
+  readonly #preprocessQueueStore: PreprocessQueueStore
   readonly #onRebind: ((binding: WorkspaceBinding) => void) | undefined
   #switchQueue: Promise<unknown> = Promise.resolve()
   #preprocessClosed: Promise<void> = Promise.resolve()
@@ -110,13 +113,20 @@ export class WorkspaceCoordinator {
     this.#settings = options.settings
     this.#registry = options.registry
     this.#stateStore = options.stateStore ?? new WorkspaceStateStore()
+    this.#preprocessQueueStore = options.preprocessQueueStore ?? new PreprocessQueueStore()
     this.#onRebind = options.onRebind
+    const initialTrusted = options.trustInitialWorkspace !== false
+    const initialWorkspaceId = workspaceIdForRoot(options.workspace.root)
+    this.#stamp = { workspaceId: initialWorkspaceId, workspaceEpoch: 1, backendInstanceId }
     const materials = options.materials ?? new MaterialStore(options.workspace)
     const getAsrConfig = async () => options.settings?.readAsrConfig()
     const preprocess = options.preprocess ?? createPreprocessService({
       workspace: options.workspace,
+      workspaceId: initialWorkspaceId,
       materials,
       backend: options.backend,
+      queueStore: this.#preprocessQueueStore,
+      trusted: initialTrusted,
       getAsrConfig,
       ...(options.learning === undefined ? {} : { learning: options.learning }),
       ...(options.log === undefined ? {} : { log: options.log }),
@@ -127,20 +137,26 @@ export class WorkspaceCoordinator {
       preprocess,
       annotations: new AnnotationStore(options.workspace.root),
       collections: new CollectionStore(options.workspace.root),
-      trusted: options.trustInitialWorkspace !== false,
+      trusted: initialTrusted,
     }
-    this.#stamp = { workspaceId: workspaceIdForRoot(options.workspace.root), workspaceEpoch: 1, backendInstanceId }
     if (!this.#binding.trusted) this.#settings?.rebind(options.workspace, false)
-    this.#scopeHandle = this.#mountScope(options.workspace, materials, preprocess)
+    this.#scopeHandle = this.#mountScope(options.workspace, materials, preprocess, this.#stamp)
   }
 
-  #mountScope(workspace: Workspace, materials: MaterialStore, preprocess: PreprocessService): WorkspaceScopeHandle {
+  #mountScope(workspace: Workspace, materials: MaterialStore, preprocess: PreprocessService, stamp: WorkspaceStamp): WorkspaceScopeHandle {
     return this.#host.mountWorkspaceScope({
       workspace,
       materials,
       preprocess,
       reader: this.#reader,
-      onPreprocessEvent: status => this.#events.broadcast({ type: 'preprocess/progress', status }),
+      onPreprocessEvent: status => this.#events.broadcast({ type: 'preprocess/progress', ...stamp, status }),
+      onPreprocessQueueEvent: queue => this.#events.broadcast({
+        type: 'preprocess/queue/changed',
+        ...stamp,
+        revision: queue.revision,
+        ...(queue.eventSeq === undefined ? {} : { eventSeq: queue.eventSeq }),
+        queue,
+      }),
       onTranscriptChanged: (id, revision) => this.#events.broadcast({ type: 'materials/transcriptChanged', id, revision }),
       log: this.#log,
     })
@@ -244,10 +260,14 @@ export class WorkspaceCoordinator {
         const nextWorkspace = await Workspace.open(real)
         if (nextWorkspace.root !== real) throw new WorkspaceSwitchError('invalid_path', OPEN_ERRORS.invalid)
         const nextMaterials = MaterialStore.for(nextWorkspace)
+        const nextStamp: WorkspaceStamp = { workspaceId, workspaceEpoch: 1, backendInstanceId }
         const nextPreprocess = createPreprocessService({
           workspace: nextWorkspace,
+          workspaceId,
           materials: nextMaterials,
           backend: this.#backend,
+          queueStore: this.#preprocessQueueStore,
+          trusted,
           getAsrConfig: async () => this.#settings?.readAsrConfig(),
           ...(this.#learning === undefined ? {} : { learning: this.#learning }),
           log: this.#log,
@@ -255,7 +275,8 @@ export class WorkspaceCoordinator {
         this.#events.beforeSwitch()
         previousScope = this.#scopeHandle
         previousScope.detachSync()
-        this.#scopeHandle = this.#mountScope(nextWorkspace, nextMaterials, nextPreprocess)
+        this.#stamp = nextStamp
+        this.#scopeHandle = this.#mountScope(nextWorkspace, nextMaterials, nextPreprocess, nextStamp)
         this.#binding = {
           workspace: nextWorkspace,
           materials: nextMaterials,
@@ -264,7 +285,6 @@ export class WorkspaceCoordinator {
           collections: new CollectionStore(nextWorkspace.root),
           trusted,
         }
-        this.#stamp = { workspaceId, workspaceEpoch: 1, backendInstanceId }
         this.#settings?.rebind(nextWorkspace, trusted)
         this.#backend.setCwd(real)
         try {
@@ -323,10 +343,14 @@ export class WorkspaceCoordinator {
       const nextWorkspace = await Workspace.open(real)
       if (nextWorkspace.root !== real) throw new WorkspaceSwitchError('invalid_path', OPEN_ERRORS.invalid)
       const nextMaterials = MaterialStore.for(nextWorkspace)
+      const nextStamp: WorkspaceStamp = { workspaceId, workspaceEpoch, backendInstanceId }
       const nextPreprocess = createPreprocessService({
         workspace: nextWorkspace,
+        workspaceId,
         materials: nextMaterials,
         backend: this.#backend,
+        queueStore: this.#preprocessQueueStore,
+        trusted,
         getAsrConfig: async () => this.#settings?.readAsrConfig(),
         ...(this.#learning === undefined ? {} : { learning: this.#learning }),
         log: this.#log,
@@ -335,7 +359,8 @@ export class WorkspaceCoordinator {
       previousScope = this.#scopeHandle
       // Dispose the old Cordis ForkScope synchronously so watcher, listeners, timers and reader bindings clear before binding the next workspace.
       previousScope.detachSync()
-      this.#scopeHandle = this.#mountScope(nextWorkspace, nextMaterials, nextPreprocess)
+      this.#stamp = nextStamp
+      this.#scopeHandle = this.#mountScope(nextWorkspace, nextMaterials, nextPreprocess, nextStamp)
       this.#binding = {
         workspace: nextWorkspace,
         materials: nextMaterials,
@@ -344,7 +369,6 @@ export class WorkspaceCoordinator {
         collections: new CollectionStore(nextWorkspace.root),
         trusted,
       }
-      this.#stamp = { workspaceId, workspaceEpoch, backendInstanceId }
       this.#settings?.rebind(nextWorkspace, trusted)
       this.#backend.setCwd(real)
       try {
@@ -385,6 +409,7 @@ export class WorkspaceCoordinator {
     if (trusted === this.#binding.trusted) return { path: root, trust: trusted ? 'trusted' : 'untrusted' }
     this.#binding = { ...this.#binding, trusted }
     this.#settings?.rebind(this.workspace, trusted)
+    await this.#binding.preprocess.setTrusted(trusted)
     await this.#applyBackendTrust(trusted)
     this.#events.changed()
     return { path: root, trust: trusted ? 'trusted' : 'untrusted' }

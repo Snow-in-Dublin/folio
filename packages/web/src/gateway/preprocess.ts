@@ -1,16 +1,43 @@
 /**
- * Typed access to the `preprocess/*` contract appended at the end of `gateway.ts`.
- * Those methods are not in `GatewayMethod` yet (the server branch merges them), so the
- * web client sends them through this wrapper instead of the generated union.
+ * Typed access to the `preprocess/*` contract from `@folio/server/gateway`.
  */
 import type {
+  GatewayParams,
+  GatewayResult,
+  PreprocessBatchItemDisposition,
+  PreprocessBatchReasonCode,
+  PreprocessBatchReceiptItem,
+  PreprocessBatchView,
+  PreprocessConfirmationKind,
+  PreprocessConfirmationTarget,
   PreprocessPreset,
   PreprocessProgressMessage,
+  PreprocessQueueChangedMessage,
+  PreprocessQueueItemState,
+  PreprocessQueueItemView,
+  PreprocessQueueMode,
+  PreprocessQueueSnapshot,
   PreprocessResults,
   PreprocessStatus,
 } from '@folio/server/gateway'
 import type { GatewayClient } from './client.ts'
-export type { PreprocessPreset, PreprocessProgressMessage, PreprocessStatus }
+
+export type {
+  PreprocessBatchItemDisposition,
+  PreprocessBatchReasonCode,
+  PreprocessBatchReceiptItem,
+  PreprocessBatchView,
+  PreprocessConfirmationKind,
+  PreprocessConfirmationTarget,
+  PreprocessPreset,
+  PreprocessProgressMessage,
+  PreprocessQueueChangedMessage,
+  PreprocessQueueItemState,
+  PreprocessQueueItemView,
+  PreprocessQueueMode,
+  PreprocessQueueSnapshot,
+  PreprocessStatus,
+}
 
 export type PreprocessMethod = keyof PreprocessResults
 
@@ -18,6 +45,9 @@ export function isPreprocessProgress(message: { type: string }): message is Prep
   return message.type === 'preprocess/progress'
 }
 
+export function isPreprocessQueueChanged(message: { type: string }): message is PreprocessQueueChangedMessage {
+  return message.type === 'preprocess/queue/changed'
+}
 
 export type PreprocessStartMode = 'continue' | 'retry-failed' | 'restart'
 
@@ -26,6 +56,7 @@ export interface PreprocessStartInput {
   presetId?: string
   mode?: PreprocessStartMode
   correctSubtitles?: boolean
+  expectedTranscriptRevision?: string
 }
 
 /** Builds `preprocess/start` params consistently across TaskCard, StaleNotice and ImportDialog. */
@@ -34,25 +65,21 @@ export function buildPreprocessStartParams(input: PreprocessStartInput): {
   presetId?: string
   mode?: PreprocessStartMode
   correctSubtitles?: boolean
+  expectedTranscriptRevision?: string
 } {
   return {
     materialId: input.materialId,
     ...(input.mode === undefined ? {} : { mode: input.mode }),
     ...(input.presetId === undefined ? {} : { presetId: input.presetId }),
     ...(input.correctSubtitles === undefined ? {} : { correctSubtitles: input.correctSubtitles }),
+    ...(input.expectedTranscriptRevision === undefined ? {} : { expectedTranscriptRevision: input.expectedTranscriptRevision }),
   }
 }
 
 export async function preprocessRequest<M extends PreprocessMethod>(
   client: GatewayClient,
   method: M,
-  params: M extends 'preprocess/start'
-    ? { materialId: string; presetId?: string; mode?: 'continue' | 'retry-failed' | 'restart'; correctSubtitles?: boolean }
-    : M extends 'preprocess/cancel'
-      ? { materialId: string }
-      : M extends 'preprocess/status'
-        ? { materialId?: string }
-        : Record<string, never>,
-): Promise<PreprocessResults[M]> {
-  return client.request(method as never, params as never) as Promise<PreprocessResults[M]>
+  params: GatewayParams<M>,
+): Promise<GatewayResult<M>> {
+  return client.request(method, params)
 }

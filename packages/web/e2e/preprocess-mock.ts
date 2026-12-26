@@ -83,6 +83,24 @@ export async function installPreprocessMock(page: Page): Promise<void> {
           if (!method.startsWith('preprocess/')) return originalRequest(method, params)
           api.calls.push({ method, params })
           if (method === 'preprocess/presets') return { presets: api.presets }
+          if (method === 'preprocess/queue/status') {
+            return {
+              workspaceId: '',
+              workspaceEpoch: 1,
+              backendInstanceId: 'mock-instance',
+              queue: {
+                version: 1,
+                workspaceId: '',
+                revision: 0,
+                mode: 'running',
+                batches: [],
+                items: [],
+              },
+            }
+          }
+          if (method === 'preprocess/batch/create' || method === 'preprocess/queue/control') {
+            return originalRequest(method, params)
+          }
           if (method === 'preprocess/status') {
             const id = params['materialId']
             for (const [jobId, job] of Object.entries(api.jobs)) {

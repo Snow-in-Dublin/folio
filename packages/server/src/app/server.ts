@@ -22,6 +22,7 @@ import { loadWorkspaceSnippets } from '../learning/workspace-snippets.ts'
 import { createMcpService } from '../mcp/mcp.ts'
 import { ReaderStateStore } from '../mcp/reader-state.ts'
 import { MaterialStore } from '../media/materials.ts'
+import { PREPROCESS_QUEUES_DIR, PreprocessQueueStore } from '../media/preprocess-queue-store.ts'
 import { PluginManager } from '../plugins/manager.ts'
 import { SettingsStore, userSettingsPath } from '../settings/settings-store.ts'
 import { createRequestHandler } from '../transport/http.ts'
@@ -87,6 +88,8 @@ export interface CreateServerOptions {
   workspacesFile?: string
   /** Workspace recovery state directory. Default: `workspace-state` beside `workspacesFile` or under `userConfigDir()`. */
   workspaceStateDir?: string
+  /** Workspace preprocess queue directory. Default: `preprocess-queues` beside `workspacesFile` or under `userConfigDir()`. */
+  preprocessQueueDir?: string
   /** Optional override for built-in plugin directories. Default: auto-discovered `<repo>/plugins/*`. */
   builtinPluginDirs?: readonly string[]
 }
@@ -320,6 +323,9 @@ export async function createWorkbenchServer(config: ServerConfig, options: Creat
     registry,
     stateStore: new WorkspaceStateStore({
       dir: options.workspaceStateDir ?? path.join(userDataDir, WORKSPACE_STATE_DIR),
+    }),
+    preprocessQueueStore: new PreprocessQueueStore({
+      dir: options.preprocessQueueDir ?? path.join(userDataDir, PREPROCESS_QUEUES_DIR),
     }),
     trustInitialWorkspace: startup.trusted,
     onRebind: next => {

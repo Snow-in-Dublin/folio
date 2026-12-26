@@ -535,11 +535,74 @@ export const gatewayRequestSchemas = {
     mode: z.enum(['continue', 'retry-failed', 'restart']).optional(),
     /** Run `subtitle-correction` after the subtitles stage. Part of the subtitles stage hash, so changing it reruns that stage. */
     correctSubtitles: z.boolean().optional(),
+    /** Transcript revision observed by the user before confirming an overwrite/restart. */
+    expectedTranscriptRevision: z.string().length(64).optional(),
   }),
   'preprocess/cancel': z.object({ materialId: z.string().min(1).max(64) }),
   /** Without `materialId`, every registered material. */
   'preprocess/status': z.object({ materialId: z.string().min(1).max(64).optional() }),
   'preprocess/presets': z.object({}),
+  'preprocess/batch/create': workspaceStampSchema.extend({
+    requestId: z.string().min(1).max(128),
+    title: z.string().max(120).optional(),
+    source: z.enum(['batch', 'single', 'import']).optional(),
+    materialIds: z.array(z.string().min(1).max(64)).min(1).max(500),
+    presetId: z.string().min(1).max(128).optional(),
+    correctSubtitles: z.boolean().optional(),
+    mode: z.enum(['continue', 'retry-failed', 'restart']).optional(),
+    /** Optional per-material transcript revisions observed during confirmation. */
+    expectedTranscriptRevisions: z.record(z.string().min(1).max(64), z.string().length(64)).optional(),
+    /** Preflight only: returns server-verified disposition per item without persisting or enqueueing. */
+    dryRun: z.boolean().optional(),
+  }),
+  'preprocess/queue/status': z.object({}),
+  'preprocess/queue/control': workspaceStampSchema.extend({
+    requestId: z.string().min(1).max(128),
+    expectedRevision: z.number().int().nonnegative().optional(),
+    target: z.discriminatedUnion('scope', [
+      z.object({ scope: z.literal('queue') }),
+      z.object({ scope: z.literal('batch'), batchId: z.string().min(1).max(128) }),
+      z.object({
+        scope: z.literal('item'),
+        itemId: z.string().min(1).max(128),
+        expectedAttempt: z.number().int().nonnegative().optional(),
+      }),
+    ]),
+    action: z.enum([
+      'pause',
+      'resume',
+      'cancel',
+      'retry-failed',
+      'confirm-recovery',
+      'confirm-item',
+      'clear-finished',
+      'dismiss-corrupt',
+    ]),
+    /** Confirmation binding for `confirm-item`: verified against live transcript/ASR state on the server. */
+    confirmationContext: z
+      .object({
+        kind: z
+          .enum([
+            'unknown_external_call',
+            'transcript_conflict',
+            'read_error',
+            'checkpoint_missing',
+            'checkpoint_corrupt',
+            'checkpoint_unreadable',
+            'checkpoint_archive_failed',
+            'asr_config_changed',
+            'legacy_migration_authorization',
+          ])
+          .optional(),
+        transcriptRevision: z.string().length(64).optional(),
+        asrConfigSignature: z.string().max(128).optional(),
+      })
+      .optional(),
+    /** For `queue/pause`: wait up to `waitTimeoutMs` until active execution reaches a safe pause boundary. */
+    wait: z.boolean().optional(),
+    waitTimeoutMs: z.number().int().positive().max(60_000).optional(),
+    reason: z.enum(['user', 'workspace_switch', 'keep_transcript', 'keep_original']).optional(),
+  }),
   /** Lists child directories of an absolute path. Omitted `path` is the user's home directory. */
   'workspace/browse': z.object({ path: z.string().max(4096).optional() }),
   /** Creates a new subdirectory inside a browsable parent folder. */
@@ -791,7 +854,7 @@ export interface PreprocessStageStatus {
  */
 export interface PreprocessStatus {
   materialId: string
-  phase: 'idle' | 'queued' | 'running' | 'done' | 'failed' | 'cancelled' | 'interrupted'
+  phase: 'idle' | 'queued' | 'running' | 'pausing' | 'paused' | 'done' | 'failed' | 'cancelled' | 'interrupted'
   stage?: PipelineStage
   stages: PreprocessStageStatus[]
   currentChunk?: number
@@ -808,6 +871,147 @@ export interface PreprocessStatus {
   /** Start time of the first stage of `runId`. Later than `startedAt` when a run resumes finished stages. */
   runStartedAt?: string
   finishedAt?: string
+  /** Queue metadata when managed by a workspace preprocess batch. */
+  batchId?: string
+  queueItemId?: string
+  userPaused?: boolean
+  waitingForInFlightRequest?: boolean
+  needsConfirmation?: boolean
+  confirmationKind?: PreprocessConfirmationKind
+  confirmationReason?: string
+  confirmationTarget?: PreprocessConfirmationTarget
+  transcriptRevision?: string
+}
+
+export type PreprocessConfirmationKind =
+  | 'unknown_external_call'
+  | 'transcript_conflict'
+  | 'read_error'
+  | 'checkpoint_missing'
+  | 'checkpoint_corrupt'
+  | 'checkpoint_unreadable'
+  | 'checkpoint_archive_failed'
+  | 'asr_config_changed'
+  | 'legacy_migration_authorization'
+
+export interface PreprocessConfirmationTarget {
+  transcriptRevision?: string
+  asrConfigSignature?: string
+  checkpointOpId?: string
+}
+
+export type PreprocessQueueMode = 'running' | 'pausing' | 'paused' | 'recovery-required'
+
+export type PreprocessQueueItemState =
+  | 'queued'
+  | 'running'
+  | 'pausing'
+  | 'paused'
+  | 'interrupted'
+  | 'succeeded'
+  | 'failed'
+  | 'cancelled'
+  | 'skipped'
+
+export type PreprocessBatchItemDisposition = 'accepted' | 'skipped' | 'rejected'
+
+export type PreprocessBatchReasonCode =
+  | 'already_done'
+  | 'already_in_queue'
+  | 'duplicate_in_request'
+  | 'not_found'
+  | 'not_video'
+  | 'missing_source'
+  | 'stale_source'
+  | 'corrupt_manifest'
+  | 'unsupported_manifest'
+  | 'manual_transcript_conflict'
+  | 'transcript_conflict'
+  | 'read_error'
+  | 'untrusted'
+  | 'invalid'
+
+export interface PreprocessBatchReceiptItem {
+  materialId: string
+  title?: string
+  path?: string
+  disposition: PreprocessBatchItemDisposition
+  itemId?: string
+  existingItemId?: string
+  existingBatchId?: string
+  reasonCode?: PreprocessBatchReasonCode
+  reason?: string
+}
+
+export interface PreprocessBatchView {
+  id: string
+  requestId: string
+  title: string
+  source: 'batch' | 'single' | 'import'
+  createdAt: number
+  presetId: string
+  presetRevision: string
+  correctSubtitles: boolean
+  mode: 'continue' | 'retry-failed' | 'restart'
+  acceptedCount: number
+  skippedCount: number
+  rejectedCount: number
+  /** Counts of terminal items cleared from this active batch by history cleanup or trimming. */
+  clearedSucceeded?: number
+  clearedFailed?: number
+  clearedCancelled?: number
+  clearedSkipped?: number
+  receipts: PreprocessBatchReceiptItem[]
+}
+
+export interface PreprocessQueueItemView {
+  id: string
+  batchId: string
+  materialId: string
+  title: string
+  path: string
+  order: number
+  state: PreprocessQueueItemState
+  userPaused: boolean
+  attempt: number
+  runId?: string
+  mode: 'continue' | 'retry-failed' | 'restart'
+  sourceFingerprint: string
+  acceptedTranscriptRevision?: string
+  publishedTranscriptRevision?: string
+  createdAt: number
+  updatedAt: number
+  startedAt?: number
+  finishedAt?: number
+  stage?: PipelineStage
+  stageProgress?: { done: number; total: number }
+  errorCode?: string
+  error?: string
+  needsConfirmation?: boolean
+  confirmationKind?: PreprocessConfirmationKind
+  confirmationReason?: string
+  confirmationTarget?: PreprocessConfirmationTarget
+  skipReason?: string
+  waitingForInFlightRequest?: boolean
+}
+
+export interface PreprocessQueueSnapshot {
+  version: 1
+  workspaceId: string
+  revision: number
+  /** Monotonic event sequence within this server instance; advances even on transient fault notices. */
+  eventSeq?: number
+  mode: PreprocessQueueMode
+  userPaused?: boolean
+  pauseReason?: string
+  pauseDetail?: string
+  corruptBackupPath?: string
+  unsupportedVersion?: { found: number; supported: number; filePath: string }
+  migrationBackupPath?: string
+  persistenceError?: string
+  activeItemId?: string
+  batches: PreprocessBatchView[]
+  items: PreprocessQueueItemView[]
 }
 
 /** Result of every request method. */
@@ -866,6 +1070,8 @@ export interface GatewayResults {
   'materials/get': {
     material: MaterialView
     manifest?: MaterialManifest
+    /** Current transcript revision (covering fingerprint, transcript bytes, and backup; exists even without a transcript). */
+    transcriptRevision?: string
     /** Set when the manifest exists but cannot be parsed. The request still succeeds. */
     manifestError?: { code: 'corrupt' | 'unsupported' | 'not_a_file' | 'too_large'; message: string }
   }
@@ -927,6 +1133,26 @@ export interface GatewayResults {
   'preprocess/cancel': { status: PreprocessStatus }
   'preprocess/status': { items: PreprocessStatus[] }
   'preprocess/presets': { presets: { id: string; title: string; isDefault: boolean }[] }
+  'preprocess/batch/create': {
+    batchId?: string
+    revision: number
+    replayed?: boolean
+    dryRun?: boolean
+    receipts: PreprocessBatchReceiptItem[]
+    acceptedCount: number
+    skippedCount: number
+    rejectedCount: number
+    queue: PreprocessQueueSnapshot
+  }
+  'preprocess/queue/status': WorkspaceStamp & {
+    queue: PreprocessQueueSnapshot
+  }
+  'preprocess/queue/control': {
+    revision: number
+    replayed?: boolean
+    affectedItemIds: string[]
+    queue: PreprocessQueueSnapshot
+  }
   'workspace/browse': {
     path: string
     /** Parent directory, or `null` at a filesystem root (and for the Windows drive list). */
@@ -1180,6 +1406,17 @@ export interface MaterialsChangedMessage {
 export interface PreprocessProgressMessage {
   type: 'preprocess/progress'
   status: PreprocessStatus
+  workspaceId?: string
+  workspaceEpoch?: number
+  backendInstanceId?: string
+}
+
+/** Workspace preprocessing queue state change (authoritative snapshot with monotonic revision + instance eventSeq). */
+export interface PreprocessQueueChangedMessage extends WorkspaceStamp {
+  type: 'preprocess/queue/changed'
+  revision: number
+  eventSeq?: number
+  queue: PreprocessQueueSnapshot
 }
 
 /** A client message that could not be handled at all (no request id to answer). */
@@ -1265,6 +1502,7 @@ export type ServerMessage =
   | { type: 'materials/transcriptChanged'; id: string; revision: string }
   | MaterialsChangedMessage
   | PreprocessProgressMessage
+  | PreprocessQueueChangedMessage
   | ErrorMessage
   | { type: 'pong' }
 
@@ -1278,4 +1516,13 @@ export type PromptBlocks = ContentBlock[]
 // `GatewayResults`, the push in `ServerMessage`). These aliases keep the web imports stable.
 
 export type PreprocessPreset = GatewayResults['preprocess/presets']['presets'][number]
-export type PreprocessResults = Pick<GatewayResults, 'preprocess/start' | 'preprocess/cancel' | 'preprocess/status' | 'preprocess/presets'>
+export type PreprocessResults = Pick<
+  GatewayResults,
+  | 'preprocess/start'
+  | 'preprocess/cancel'
+  | 'preprocess/status'
+  | 'preprocess/presets'
+  | 'preprocess/batch/create'
+  | 'preprocess/queue/status'
+  | 'preprocess/queue/control'
+>

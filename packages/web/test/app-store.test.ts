@@ -276,7 +276,15 @@ describe('media isolation', { tags: ['r1-a'] }, () => {
     const old = app.media
     const request = vi.spyOn(runtime.client, 'request')
     const subscribe = vi.spyOn(runtime.client, 'subscribe')
-    request.mockResolvedValueOnce({ materials: [row] }).mockResolvedValueOnce({ items: [job] })
+    request
+      .mockResolvedValueOnce({ materials: [row] })
+      .mockResolvedValueOnce({ items: [job] })
+      .mockResolvedValueOnce({
+        workspaceId: a.workspaceId,
+        workspaceEpoch: a.workspaceEpoch,
+        backendInstanceId: a.backendInstanceId,
+        queue: { version: 1, workspaceId: a.workspaceId, revision: 1, mode: 'running', batches: [], items: [] },
+      })
     old.connect()
     const push = subscribe.mock.calls[0]![0]
     app.acceptHello(b)
@@ -287,12 +295,20 @@ describe('media isolation', { tags: ['r1-a'] }, () => {
     await Promise.resolve()
     await Promise.resolve()
     push({ type: 'preprocess/progress', status: job })
+    push({
+      type: 'preprocess/queue/changed',
+      workspaceId: a.workspaceId,
+      workspaceEpoch: a.workspaceEpoch,
+      backendInstanceId: a.backendInstanceId,
+      revision: 9,
+      queue: { version: 1, workspaceId: a.workspaceId, revision: 9, mode: 'paused', batches: [], items: [] },
+    })
     push({ type: 'materials/changed' })
     old.dropMaterial(row.id)
     old.remember(video)
     old.focusTask(row.id)
     await old.reloadMaterials()
-    expect(request).toHaveBeenCalledTimes(2)
+    expect(request).toHaveBeenCalledTimes(3)
     expect(app.media.read()).toBe(fresh)
   })
 
@@ -305,7 +321,7 @@ describe('media isolation', { tags: ['r1-a'] }, () => {
       const request = vi.spyOn(runtime.client, 'request').mockRejectedValue(new Error('offline'))
       app.media.connect()
       await vi.advanceTimersByTimeAsync(0)
-      expect(vi.getTimerCount()).toBe(2)
+      expect(vi.getTimerCount()).toBe(3)
       const player = () => ({
         element: { pause: vi.fn(), load: vi.fn(), getAttribute: () => null, removeAttribute: vi.fn() } as unknown as HTMLVideoElement,
         seek: vi.fn(),
@@ -320,7 +336,7 @@ describe('media isolation', { tags: ['r1-a'] }, () => {
       detach()
       await vi.advanceTimersByTimeAsync(2000)
       expect(current.seek).not.toHaveBeenCalled()
-      expect(request).toHaveBeenCalledTimes(2)
+      expect(request).toHaveBeenCalledTimes(3)
       runtime.videos.jump(video.path, 4)
       await vi.advanceTimersByTimeAsync(0)
       expect(current.seek).toHaveBeenCalledWith(4, undefined)

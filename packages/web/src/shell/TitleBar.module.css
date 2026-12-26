@@ -147,3 +147,30 @@
   gap: var(--space-1-5);
   cursor: pointer;
 }
+
+.tasksWrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+
+.tasksDot {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent-default);
+  border: 1px solid var(--bg-chrome);
+  pointer-events: none;
+}
+
+.tasksDot[data-tone='warning'] {
+  background: var(--status-warning);
+}
+
+.tasksDot[data-tone='danger'] {
+  background: var(--status-danger);
+}

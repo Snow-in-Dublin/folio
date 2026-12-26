@@ -136,7 +136,7 @@ test.describe('video player', () => {
     await file.click()
     await page.getByRole('button', { name: 'second line' }).click()
     await expect.poll(() => video.evaluate((el: HTMLVideoElement) => el.currentTime)).toBeCloseTo(5, 0)
-    await page.getByRole('tab', { name: '素材' }).click()
+    await page.getByRole('tab', { name: '资料库' }).click()
     await expect(page.getByRole('list', { name: '已登记素材' })).toContainText('demo.mp4')
 
     const other = await context.newPage()

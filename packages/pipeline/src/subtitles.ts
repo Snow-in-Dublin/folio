@@ -129,6 +129,7 @@ export interface ResolveSubtitlesInput {
   extractEmbedded?(streamIndex: number): Promise<string>
   ai: AiTasks
   extractAudio?: (signal: AbortSignal) => Promise<string>
+  shouldPause?: () => boolean
   preferredLanguages: readonly string[]
   signal: AbortSignal
 }
@@ -150,8 +151,16 @@ export async function resolveSubtitles(input: ResolveSubtitlesInput): Promise<Su
     return { transcript: buildTranscript(segments, 'embedded', duration), used: `embedded:${embedded}`, skipped: false }
   }
   if (input.ai.transcribe !== undefined && input.extractAudio !== undefined) {
+    input.signal.throwIfAborted()
+    if (input.shouldPause?.() === true) {
+      return { transcript: emptyTranscript(duration), skipped: true }
+    }
     const audioPath = await input.extractAudio(input.signal)
     try {
+      input.signal.throwIfAborted()
+      if (input.shouldPause?.() === true) {
+        return { transcript: emptyTranscript(duration), skipped: true }
+      }
       const result = await input.ai.transcribe({ audioPath }, input.signal)
       return { transcript: buildTranscript(result.segments, 'asr', duration, result.language), skipped: false }
     } finally {

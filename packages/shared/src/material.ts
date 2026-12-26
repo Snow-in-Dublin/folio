@@ -312,53 +312,6 @@ function defaultStagePresets(): Record<string, StagePreset> {
   return Object.fromEntries(PIPELINE_STAGES.map(stage => [stage, emptyStagePreset()]))
 }
 
-function defaultStages(): Record<string, StageState> {
-  return Object.fromEntries(PIPELINE_STAGES.map(stage => [stage, pendingStage()]))
-}
-
-export const materialManifestSchema = z.looseObject({
-  version: fileVersionSchema,
-  materialId: z.string().refine(isValidMaterialId, 'invalid material id'),
-  preset: z.looseObject({
-    id: z.string().min(1),
-    /** Hash of the preset text this run used, so a preset edit can invalidate the run. */
-    hash: z.string().min(1),
-  }),
-  /** Fingerprint of the source file the artifacts were built from. Absent until the first run. */
-  sourceFingerprint: z.string().min(1).optional(),
-  /** Absent until the first run, which writes `PIPELINE_VERSION`. */
-  pipelineVersion: z.string().min(1).optional(),
-  /** One entry per known stage, plus any stage a newer build added. Each parse builds fresh objects. */
-  stagePreset: z.record(z.string(), stagePresetSchema).default(defaultStagePresets),
-  probe: probeResultSchema.optional(),
-  /** A known stage that is missing becomes `pending`. A stage this build does not know is kept. */
-  stages: z.record(z.string(), stageStateSchema).default(defaultStages).transform(stages => ({
-    ...defaultStages(),
-    ...stages,
-  })),
-  artifacts: manifestArtifactsSchema.optional(),
-  /** Per-chunk checkpoint. Preprocessing stages skip entries whose status is `done`. */
-  chunks: z.array(chunkStateSchema),
-  updatedAt: z.string().min(1),
-})
-export type MaterialManifest = z.infer<typeof materialManifestSchema>
-
-export function emptyManifest(materialId: string, preset: { id: string; hash: string }, updatedAt: string): MaterialManifest {
-  return {
-    version: 1,
-    materialId,
-    preset,
-    stagePreset: defaultStagePresets(),
-    stages: defaultStages(),
-    chunks: [],
-    updatedAt,
-  }
-}
-
-export function parseMaterialManifest(data: unknown, source?: string): MaterialManifest {
-  return parseVersioned(materialManifestSchema, 'material manifest', data, source)
-}
-
 // ─────────────────────── transcript ───────────────────────
 
 /** Who corrected a transcript: a manual edit, the model on demand, or the subtitles stage of a run. */
@@ -390,6 +343,120 @@ export type Transcript = z.infer<typeof transcriptSchema>
 
 export function parseTranscript(data: unknown, source?: string): Transcript {
   return parseVersioned(transcriptSchema, 'transcript', data, source)
+}
+
+/** Intermediate ASR result saved between transcription and optional subtitle correction so pause/resume never repeats ASR. */
+export const subtitlesCheckpointSchema = z.looseObject({
+  sourceFingerprint: z.string().min(1).optional(),
+  stageHash: z.string().min(1),
+  /** Credential-free signature of non-secret ASR config (model + language) used to produce this checkpoint. */
+  asrConfigSignature: z.string().min(1).optional(),
+  transcriptRevision: z.string().optional(),
+  /** Logical external-call operation id that produced this checkpoint, used for verifiable archiving and recovery. */
+  opId: z.string().min(1).max(128).optional(),
+  /** Verified archive copy path written before clearing the active checkpoint path on a confirmed rerun. */
+  archivedPath: z.string().min(1).optional(),
+  used: z.string().optional(),
+  skipped: z.boolean(),
+  /** Inline fallback for stores without a separate checkpoint file (e.g. in-memory test store). */
+  transcript: transcriptSchema.optional(),
+})
+export type SubtitlesCheckpoint = z.infer<typeof subtitlesCheckpointSchema>
+
+export const archivedSubtitlesCheckpointSchema = z.looseObject({
+  opId: z.string().min(1).max(128).optional(),
+  archivePath: z.string().min(1),
+  archivedAt: z.string().min(1),
+  sourceFingerprint: z.string().min(1).optional(),
+  asrConfigSignature: z.string().min(1).optional(),
+})
+export type ArchivedSubtitlesCheckpoint = z.infer<typeof archivedSubtitlesCheckpointSchema>
+
+/** Authoritative runner execution phase persisted in manifest.json so recovery distinguishes old artifacts from a new run. */
+export const executionPhaseSchema = z.enum(['resetting', 'prepared', 'completed'])
+export type ExecutionPhase = z.infer<typeof executionPhaseSchema>
+
+export const executionRecordSchema = z.looseObject({
+  itemId: z.string().min(1).max(128),
+  attempt: z.number().int().positive(),
+  runId: z.string().min(1).max(128),
+  requestedMode: z.enum(['continue', 'retry-failed', 'restart']),
+  phase: executionPhaseSchema,
+  resetFromStage: pipelineStageSchema.optional(),
+  sourceFingerprint: z.string().min(1).optional(),
+  presetRevision: z.string().min(1).optional(),
+  acceptedTranscriptRevision: z.string().optional(),
+  publishedTranscriptRevision: z.string().optional(),
+  updatedAt: z.string().min(1),
+})
+export type ExecutionRecord = z.infer<typeof executionRecordSchema>
+
+/** Proof that a logical external AI/ASR call's output was durably committed locally. */
+export const committedOperationSchema = z.looseObject({
+  opId: z.string().min(1).max(128),
+  itemId: z.string().min(1).max(128).optional(),
+  kind: z.string().min(1).max(64),
+  stage: pipelineStageSchema,
+  chunk: z.number().int().nonnegative().optional(),
+  inputVersion: z.string().max(128).optional(),
+  configSignature: z.string().max(128).optional(),
+  committedAt: z.string().min(1),
+})
+export type CommittedOperation = z.infer<typeof committedOperationSchema>
+
+function defaultStages(): Record<string, StageState> {
+  return Object.fromEntries(PIPELINE_STAGES.map(stage => [stage, pendingStage()]))
+}
+
+export const materialManifestSchema = z.looseObject({
+  version: fileVersionSchema,
+  materialId: z.string().refine(isValidMaterialId, 'invalid material id'),
+  preset: z.looseObject({
+    id: z.string().min(1),
+    /** Hash of the preset text this run used, so a preset edit can invalidate the run. */
+    hash: z.string().min(1),
+  }),
+  /** Fingerprint of the source file the artifacts were built from. Absent until the first run. */
+  sourceFingerprint: z.string().min(1).optional(),
+  /** Absent until the first run, which writes `PIPELINE_VERSION`. */
+  pipelineVersion: z.string().min(1).optional(),
+  /** One entry per known stage, plus any stage a newer build added. Each parse builds fresh objects. */
+  stagePreset: z.record(z.string(), stagePresetSchema).default(defaultStagePresets),
+  probe: probeResultSchema.optional(),
+  /** A known stage that is missing becomes `pending`. A stage this build does not know is kept. */
+  stages: z.record(z.string(), stageStateSchema).default(defaultStages).transform(stages => ({
+    ...defaultStages(),
+    ...stages,
+  })),
+  artifacts: manifestArtifactsSchema.optional(),
+  /** Authoritative record of the current/last queue-item execution lifecycle (resetting -> prepared -> completed). */
+  execution: executionRecordSchema.optional(),
+  /** Map of logical operation keys (e.g. `chunk-understanding:0`, `summarize`) to committed operation ids. */
+  committedOperations: z.record(z.string(), committedOperationSchema).optional(),
+  /** Intermediate ASR checkpoint pending subtitle correction; cleared once subtitles stage finishes. */
+  subtitlesCheckpoint: subtitlesCheckpointSchema.optional(),
+  /** References to verified archived ASR checkpoints created before confirmed re-transcription. */
+  archivedSubtitlesCheckpoints: z.array(archivedSubtitlesCheckpointSchema).optional(),
+  /** Per-chunk checkpoint. Preprocessing stages skip entries whose status is `done`. */
+  chunks: z.array(chunkStateSchema),
+  updatedAt: z.string().min(1),
+})
+export type MaterialManifest = z.infer<typeof materialManifestSchema>
+
+export function emptyManifest(materialId: string, preset: { id: string; hash: string }, updatedAt: string): MaterialManifest {
+  return {
+    version: 1,
+    materialId,
+    preset,
+    stagePreset: defaultStagePresets(),
+    stages: defaultStages(),
+    chunks: [],
+    updatedAt,
+  }
+}
+
+export function parseMaterialManifest(data: unknown, source?: string): MaterialManifest {
+  return parseVersioned(materialManifestSchema, 'material manifest', data, source)
 }
 
 // ─────────────────────── subtitle correction ───────────────────────

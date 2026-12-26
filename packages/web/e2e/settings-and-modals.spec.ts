@@ -85,7 +85,7 @@ test.describe('UI revision regressions', () => {
     await copyFile(clip, join(server.dir, 'lesson.mp4'))
     await page.reload()
     const openImport = async () => {
-      await page.getByRole('tab', { name: '素材', exact: true }).click()
+      await page.getByRole('tab', { name: '资料库', exact: true }).click()
       // An empty library offers a second button below the toolbar's.
       await page.getByRole('button', { name: '导入素材' }).first().click()
     }

@@ -14,18 +14,35 @@ export type { RerunAction } from './decide.ts'
 export { pickEmbeddedStream, windowText, resolveSubtitles, buildTranscript, emptyTranscript } from './subtitles.ts'
 export { buildBm25, documentsFrom, searchIndex, searchTranscript, tokenize, TOKENIZER, TOKENIZER_VERSION } from './search.ts'
 export type { BuiltIndex, IndexDocument, SearchHit } from './search.ts'
-export { PipelineRunner, PipelineConflictError } from './runner.ts'
+export {
+  PipelineRunner,
+  PipelineConflictError,
+  ExternalCallPersistError,
+  LocalCommitError,
+  UnknownExternalCallError,
+  classifyExternalCallFailure,
+  SubtitlesCheckpointError,
+  TranscriptConflictError,
+} from './runner.ts'
+export type { ExternalCallFailureClass, PipelineStartOptions, SubtitlesCheckpointErrorReason } from './runner.ts'
 export type {
   AiTasks,
+  ArchiveSubtitlesCheckpointResult,
   ChunkUnderstandingInput,
+  ExecutionContext,
+  ExternalCallKind,
+  ExternalCallOperation,
+  ExternalCallPermitResult,
   FfprobeJson,
   MaterialView,
   MediaTools,
   PipelineEvent,
   PipelineParams,
+  PipelinePhase,
   PipelinePreset,
   PipelineStatus,
   PipelineStore,
+  RunErrorCode,
   RunSummary,
   RunnerOptions,
   SummarizeInput,

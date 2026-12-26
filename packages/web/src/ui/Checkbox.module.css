@@ -18,9 +18,18 @@
   border-color: var(--accent-default);
 }
 
-.root[data-state='checked'] {
+.root[data-state='checked'],
+.root[data-state='indeterminate'] {
   border-color: var(--accent-default);
   background: var(--accent-default);
+}
+
+.dash {
+  display: block;
+  width: 8px;
+  height: 2px;
+  border-radius: 1px;
+  background: currentColor;
 }
 
 .root:focus-visible {

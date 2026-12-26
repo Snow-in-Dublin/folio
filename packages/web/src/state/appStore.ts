@@ -74,9 +74,15 @@ export function createAppStore({ client, docs, editors, videos }: AppRuntime) {
   }))
   const { getState, setState } = store
   function actionsFor(generation: number) {
-    return createMediaActions(client, () => getState().media, patch => {
-      setState(state => ({ media: { ...state.media, ...patch } }))
-    }, generation)
+    return createMediaActions(
+      client,
+      () => getState().media,
+      patch => {
+        setState(state => ({ media: { ...state.media, ...patch } }))
+      },
+      generation,
+      () => getState().workspace.stamp,
+    )
   }
   let media = actionsFor(0)
   // Only unsent text survives a round trip to another folder or conversation, in this window's memory.

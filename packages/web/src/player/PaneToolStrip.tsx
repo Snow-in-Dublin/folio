@@ -12,6 +12,8 @@ type Tone = 'danger' | 'accent' | 'warning' | 'success'
 export function preprocessBadge(job: PreprocessStatus | undefined, stale: boolean): { tone: Tone | undefined; running: boolean; label: string } {
   const phase = job?.phase
   if (phase === 'failed' || phase === 'interrupted') return { tone: 'danger', running: false, label: t('player2.statusFailed') }
+  if (phase === 'pausing') return { tone: 'warning', running: true, label: t('preprocess.phase.pausing') }
+  if (phase === 'paused') return { tone: 'warning', running: false, label: t('preprocess.phase.paused') }
   if (job !== undefined && (phase === 'running' || phase === 'queued')) return { tone: 'accent', running: true, label: `${overallPercent(job)}%` }
   if (stale) return { tone: 'warning', running: false, label: t('player2.statusStale') }
   if (phase === 'done') return { tone: 'success', running: false, label: t('player2.statusDone') }

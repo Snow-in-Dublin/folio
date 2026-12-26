@@ -75,8 +75,11 @@ export class MaterialService {
             if (error instanceof MaterialStoreError && error.code === 'not_found') return []
             throw error
           })
-          if (jobs.some(job => job.phase === 'queued' || job.phase === 'running')) {
-            throw new MaterialStoreError('conflict', '预处理正在进行，请先取消再删除')
+          if (
+            this.#scope.binding.preprocess.hasActiveMaterial(params.id)
+            || jobs.some(job => job.phase === 'queued' || job.phase === 'running' || job.phase === 'pausing' || job.phase === 'paused')
+          ) {
+            throw new MaterialStoreError('conflict', '预处理正在进行或仍在后台队列中，请先取消再删除')
           }
           const { changed } = await this.#scope.binding.materials.remove(params.id)
           if (changed) this.#broadcast({ type: 'materials/changed' })
@@ -86,12 +89,26 @@ export class MaterialService {
       'materials/get': async (_conn, params) => {
         const store = this.#scope.binding.materials
         const material = await this.#requireMaterial(store, params.id)
+        const transcriptRevision = await store.transcriptRevision(params.id).catch(() => undefined)
         try {
-          return { material, manifest: await store.readManifest(params.id) }
+          return {
+            material,
+            manifest: await store.readManifest(params.id),
+            ...(transcriptRevision === undefined ? {} : { transcriptRevision }),
+          }
         } catch (error) {
-          if (error instanceof MaterialStoreError && (error.code === 'not_found' || error.code === 'not_ready')) return { material }
+          if (error instanceof MaterialStoreError && (error.code === 'not_found' || error.code === 'not_ready')) {
+            return {
+              material,
+              ...(transcriptRevision === undefined ? {} : { transcriptRevision }),
+            }
+          }
           if (error instanceof MaterialStoreError && (error.code === 'corrupt' || error.code === 'unsupported' || error.code === 'not_a_file' || error.code === 'too_large')) {
-            return { material, manifestError: { code: error.code, message: error.message } }
+            return {
+              material,
+              manifestError: { code: error.code, message: error.message },
+              ...(transcriptRevision === undefined ? {} : { transcriptRevision }),
+            }
           }
           throw error
         }

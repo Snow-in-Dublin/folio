@@ -20,6 +20,7 @@ export interface ToastOptions {
 
 export interface ToastApi {
   (text: string, tone?: ToastTone, options?: ToastOptions): void
+  dismiss?: (keyPrefix: string) => void
 }
 
 interface ToastItem {
@@ -100,7 +101,27 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     },
     [scheduleTimer],
   )
-  const api = useMemo<ToastApi>(() => push, [push])
+  const dismissByKeyPrefix = useCallback((keyPrefix: string) => {
+    setToasts(list => {
+      const next: ToastItem[] = []
+      for (const item of list) {
+        if (item.key !== undefined && item.key.startsWith(keyPrefix)) {
+          const entry = timers.current.get(item.id)
+          if (entry?.timer !== null && entry?.timer !== undefined) clearTimeout(entry.timer)
+          timers.current.delete(item.id)
+          continue
+        }
+        next.push(item)
+      }
+      return next.length === list.length ? list : next
+    })
+  }, [])
+
+  const api = useMemo<ToastApi>(() => {
+    const fn: ToastApi = (text, tone, options) => push(text, tone, options)
+    fn.dismiss = dismissByKeyPrefix
+    return fn
+  }, [dismissByKeyPrefix, push])
 
   return (
     <ToastContext.Provider value={api}>

@@ -13,7 +13,7 @@ import type { DocumentStore } from '../state/documents.ts'
 import { presetIdOfTab } from '../state/editorGroups.ts'
 import type { EditorViewMode } from '../state/editorPrefs.ts'
 import type { LayoutAction } from '../state/layout.ts'
-import { doneToastKey } from '../state/preprocess.ts'
+import { doneToastKey, summarizeQueue } from '../state/preprocess.ts'
 import type { ToastApi } from '../ui/Toast.tsx'
 
 export interface AppLifecycleEffectsParams {
@@ -102,36 +102,94 @@ export function useAppLifecycleEffects(params: AppLifecycleEffectsParams): void 
   }, [app])
 
   useEffect(() => {
+    const seenFinishedBatches = new Set<string>()
     return store.subscribe((state, previous) => {
-      if (state.media.jobs === previous.media.jobs || state.workspace.stamp === null) return
-      const { jobs, index, source } = state.media
-      const current = app.media
-      const { seenDone, markDoneNotified, consumeImportedRun, consumePendingImport } = current.notifications
+      if (state.workspace.stamp === null) return
       const wsId = state.workspace.stamp.workspaceId
-      if (source === 'snapshot') {
-        for (const [id, status] of jobs) {
-          if (status.phase === 'done') seenDone.add(doneToastKey(id, status, wsId))
+      const current = app.media
+
+      if (state.media.jobs !== previous.media.jobs) {
+        const { jobs, index, source, queue, hideTopbarTasks } = state.media
+        const { seenDone, markDoneNotified, consumeImportedRun, consumePendingImport } = current.notifications
+        if (source === 'snapshot') {
+          for (const [id, status] of jobs) {
+            if (status.phase === 'done') seenDone.add(doneToastKey(id, status, wsId))
+          }
+        } else {
+          for (const [id, status] of jobs) {
+            const key = doneToastKey(id, status, wsId)
+            if (status.phase === 'done' && !seenDone.has(key)) {
+              seenDone.add(key)
+              markDoneNotified(wsId, id, status.runId)
+              const batch =
+                status.batchId === undefined
+                  ? queue?.batches.find(b =>
+                      queue.items.some(i => i.batchId === b.id && i.materialId === id && i.state === 'succeeded'),
+                    )
+                  : queue?.batches.find(b => b.id === status.batchId)
+              const isMultiItemBatch =
+                batch !== undefined && (batch.source === 'batch' || batch.acceptedCount > 1)
+              if (isMultiItemBatch || hideTopbarTasks) continue
+              const title = index.byId.get(id)?.title ?? id
+              const mergedFromImport = consumeImportedRun(wsId, id, status.runId) || consumePendingImport(wsId, id)
+              toast(
+                t(mergedFromImport ? 'preprocess.doneWithImportToast' : 'preprocess.doneToast', { title }),
+                mergedFromImport ? 'success' : 'info',
+                {
+                  key: `done:${key}`,
+                  action: {
+                    label: t('preprocess.viewMaterial'),
+                    run: () => {
+                      if (!current.isCurrent()) return
+                      current.focusTask(id)
+                      dispatchLayout({ type: 'showActivity', activity: 'library' })
+                    },
+                  },
+                },
+              )
+            }
+          }
         }
-        return
       }
-      for (const [id, status] of jobs) {
-        const key = doneToastKey(id, status, wsId)
-        if (status.phase === 'done' && !seenDone.has(key)) {
-          seenDone.add(key)
-          markDoneNotified(wsId, id, status.runId)
-          const title = index.byId.get(id)?.title ?? id
-          const mergedFromImport = consumeImportedRun(wsId, id, status.runId) || consumePendingImport(wsId, id)
+
+      if (state.media.queue !== previous.media.queue && state.media.queue !== null) {
+        const prevQueue = previous.media.queue
+        const curQueue = state.media.queue
+        if (state.media.queueSource === 'snapshot' || prevQueue === null || prevQueue.workspaceId !== curQueue.workspaceId) {
+          const snapSummary = summarizeQueue(curQueue)
+          for (const b of snapSummary.batchSummaries) {
+            if (b.remaining === 0) seenFinishedBatches.add(`${wsId}\u0000${b.batch.id}`)
+          }
+          return
+        }
+        const prevSummary = summarizeQueue(prevQueue)
+        const curSummary = summarizeQueue(curQueue)
+        const prevById = new Map(prevSummary.batchSummaries.map(b => [b.batch.id, b]))
+        for (const b of curSummary.batchSummaries) {
+          const batchKey = `${wsId}\u0000${b.batch.id}`
+          if (b.remaining > 0 || seenFinishedBatches.has(batchKey)) continue
+          const prevBatch = prevById.get(b.batch.id)
+          if (prevBatch === undefined || prevBatch.remaining === 0) {
+            seenFinishedBatches.add(batchKey)
+            continue
+          }
+          seenFinishedBatches.add(batchKey)
+          if (state.media.hideTopbarTasks) continue
+          if (b.batch.source !== 'batch' && b.batch.acceptedCount <= 1) continue
           toast(
-            t(mergedFromImport ? 'preprocess.doneWithImportToast' : 'preprocess.doneToast', { title }),
-            mergedFromImport ? 'success' : 'info',
+            t('batch.toastBatchFinished', {
+              title: b.batch.title,
+              succeeded: b.succeeded,
+              failed: b.failed,
+            }),
+            b.failed > 0 ? 'warning' : 'success',
             {
-              key: `done:${key}`,
+              key: `batch-done:${batchKey}`,
               action: {
-                label: t('preprocess.viewMaterial'),
+                label: t('batch.toastViewTasks'),
                 run: () => {
                   if (!current.isCurrent()) return
-                  current.focusTask(id)
-                  dispatchLayout({ type: 'showActivity', activity: 'library' })
+                  current.openTasksPopover('titlebar')
                 },
               },
             },

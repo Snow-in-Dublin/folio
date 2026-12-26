@@ -32,6 +32,7 @@ import {
 import type {
   ChunkResult,
   ChunkState,
+  CommittedOperation,
   CorrectionSource,
   FramesIndex,
   MaterialIndex,
@@ -40,6 +41,7 @@ import type {
   MaterialsRegistry,
   Outline,
   PipelineStage,
+  StagePreset,
   Transcript,
 } from '@folio/shared'
 import { isStrictlyInside } from '../fs/containment.ts'
@@ -439,8 +441,22 @@ export class MaterialStore {
     await this.publishTranscript(id, await this.transcriptRevision(id), transcript, transcript)
   }
 
-  async publishTranscript(id: string, expected: string, transcript: Transcript, original: Transcript, signal?: AbortSignal): Promise<void> {
-    await this.#withManifestLock(id, () => this.#transcriptQueue(id, async () => {
+  async publishTranscript(
+    id: string,
+    expected: string,
+    transcript: Transcript,
+    original: Transcript,
+    signal?: AbortSignal,
+    options?: { expectedRunId?: string },
+  ): Promise<{ revision: string }> {
+    return this.#withManifestLock(id, () => this.#transcriptQueue(id, async () => {
+      if (options?.expectedRunId !== undefined) {
+        const currentManifest = await this.#readManifestOrEmpty(id)
+        const activeOwner = currentManifest.execution?.runId ?? currentManifest.stages.subtitles?.runId
+        if (activeOwner !== undefined && activeOwner !== '' && activeOwner !== options.expectedRunId) {
+          throw new MaterialStoreError('conflict', '当前执行权已变更，拒绝过期字幕写入')
+        }
+      }
       const { record, revision, backup } = await this.#snapshot(id)
       signal?.throwIfAborted()
       if (revision !== expected || await this.#isStale(record)) {
@@ -465,7 +481,9 @@ export class MaterialStore {
         }
         throw error
       }
-      this.#published(id, (await this.#snapshot(id)).revision)
+      const savedRevision = (await this.#snapshot(id)).revision
+      this.#published(id, savedRevision)
+      return { revision: savedRevision }
     }))
   }
 
@@ -475,6 +493,76 @@ export class MaterialStore {
 
   async hasCorrectionBackup(id: string): Promise<boolean> {
     return (await this.#snapshot(id)).backup !== undefined
+  }
+
+  async writeSubtitlesCheckpoint(id: string, transcript: Transcript): Promise<void> {
+    await this.#withManifestLock(id, async () => {
+      await this.#requireRegistered(id)
+      const rel = `${materialDir(id)}/transcript.asr-checkpoint.json`
+      await this.#rejectSymlink(rel)
+      await this.#writeChecked(rel, transcript, parseTranscript, ARTIFACT_MAX_BYTES)
+    })
+  }
+
+  async readSubtitlesCheckpoint(id: string): Promise<Transcript | undefined> {
+    try {
+      return await this.#readArtifact(id, `${materialDir(id)}/transcript.asr-checkpoint.json`, parseTranscript, true)
+    } catch (error) {
+      if (error instanceof MaterialStoreError && error.code === 'not_ready') return undefined
+      throw error
+    }
+  }
+
+  async clearSubtitlesCheckpoint(id: string): Promise<void> {
+    await this.#withManifestLock(id, async () => {
+      const rel = `${materialDir(id)}/transcript.asr-checkpoint.json`
+      await this.#rejectSymlink(rel)
+      await this.workspace.delete(rel).catch((error: unknown) => {
+        if (error instanceof WorkspaceError && error.code === 'not_found') return
+        throw error
+      })
+    })
+  }
+
+  /**
+   * Crash-safe checkpoint archiving:
+   * Writes a verifiable archive copy named by `archiveKey` (typically the logical opId) WITHOUT
+   * removing the original active checkpoint file. The caller updates manifest references first and
+   * clears the active checkpoint path only after the archive is durably referenced.
+   * Re-running after a partial crash verifies and reuses an already-complete archive copy.
+   */
+  async archiveSubtitlesCheckpoint(
+    id: string,
+    options?: { archiveKey?: string },
+  ): Promise<{ status: 'archived' | 'already_archived'; archivePath: string } | { status: 'missing' }> {
+    return this.#withManifestLock(id, async () => {
+      const rel = `${materialDir(id)}/transcript.asr-checkpoint.json`
+      await this.#rejectSymlink(rel)
+      const rawKey = (options?.archiveKey ?? `${Date.now()}`).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64)
+      const safeKey = rawKey === '' ? `${Date.now()}` : rawKey
+      const aside = `${materialDir(id)}/transcript.asr-checkpoint.archived-${safeKey}.json`
+      await this.#rejectSymlink(aside)
+
+      const srcBytes = await this.#readExistingBytes(rel)
+      if (srcBytes === undefined) {
+        const existingArchive = await this.#readExistingBytes(aside)
+        if (existingArchive !== undefined && existingArchive.length > 0) {
+          return { status: 'already_archived', archivePath: aside }
+        }
+        return { status: 'missing' }
+      }
+      const srcHash = sha256Hex(srcBytes)
+      const existingArchive = await this.#readExistingBytes(aside)
+      if (existingArchive !== undefined && sha256Hex(existingArchive) === srcHash) {
+        return { status: 'already_archived', archivePath: aside }
+      }
+      await this.#writeBytes(aside, srcBytes)
+      const verified = await this.#readExistingBytes(aside)
+      if (verified === undefined || sha256Hex(verified) !== srcHash) {
+        throw new MaterialStoreError('internal', '归档副本校验失败，原转写检查点已保留')
+      }
+      return { status: 'archived', archivePath: aside }
+    })
   }
 
   async commitTranscript(id: string, expected: string, change:
@@ -699,6 +787,14 @@ export class MaterialStore {
           throw error
         })
       }
+      if (plan.stages.includes('subtitles') && options?.keepTranscript !== true) {
+        const cpRel = `${materialDir(id)}/transcript.asr-checkpoint.json`
+        await this.#rejectSymlink(cpRel)
+        await this.workspace.delete(cpRel).catch((error: unknown) => {
+          if (error instanceof WorkspaceError && error.code === 'not_found') return
+          throw error
+        })
+      }
       if (current === undefined) return
       const stages = { ...current.stages }
       for (const name of plan.stages) stages[name] = pendingStage()
@@ -708,7 +804,23 @@ export class MaterialStore {
         : stage === 'understanding'
           ? current.chunks.map(chunk => ({ ...chunk, status: 'pending' as const }))
           : current.chunks
-      await this.#writeChecked(materialPath(id, 'manifest'), { ...current, stages, chunks, updatedAt: new Date().toISOString() }, parseMaterialManifest)
+      const resetStages = new Set<PipelineStage>(plan.stages)
+      const committedOperations = current.committedOperations === undefined
+        ? undefined
+        : Object.fromEntries(
+            Object.entries(current.committedOperations).filter(([, op]) => !resetStages.has(op.stage)),
+          )
+      await this.#writeChecked(
+        materialPath(id, 'manifest'),
+        {
+          ...current,
+          stages,
+          chunks,
+          ...(committedOperations === undefined ? {} : { committedOperations }),
+          updatedAt: new Date().toISOString(),
+        },
+        parseMaterialManifest,
+      )
     })
   }
 
@@ -716,7 +828,12 @@ export class MaterialStore {
    * Writes `chunks/<n>.json` and then `manifest.chunks[n]` in one queue turn, so the two checkpoints
    * cannot diverge. `state` defaults to `{ status: 'done' }`; `n`, `start` and `end` come from the chunk.
    */
-  async commitChunk(id: string, chunk: ChunkResult, state?: Partial<ChunkState>): Promise<void> {
+  async commitChunk(
+    id: string,
+    chunk: ChunkResult,
+    state?: Partial<ChunkState>,
+    options?: { expectedRunId?: string; committedOperation?: CommittedOperation },
+  ): Promise<void> {
     let checked: ChunkResult
     try {
       checked = parseChunkResult(chunk, chunkFile(id, chunk.n))
@@ -726,6 +843,12 @@ export class MaterialStore {
     await this.#withManifestLock(id, async () => {
       const rel = materialPath(id, 'manifest')
       const current = await this.#readManifestOrEmpty(id)
+      if (options?.expectedRunId !== undefined) {
+        const activeOwner = current.execution?.runId ?? current.stages.understanding?.runId
+        if (activeOwner !== undefined && activeOwner !== '' && activeOwner !== options.expectedRunId) {
+          throw new MaterialStoreError('conflict', '当前执行权已变更，拒绝过期分段写入')
+        }
+      }
       const chunks = current.chunks.slice()
       const { n: _n, start: _start, end: _end, ...rest } = state ?? {}
       const index = chunks.findIndex(item => item.n === checked.n)
@@ -741,8 +864,86 @@ export class MaterialStore {
       }
       if (index < 0) chunks.push(row)
       else chunks[index] = { ...(previous as ChunkState), ...row }
+      const committedOperations = options?.committedOperation === undefined
+        ? current.committedOperations
+        : {
+            ...(current.committedOperations ?? {}),
+            [`${options.committedOperation.kind}:${options.committedOperation.chunk ?? checked.n}`]: options.committedOperation,
+          }
       await this.#writeChecked(chunkFile(id, checked.n), checked, parseChunkResult)
-      await this.#writeChecked(rel, { ...current, chunks, updatedAt: new Date().toISOString() }, parseMaterialManifest)
+      await this.#writeChecked(
+        rel,
+        {
+          ...current,
+          chunks,
+          ...(committedOperations === undefined ? {} : { committedOperations }),
+          updatedAt: new Date().toISOString(),
+        },
+        parseMaterialManifest,
+      )
+    })
+  }
+
+  /**
+   * Writes `outline.json`, `summary.md`, and updates manifest `stages.summary` + `committedOperations`
+   * inside one per-material lock with execution ownership verification.
+   */
+  async commitSummary(
+    id: string,
+    outline: Outline,
+    summary: string,
+    options?: { expectedRunId?: string; committedOperation?: CommittedOperation; stagePreset?: StagePreset; finishedAt?: string },
+  ): Promise<void> {
+    const bytes = Buffer.byteLength(summary)
+    if (bytes > SUMMARY_MAX_BYTES) throw new MaterialStoreError('too_large', `summary is ${bytes} bytes, the limit is ${SUMMARY_MAX_BYTES}`)
+    await this.#withManifestLock(id, async () => {
+      const current = await this.#readManifestOrEmpty(id)
+      if (options?.expectedRunId !== undefined) {
+        const activeOwner = current.execution?.runId ?? current.stages.summary?.runId
+        if (activeOwner !== undefined && activeOwner !== '' && activeOwner !== options.expectedRunId) {
+          throw new MaterialStoreError('conflict', '当前执行权已变更，拒绝过期汇总写入')
+        }
+      }
+      await this.#writeChecked(materialPath(id, 'outline'), outline, parseOutline)
+      const summaryRel = materialPath(id, 'summary')
+      await this.#rejectSymlink(summaryRel)
+      try {
+        await this.workspace.write(summaryRel, summary, { createDirs: true })
+      } catch (error) {
+        if (isAccessError(error)) throw new MaterialStoreError('read_only', `cannot write ${summaryRel}`)
+        throw error
+      }
+      const nowIso = options?.finishedAt ?? new Date().toISOString()
+      const stages = { ...current.stages }
+      const prevStage = stages.summary ?? pendingStage()
+      stages.summary = {
+        ...prevStage,
+        status: 'done',
+        error: undefined,
+        finishedAt: nowIso,
+        heartbeatAt: undefined,
+      }
+      const stagePreset = options?.stagePreset === undefined
+        ? current.stagePreset
+        : { ...current.stagePreset, summary: options.stagePreset }
+      const committedOperations = options?.committedOperation === undefined
+        ? current.committedOperations
+        : {
+            ...(current.committedOperations ?? {}),
+            [options.committedOperation.kind]: options.committedOperation,
+          }
+      await this.#writeChecked(
+        materialPath(id, 'manifest'),
+        {
+          ...current,
+          artifacts: { ...current.artifacts, outline: 'outline.json', summary: 'summary.md' },
+          stages,
+          stagePreset,
+          ...(committedOperations === undefined ? {} : { committedOperations }),
+          updatedAt: nowIso,
+        },
+        parseMaterialManifest,
+      )
     })
   }
 

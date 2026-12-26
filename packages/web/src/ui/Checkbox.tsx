@@ -5,7 +5,7 @@ import styles from './Checkbox.module.css'
 
 export interface CheckboxProps {
   id?: string
-  checked: boolean
+  checked: boolean | 'indeterminate'
   disabled?: boolean
   ariaLabel?: string
   testId?: string
@@ -33,7 +33,7 @@ export function Checkbox({
       onCheckedChange={value => onCheckedChange(value === true)}
     >
       <RadixCheckbox.Indicator className={styles['indicator']}>
-        <Icon name="check" size="xs" />
+        {checked === 'indeterminate' ? <span className={styles['dash']} aria-hidden /> : <Icon name="check" size="xs" />}
       </RadixCheckbox.Indicator>
     </RadixCheckbox.Root>
   )

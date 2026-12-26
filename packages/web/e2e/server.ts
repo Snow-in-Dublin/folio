@@ -22,9 +22,12 @@ export interface TestServer {
   dir: string
   /** Another empty folder next to the workspace, for opening a second one. */
   other: string
+  /** Isolated user config directory (`FOLIO_CONFIG_DIR`). */
+  configDir: string
   read(path: string): Promise<string>
   write(path: string, content: string): Promise<void>
-  stop(): Promise<void>
+  stop(options?: { keepFiles?: boolean }): Promise<void>
+  killHard(options?: { keepFiles?: boolean }): Promise<void>
 }
 
 /**
@@ -39,16 +42,20 @@ export interface StartOptions {
   emptyModels?: boolean
   /** Start mock without `_folio/*` extension to simulate external agents without model listing. */
   noWorkbench?: boolean
+  /** Extra environment variables passed to the server and mock backend process. */
+  env?: Record<string, string>
+  /** Reuse existing directories on disk (e.g. restart after stop or SIGKILL). */
+  reuse?: { dir: string; other: string; configDir: string }
 }
 
 export async function startServer(files: Record<string, string> = {}, options: StartOptions = {}): Promise<TestServer> {
-  const base = await mkdtemp(join(tmpdir(), 'wb-e2e-'))
-  const dir = join(base, 'workspace')
-  const other = join(base, 'other')
-  const configDir = join(base, 'config')
-  await mkdir(dir)
-  await mkdir(other)
-  await mkdir(configDir)
+  const ownedBase = options.reuse === undefined ? await mkdtemp(join(tmpdir(), 'wb-e2e-')) : undefined
+  const dir = options.reuse?.dir ?? join(ownedBase!, 'workspace')
+  const other = options.reuse?.other ?? join(ownedBase!, 'other')
+  const configDir = options.reuse?.configDir ?? join(ownedBase!, 'config')
+  await mkdir(dir, { recursive: true })
+  await mkdir(other, { recursive: true })
+  await mkdir(configDir, { recursive: true })
   const write = async (path: string, content: string): Promise<void> => {
     await mkdir(dirname(join(dir, path)), { recursive: true })
     await writeFile(join(dir, path), content)
@@ -73,6 +80,7 @@ export async function startServer(files: Record<string, string> = {}, options: S
       stdio: ['ignore', 'pipe', 'pipe'],
       env: {
         ...process.env,
+        ...(options.env ?? {}),
         FOLIO_CONFIG_DIR: configDir,
         FOLIO_NATIVE_FOLDER_PICK: 'off',
       },
@@ -94,18 +102,12 @@ export async function startServer(files: Record<string, string> = {}, options: S
     child.once('exit', code => reject(new Error(`server exited early (${code}):\n${output}`)))
   })
 
-  return {
-    url,
-    origin: new URL(url).origin,
-    dir,
-    other,
-    read: path => readFile(join(dir, path), 'utf8'),
-    write,
-    async stop() {
-      child.kill('SIGTERM')
+  const terminate = async (signal: 'SIGTERM' | 'SIGKILL', keepFiles = false): Promise<void> => {
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill(signal)
       await new Promise<void>(resolve => {
         const timer = setTimeout(() => {
-          child.kill('SIGKILL')
+          if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
           resolve()
         }, 5000)
         child.once('exit', () => {
@@ -113,8 +115,22 @@ export async function startServer(files: Record<string, string> = {}, options: S
           resolve()
         })
       })
+    }
+    if (!keepFiles && ownedBase !== undefined) {
       // Windows can briefly retain a handle after the mock backend exits.
-      await rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
-    },
+      await rm(ownedBase, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    }
+  }
+
+  return {
+    url,
+    origin: new URL(url).origin,
+    dir,
+    other,
+    configDir,
+    read: path => readFile(join(dir, path), 'utf8'),
+    write,
+    stop: opts => terminate('SIGTERM', opts?.keepFiles === true),
+    killHard: opts => terminate('SIGKILL', opts?.keepFiles === true),
   }
 }

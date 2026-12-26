@@ -13,6 +13,8 @@ export interface ConfirmOptions {
   title: string
   message: string
   confirmLabel: string
+  /** Optional custom label for the cancel button (defaults to common.cancel). */
+  cancelLabel?: string
   /** A third choice between confirm and cancel, e.g. "不保存". */
   secondaryLabel?: string
   /** Styles the confirm button as destructive and focuses "取消" first. */
@@ -103,7 +105,7 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
           </p>
           <DialogFooter className={styles['footer']}>
             <Button data-role="cancel" variant="secondary" onClick={() => finish('cancel')}>
-              {t('common.cancel')}
+              {pending.cancelLabel ?? t('common.cancel')}
             </Button>
             {pending.secondaryLabel !== undefined && (
               <Button data-role="secondary" variant="secondary" onClick={() => finish('secondary')}>

@@ -1,10 +1,22 @@
 import { PIPELINE_STAGES } from '@folio/shared'
 import type { PipelineStage } from '@folio/shared'
-import type { PreprocessStatus } from '../gateway/preprocess.ts'
+import type {
+  PreprocessBatchView,
+  PreprocessQueueItemState,
+  PreprocessQueueItemView,
+  PreprocessQueueSnapshot,
+  PreprocessStatus,
+} from '../gateway/preprocess.ts'
 import type { MessageKey } from '../i18n/index.ts'
 import { t } from '../i18n/index.ts'
 
-export type { PreprocessStatus }
+export type {
+  PreprocessBatchView,
+  PreprocessQueueItemState,
+  PreprocessQueueItemView,
+  PreprocessQueueSnapshot,
+  PreprocessStatus,
+}
 
 const TERMINAL = new Set<PreprocessStatus['phase']>(['done', 'failed', 'cancelled'])
 
@@ -159,6 +171,8 @@ const PHASE_BADGE: Record<PreprocessStatus['phase'], MessageKey> = {
   idle: 'preprocess.phase.idle',
   queued: 'preprocess.phase.queued',
   running: 'preprocess.phase.running',
+  pausing: 'preprocess.phase.pausing',
+  paused: 'preprocess.phase.paused',
   done: 'preprocess.phase.done',
   failed: 'preprocess.phase.failed',
   cancelled: 'preprocess.phase.cancelled',
@@ -169,6 +183,8 @@ const PHASE_BADGE: Record<PreprocessStatus['phase'], MessageKey> = {
 export function phaseBadge(status: PreprocessStatus | undefined): string {
   if (status === undefined || status.phase === 'idle') return t('preprocess.phase.idle')
   if (status.phase === 'queued') return t('preprocess.phase.queued')
+  if (status.phase === 'pausing') return t('preprocess.phase.pausing')
+  if (status.phase === 'paused') return t('preprocess.phase.paused')
   if (status.phase === 'running') return t('preprocess.phase.running', { n: overallPercent(status) })
   return t(PHASE_BADGE[status.phase])
 }
@@ -183,6 +199,7 @@ export function primaryAction(status: PreprocessStatus | undefined): PreprocessA
     case 'cancelled':
       return 'start'
     case 'interrupted':
+    case 'paused':
       return 'continue'
     case 'failed':
       return 'retry-failed'
@@ -190,6 +207,7 @@ export function primaryAction(status: PreprocessStatus | undefined): PreprocessA
       return 'restart'
     case 'running':
     case 'queued':
+    case 'pausing':
       return 'cancel'
     default:
       return 'none'
@@ -243,4 +261,186 @@ export function formatElapsed(startedAt: string | undefined, finishedAt: string 
 export function stagesOf(status: PreprocessStatus | undefined): PreprocessStatus['stages'] {
   const byStage = new Map((status?.stages ?? []).map(stage => [stage.stage, stage]))
   return PIPELINE_STAGES.map(stage => byStage.get(stage) ?? { stage, status: 'pending' as const })
+}
+
+export const ACTIVE_QUEUE_ITEM_STATES: ReadonlySet<PreprocessQueueItemState> = new Set([
+  'queued',
+  'running',
+  'pausing',
+  'paused',
+  'interrupted',
+])
+
+export const TERMINAL_QUEUE_ITEM_STATES: ReadonlySet<PreprocessQueueItemState> = new Set([
+  'succeeded',
+  'failed',
+  'cancelled',
+  'skipped',
+])
+
+export function isConfirmableQueueItem(item: Pick<PreprocessQueueItemView, 'state' | 'needsConfirmation'>): boolean {
+  return item.needsConfirmation === true && ACTIVE_QUEUE_ITEM_STATES.has(item.state)
+}
+
+export function queueFailureKey(item: Pick<PreprocessQueueItemView, 'id' | 'attempt'>): string {
+  return `${item.id}:${item.attempt}`
+}
+
+export interface BatchProgressSummary {
+  batch: PreprocessBatchView
+  items: PreprocessQueueItemView[]
+  total: number
+  finished: number
+  succeeded: number
+  failed: number
+  cancelled: number
+  skipped: number
+  remaining: number
+  paused: number
+  interrupted: number
+  needsConfirm: number
+  runningItem?: PreprocessQueueItemView
+}
+
+export interface QueueSummary {
+  activeItem?: PreprocessQueueItemView
+  queuedItems: PreprocessQueueItemView[]
+  pausedItems: PreprocessQueueItemView[]
+  interruptedItems: PreprocessQueueItemView[]
+  needsConfirmItems: PreprocessQueueItemView[]
+  failedItems: PreprocessQueueItemView[]
+  finishedItems: PreprocessQueueItemView[]
+  unreadFailedCount: number
+  totalRemaining: number
+  hasActiveOrPaused: boolean
+  hasRecoveryOrError: boolean
+  shouldShowTopbarEntry: boolean
+  headlineBatch?: BatchProgressSummary
+  batchSummaries: BatchProgressSummary[]
+}
+
+export function summarizeQueue(
+  queue: PreprocessQueueSnapshot | null,
+  acknowledgedFailedKeys: ReadonlySet<string> = new Set(),
+): QueueSummary {
+  if (queue === null) {
+    return {
+      queuedItems: [],
+      pausedItems: [],
+      interruptedItems: [],
+      needsConfirmItems: [],
+      failedItems: [],
+      finishedItems: [],
+      unreadFailedCount: 0,
+      totalRemaining: 0,
+      hasActiveOrPaused: false,
+      hasRecoveryOrError: false,
+      shouldShowTopbarEntry: false,
+      batchSummaries: [],
+    }
+  }
+  const items = queue.items
+  const activeItem = items.find(i => i.state === 'running' || i.state === 'pausing')
+  const queuedItems = items.filter(i => i.state === 'queued')
+  const pausedItems = items.filter(i => i.state === 'paused')
+  const interruptedItems = items.filter(i => i.state === 'interrupted')
+  const needsConfirmItems = items.filter(isConfirmableQueueItem)
+  const failedItems = items.filter(i => i.state === 'failed')
+  const finishedItems = items.filter(i => i.state === 'succeeded' || i.state === 'skipped' || i.state === 'cancelled')
+  const unreadFailedCount = failedItems.filter(i => !acknowledgedFailedKeys.has(queueFailureKey(i))).length
+
+  const byBatch = new Map<string, PreprocessQueueItemView[]>()
+  for (const item of items) {
+    const list = byBatch.get(item.batchId)
+    if (list === undefined) byBatch.set(item.batchId, [item])
+    else list.push(item)
+  }
+
+  const batchSummaries: BatchProgressSummary[] = [...queue.batches]
+    .sort((a, b) => b.createdAt - a.createdAt)
+    .map(batch => {
+      const bItems = (byBatch.get(batch.id) ?? []).slice().sort((a, b) => a.order - b.order)
+      const succeeded = bItems.filter(i => i.state === 'succeeded').length + (batch.clearedSucceeded ?? 0)
+      const failed = bItems.filter(i => i.state === 'failed').length + (batch.clearedFailed ?? 0)
+      const cancelled = bItems.filter(i => i.state === 'cancelled').length + (batch.clearedCancelled ?? 0)
+      const skipped = bItems.filter(i => i.state === 'skipped').length + (batch.clearedSkipped ?? 0)
+      const paused = bItems.filter(i => i.state === 'paused').length
+      const interrupted = bItems.filter(i => i.state === 'interrupted').length
+      const needsConfirm = bItems.filter(isConfirmableQueueItem).length
+      const finished = succeeded + failed + cancelled + skipped
+      const remaining = bItems.filter(i => ACTIVE_QUEUE_ITEM_STATES.has(i.state)).length
+      const total = Math.max(batch.acceptedCount, finished + remaining)
+      const runningItem = bItems.find(i => i.state === 'running' || i.state === 'pausing')
+      return {
+        batch,
+        items: bItems,
+        total,
+        finished,
+        succeeded,
+        failed,
+        cancelled,
+        skipped,
+        remaining,
+        paused,
+        interrupted,
+        needsConfirm,
+        ...(runningItem === undefined ? {} : { runningItem }),
+      }
+    })
+
+  const headlineBatch =
+    (activeItem !== undefined ? batchSummaries.find(b => b.batch.id === activeItem.batchId) : undefined)
+    ?? batchSummaries.find(b => b.remaining > 0)
+    ?? batchSummaries.find(b => b.failed > 0)
+    ?? batchSummaries[0]
+
+  const totalRemaining = (activeItem ? 1 : 0) + queuedItems.length + pausedItems.length + interruptedItems.length
+  const hasActiveOrPaused = totalRemaining > 0 || queue.mode === 'pausing'
+  const hasRecoveryOrError =
+    queue.mode === 'recovery-required'
+    || queue.corruptBackupPath !== undefined
+    || queue.unsupportedVersion !== undefined
+    || queue.persistenceError !== undefined
+    || needsConfirmItems.length > 0
+  const shouldShowTopbarEntry = hasActiveOrPaused || hasRecoveryOrError || unreadFailedCount > 0
+
+  return {
+    ...(activeItem === undefined ? {} : { activeItem }),
+    queuedItems,
+    pausedItems,
+    interruptedItems,
+    needsConfirmItems,
+    failedItems,
+    finishedItems,
+    unreadFailedCount,
+    totalRemaining,
+    hasActiveOrPaused,
+    hasRecoveryOrError,
+    shouldShowTopbarEntry,
+    ...(headlineBatch === undefined ? {} : { headlineBatch }),
+    batchSummaries,
+  }
+}
+
+const HIDE_TOPBAR_PREFIX = 'folio:hide-tasks-topbar:'
+
+/** Per-workspace, per-window preference for hiding the TitleBar tasks shortcut. */
+export function readHideTopbarTasks(workspaceId: string | null): boolean {
+  if (workspaceId === null || typeof window === 'undefined') return false
+  try {
+    return window.sessionStorage.getItem(`${HIDE_TOPBAR_PREFIX}${workspaceId}`) === '1'
+  } catch {
+    return false
+  }
+}
+
+export function writeHideTopbarTasks(workspaceId: string | null, hidden: boolean): void {
+  if (workspaceId === null || typeof window === 'undefined') return
+  try {
+    const key = `${HIDE_TOPBAR_PREFIX}${workspaceId}`
+    if (hidden) window.sessionStorage.setItem(key, '1')
+    else window.sessionStorage.removeItem(key)
+  } catch {
+    // Ignore storage errors in restricted environments.
+  }
 }

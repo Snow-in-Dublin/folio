@@ -1,7 +1,10 @@
+import { useMemo } from 'react'
+import { useStore } from 'zustand'
 import { useApp } from '../app/AppContext.tsx'
 import type { BackendState } from '../gateway/types.ts'
 import { getLocale, t } from '../i18n/index.ts'
 import type { MessageKey } from '../i18n/index.ts'
+import { summarizeQueue } from '../state/preprocess.ts'
 import { Icon } from '../ui/Icon.tsx'
 import { IconButton } from '../ui/IconButton.tsx'
 import styles from './TitleBar.module.css'
@@ -24,6 +27,8 @@ const SHORT_STATE_KEYS: Record<BackendState['status'], MessageKey> = {
 
 export function TitleBar({ compact: _compact }: { compact: boolean }) {
   const {
+    app,
+    media,
     workspaceName,
     backend,
     layout,
@@ -33,6 +38,53 @@ export function TitleBar({ compact: _compact }: { compact: boolean }) {
     setShellView,
     unbound,
   } = useApp()
+  const queue = useStore(app.store, s => s.media.queue)
+  const hideTopbarTasks = useStore(app.store, s => s.media.hideTopbarTasks)
+  const acknowledgedFailedKeys = useStore(app.store, s => s.media.acknowledgedFailedKeys)
+  const tasksOpen = useStore(app.store, s => s.media.tasksOpen)
+  const summary = useMemo(
+    () => summarizeQueue(queue, acknowledgedFailedKeys),
+    [queue, acknowledgedFailedKeys],
+  )
+  const showTasksEntry = !unbound && !hideTopbarTasks && summary.shouldShowTopbarEntry
+  const tasksTone: 'active' | 'warning' | 'danger' =
+    queue?.corruptBackupPath !== undefined
+    || queue?.unsupportedVersion !== undefined
+    || queue?.persistenceError !== undefined
+    || summary.unreadFailedCount > 0
+      ? 'danger'
+      : queue?.mode === 'paused'
+        || queue?.mode === 'pausing'
+        || queue?.mode === 'recovery-required'
+        || summary.needsConfirmItems.length > 0
+        ? 'warning'
+        : 'active'
+  const tasksLabel = (() => {
+    if (
+      queue?.mode === 'recovery-required'
+      || summary.needsConfirmItems.length > 0
+      || queue?.corruptBackupPath !== undefined
+      || queue?.unsupportedVersion !== undefined
+      || queue?.persistenceError !== undefined
+    ) {
+      return t('tasks.topbarAriaRecovery', {
+        n: Math.max(summary.interruptedItems.length + summary.needsConfirmItems.length, summary.totalRemaining, 1),
+      })
+    }
+    if (summary.hasActiveOrPaused) {
+      const finished = summary.headlineBatch?.finished ?? (summary.finishedItems.length + summary.failedItems.length)
+      const total = summary.headlineBatch?.total ?? (finished + summary.totalRemaining)
+      const failed = summary.headlineBatch?.failed ?? summary.failedItems.length
+      if (queue?.mode === 'paused' || queue?.mode === 'pausing') {
+        return t('tasks.topbarAriaPaused', { finished, total })
+      }
+      if (failed > 0) {
+        return t('tasks.topbarAriaActiveWithFail', { finished, total, failed })
+      }
+      return t('tasks.topbarAriaActive', { finished, total })
+    }
+    return t('tasks.topbarAriaAttention', { n: Math.max(summary.unreadFailedCount, summary.failedItems.length) })
+  })()
   const status = backend?.status ?? 'stopped'
 
   const isEn = getLocale() === 'en-US'
@@ -92,6 +144,20 @@ export function TitleBar({ compact: _compact }: { compact: boolean }) {
             <span className={styles['pillText']}>{pillLabel}</span>
             <span className={styles['pillTextShort']}>{t(SHORT_STATE_KEYS[status])}</span>
           </button>
+        )}
+        {showTasksEntry && (
+          <div className={styles['tasksWrap']}>
+            <IconButton
+              data-testid="titlebar-tasks-btn"
+              label={tasksLabel}
+              aria-expanded={tasksOpen}
+              aria-haspopup="dialog"
+              active={tasksOpen}
+              icon={<Icon name="checklist" size="sm" />}
+              onClick={() => media.toggleTasksPopover('titlebar')}
+            />
+            <span className={styles['tasksDot']} data-tone={tasksTone} aria-hidden />
+          </div>
         )}
         <IconButton
           label={t('titlebar.toggleAgent')}

@@ -4,7 +4,7 @@ import type { PreprocessPreset } from '../gateway/preprocess.ts'
 import { t } from '../i18n/index.ts'
 import { describeError } from '../lib/errors.ts'
 import { useConfirm } from '../ui/Confirm.tsx'
-import { staleAction, staleCopy } from './materialActions.ts'
+import { resolveRestartTranscriptRevision, staleAction, staleCopy } from './materialActions.ts'
 import styles from './StaleNotice.module.css'
 
 /** Source fingerprint no longer matches the file. Restart reprocesses; refresh accepts the change. */
@@ -23,18 +23,29 @@ export function StaleNotice({
 
   const run = async (action: 'restart' | 'ignore'): Promise<void> => {
     if (busy) return
-    if (action === 'restart') {
-      const choice = await confirm({
-        title: t('preprocess.restartTitle'),
-        message: t('preprocess.restartMessage', { title }),
-        confirmLabel: t('library.staleRestart'),
-        danger: true,
-      })
-      if (choice !== 'confirm' || !media.isCurrent()) return
-    }
     setBusy(true)
     try {
-      await staleAction(client, media, materialId, action, presets)
+      let expectedTranscriptRevision: string | undefined
+      if (action === 'restart') {
+        const resolved = await resolveRestartTranscriptRevision(client, materialId, media.read().jobs.get(materialId)?.transcriptRevision)
+        if (!media.isCurrent()) return
+        if (resolved.revision === undefined) {
+          toast(
+            resolved.error !== undefined ? describeError(resolved.error) : t('preprocess.restartVersionUnavailable'),
+            'error',
+          )
+          return
+        }
+        expectedTranscriptRevision = resolved.revision
+        const choice = await confirm({
+          title: t('preprocess.restartTitle'),
+          message: t('preprocess.restartMessage', { title }),
+          confirmLabel: t('library.staleRestart'),
+          danger: true,
+        })
+        if (choice !== 'confirm' || !media.isCurrent()) return
+      }
+      await staleAction(client, media, materialId, action, presets, expectedTranscriptRevision)
     } catch (error) {
       if (media.isCurrent()) toast(describeError(error), 'error')
     } finally {

@@ -4,7 +4,7 @@ import { useStore } from 'zustand'
 import { Icon } from '../ui/Icon.tsx'
 import { useApp } from '../app/AppContext.tsx'
 import type { FsEntry } from '../gateway/types.ts'
-import { buildPreprocessStartParams, preprocessRequest } from '../gateway/preprocess.ts'
+import { preprocessRequest } from '../gateway/preprocess.ts'
 import { t, useLocale } from '../i18n/index.ts'
 import type { MessageKey } from '../i18n/index.ts'
 import { describeError } from '../lib/errors.ts'
@@ -54,8 +54,7 @@ interface ImportDialogProps {
 /** Picks workspace videos and registers them with pagination and stepwise recovery. */
 export function ImportDialog({ onClose, pageSize = 100 }: ImportDialogProps) {
   useLocale()
-  const { app, media, client, connection, toast, dispatchLayout, workspaceId, workspaceStamp } = useApp()
-  const { beginImportStart, endImportStart, hasDoneNotified, markImportedRun } = media.notifications
+  const { app, media, client, connection, toast, dispatchLayout, workspaceStamp } = useApp()
   const dialog = useRef<HTMLDialogElement>(null)
   const titleId = useId()
   const presets = usePresets(client, connection)
@@ -181,42 +180,76 @@ export function ImportDialog({ onClose, pageSize = 100 }: ImportDialogProps) {
     setItemStates(prev => ({ ...prev, [path]: status }))
   }
 
-  const startSinglePreprocess = async (
-    path: string,
-    materialId: string,
-    tracker?: Record<string, ImportItemStatus>,
-  ): Promise<boolean> => {
-    const startingState: ImportItemStatus = { step: 'starting', materialId }
-    if (tracker !== undefined) tracker[path] = startingState
-    updateItemState(path, startingState)
-    if (workspaceId !== null) beginImportStart(workspaceId, materialId)
+  const enqueueRegisteredBatch = async (
+    itemsToQueue: ReadonlyArray<{ path: string; materialId: string }>,
+    tracker: Record<string, ImportItemStatus>,
+    reasons: string[],
+  ): Promise<{ accepted: number; skipped: number; failed: number }> => {
+    if (itemsToQueue.length === 0) return { accepted: 0, skipped: 0, failed: 0 }
+    if (workspaceStamp === null) {
+      for (const item of itemsToQueue) {
+        const failedState: ImportItemStatus = {
+          step: 'start_failed',
+          materialId: item.materialId,
+          error: t('error.generic'),
+        }
+        tracker[item.path] = failedState
+        updateItemState(item.path, failedState)
+        reasons.push(`${basename(item.path)}: ${t('error.generic')}`)
+      }
+      return { accepted: 0, skipped: 0, failed: itemsToQueue.length }
+    }
+    for (const item of itemsToQueue) {
+      const startingState: ImportItemStatus = { step: 'starting', materialId: item.materialId }
+      tracker[item.path] = startingState
+      updateItemState(item.path, startingState)
+    }
     try {
-      const started = await preprocessRequest(
-        client,
-        'preprocess/start',
-        buildPreprocessStartParams({
-          materialId,
-          presetId,
-        }),
-      )
-      if (!media.isCurrent()) return false
-      if (started.status.runId !== undefined && started.status.runId !== '' && workspaceId !== null) {
-        if (started.status.phase !== 'done' && !hasDoneNotified(workspaceId, materialId, started.status.runId)) {
-          markImportedRun(workspaceId, materialId, started.status.runId)
+      const result = await preprocessRequest(client, 'preprocess/batch/create', {
+        ...workspaceStamp,
+        requestId: `import-batch-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        materialIds: itemsToQueue.map(item => item.materialId),
+        source: 'import',
+        ...(presetId === undefined ? {} : { presetId }),
+      })
+      if (!media.isCurrent()) return { accepted: 0, skipped: 0, failed: 0 }
+      media.setQueue(result.queue, workspaceStamp.backendInstanceId, false)
+      const receiptById = new Map(result.receipts.map(r => [r.materialId, r]))
+      let accepted = 0
+      let skipped = 0
+      let failed = 0
+      for (const item of itemsToQueue) {
+        const receipt = receiptById.get(item.materialId)
+        if (receipt?.disposition === 'accepted') {
+          const doneState: ImportItemStatus = { step: 'started', materialId: item.materialId }
+          tracker[item.path] = doneState
+          updateItemState(item.path, doneState)
+          accepted += 1
+        } else if (receipt?.disposition === 'skipped') {
+          const skipState: ImportItemStatus = { step: 'registered', materialId: item.materialId }
+          tracker[item.path] = skipState
+          updateItemState(item.path, skipState)
+          skipped += 1
+        } else {
+          const errText = receipt?.reason ?? t('import.itemState.start_failed')
+          const failedState: ImportItemStatus = { step: 'start_failed', materialId: item.materialId, error: errText }
+          tracker[item.path] = failedState
+          updateItemState(item.path, failedState)
+          reasons.push(`${basename(item.path)}: ${errText}`)
+          failed += 1
         }
       }
-      const doneState: ImportItemStatus = { step: 'started', materialId }
-      if (tracker !== undefined) tracker[path] = doneState
-      updateItemState(path, doneState)
-      return true
+      return { accepted, skipped, failed }
     } catch (error) {
-      if (!media.isCurrent()) return false
-      const failedState: ImportItemStatus = { step: 'start_failed', materialId, error: describeError(error) }
-      if (tracker !== undefined) tracker[path] = failedState
-      updateItemState(path, failedState)
-      return false
-    } finally {
-      if (workspaceId !== null) endImportStart(workspaceId, materialId)
+      if (!media.isCurrent()) return { accepted: 0, skipped: 0, failed: 0 }
+      const errText = describeError(error)
+      for (const item of itemsToQueue) {
+        const failedState: ImportItemStatus = { step: 'start_failed', materialId: item.materialId, error: errText }
+        tracker[item.path] = failedState
+        updateItemState(item.path, failedState)
+        reasons.push(`${basename(item.path)}: ${errText}`)
+      }
+      return { accepted: 0, skipped: 0, failed: itemsToQueue.length }
     }
   }
 
@@ -250,10 +283,11 @@ export function ImportDialog({ onClose, pageSize = 100 }: ImportDialogProps) {
 
     let ok = 0
     let failed = 0
-    let linkedRuns = 0
+    let queuedAccepted = 0
     let stoppedAny = false
     const reasons: string[] = []
     const tracker: Record<string, ImportItemStatus> = { ...itemStates }
+    const registeredVideos: Array<{ path: string; materialId: string }> = []
 
     for (let i = 0; i < queue.length; i += 1) {
       const path = queue[i] as string
@@ -287,20 +321,19 @@ export function ImportDialog({ onClose, pageSize = 100 }: ImportDialogProps) {
         continue
       }
 
-      if (effectiveStartNow) {
-        const startedOk = await startSinglePreprocess(path, materialId, tracker)
-        if (!media.isCurrent()) return
-        if (startedOk) {
-          ok += 1
-          linkedRuns += 1
-        } else {
-          failed += 1
-          const errText = tracker[path]?.error
-          reasons.push(`${basename(path)}: ${errText ?? t('import.itemState.start_failed')}`)
-        }
+      if (effectiveStartNow && fileKind(path) === 'video') {
+        registeredVideos.push({ path, materialId })
       } else {
         ok += 1
       }
+    }
+
+    if (effectiveStartNow && !stoppedAny && registeredVideos.length > 0) {
+      const batchOutcome = await enqueueRegisteredBatch(registeredVideos, tracker, reasons)
+      if (!media.isCurrent()) return
+      queuedAccepted = batchOutcome.accepted
+      ok += batchOutcome.accepted + batchOutcome.skipped
+      failed += batchOutcome.failed
     }
 
     const reloaded = await tryReloadMaterials()
@@ -318,7 +351,23 @@ export function ImportDialog({ onClose, pageSize = 100 }: ImportDialogProps) {
     )
 
     if (failed === 0 && !stoppedAny && reloaded) {
-      if (!effectiveStartNow || linkedRuns < ok) toast(t('import.done', { ok }), 'success')
+      if (effectiveStartNow && queuedAccepted > 0) {
+        const mode = media.read().queue?.mode
+        const queuedWhilePaused = mode === 'paused' || mode === 'recovery-required'
+        toast(
+          t(queuedWhilePaused ? 'batch.toastAddedPaused' : 'batch.toastAdded', { n: queuedAccepted }),
+          queuedWhilePaused ? 'info' : 'success',
+          {
+            key: `batch-added:import-${Date.now()}`,
+            action: {
+              label: t('batch.toastViewTasks'),
+              run: () => media.openTasksPopover(media.read().hideTopbarTasks ? 'library' : 'titlebar'),
+            },
+          },
+        )
+      } else {
+        toast(t('import.done', { ok }), 'success')
+      }
       dispatchLayout({ type: 'showActivity', activity: 'library' })
       onClose()
       return
@@ -341,26 +390,49 @@ export function ImportDialog({ onClose, pageSize = 100 }: ImportDialogProps) {
     setBusy(true)
     setReloadError(undefined)
 
-    let ok = 0
-    let failed = 0
-    for (let i = 0; i < startFailedPaths.length; i += 1) {
-      const [path, st] = startFailedPaths[i] as [string, ImportItemStatus]
-      if (!media.isCurrent()) return
-      if (stopRequestedRef.current) break
-      const startedOk = await startSinglePreprocess(path, st.materialId as string)
-      if (startedOk) ok += 1
-      else failed += 1
-    }
+    const tracker: Record<string, ImportItemStatus> = { ...itemStates }
+    const reasons: string[] = []
+    const batchOutcome = await enqueueRegisteredBatch(
+      startFailedPaths.map(([path, st]) => ({ path, materialId: st.materialId as string })),
+      tracker,
+      reasons,
+    )
+    if (!media.isCurrent()) return
 
     const reloaded = await tryReloadMaterials()
     if (!media.isCurrent()) return
     setBusy(false)
     setStopping(false)
 
-    if (failed === 0 && !stopRequestedRef.current && reloaded) {
-      toast(t('import.done', { ok }), 'success')
+    if (batchOutcome.failed === 0 && reloaded) {
+      if (batchOutcome.accepted > 0) {
+        const mode = media.read().queue?.mode
+        const queuedWhilePaused = mode === 'paused' || mode === 'recovery-required'
+        toast(
+          t(queuedWhilePaused ? 'batch.toastAddedPaused' : 'batch.toastAdded', { n: batchOutcome.accepted }),
+          queuedWhilePaused ? 'info' : 'success',
+          {
+            key: `batch-added:import-retry-${Date.now()}`,
+            action: {
+              label: t('batch.toastViewTasks'),
+              run: () => media.openTasksPopover(media.read().hideTopbarTasks ? 'library' : 'titlebar'),
+            },
+          },
+        )
+      } else {
+        toast(t('import.done', { ok: batchOutcome.skipped }), 'success')
+      }
       dispatchLayout({ type: 'showActivity', activity: 'library' })
       onClose()
+    } else if (batchOutcome.failed > 0) {
+      toast(
+        t('import.partial', {
+          ok: batchOutcome.accepted + batchOutcome.skipped,
+          failed: batchOutcome.failed,
+          reasons: reasons.join(' / '),
+        }),
+        batchOutcome.accepted + batchOutcome.skipped === 0 ? 'error' : 'warning',
+      )
     }
   }
 

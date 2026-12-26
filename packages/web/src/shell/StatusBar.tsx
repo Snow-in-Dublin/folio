@@ -1,25 +1,11 @@
 import { Icon } from '../ui/Icon.tsx'
-import { useState } from 'react'
 import { useApp } from '../app/AppContext.tsx'
 import { t } from '../i18n/index.ts'
 import { describeError } from '../lib/errors.ts'
-import { useStore } from 'zustand'
-import { overallPercent, stageLabel } from '../state/preprocess.ts'
 import styles from './StatusBar.module.css'
 
 export function StatusBar() {
-  const { app, backend, connection, watchStatus, refreshWorkspace, openMaterialTask, activeTab, client, toast, layout, dispatchLayout, openSettings, pluginSnapshot, noteJobs, unbound, workspaceStamp } = useApp()
-  const [dismissedJobKey, setDismissedJobKey] = useState<string | null>(null)
-  const jobs = useStore(app.store, state => state.media.jobs)
-  const materials = useStore(app.store, state => state.media.index)
-  const activeMaterial = activeTab === null ? undefined : materials.byPath.get(activeTab)
-  const activeJob = activeMaterial === undefined ? undefined : jobs.get(activeMaterial.id)
-  const running = [...jobs.values()].find(job => job.phase === 'running' || job.phase === 'queued')
-  const recoverable = [...jobs.values()].find(job => job.phase === 'failed' || job.phase === 'interrupted')
-  const featuredJob =
-    activeJob !== undefined && (activeJob.phase === 'running' || activeJob.phase === 'queued' || activeJob.phase === 'failed' || activeJob.phase === 'interrupted')
-      ? activeJob
-      : (recoverable ?? running)
+  const { backend, connection, watchStatus, refreshWorkspace, client, toast, layout, dispatchLayout, openSettings, pluginSnapshot, noteJobs, unbound, workspaceStamp } = useApp()
   const status = backend?.status ?? 'stopped'
   const restart = async (): Promise<void> => {
     try {
@@ -36,9 +22,6 @@ export function StatusBar() {
         ? t('status.backend.crashed')
         : t('status.backend.stopped')
 
-  const featuredJobKey = featuredJob === undefined ? null : `${featuredJob.materialId}:${featuredJob.phase}:${featuredJob.runId ?? ''}`
-  const visibleJob = featuredJob !== undefined && featuredJobKey !== dismissedJobKey ? featuredJob : undefined
-
   const hasBackendAlert = !unbound && status !== 'running'
   const hasConnectionAlert = connection !== 'open'
   const hasWatchAlert = !unbound && connection === 'open' && watchStatus === 'degraded'
@@ -53,7 +36,7 @@ export function StatusBar() {
       || job.phase === 'proposed'
       || job.phase === 'failed',
   )
-  const hasAlerts = hasBackendAlert || hasConnectionAlert || hasWatchAlert || visibleJob !== undefined || hasNoteJob || pluginSnapshot.statusItems.length > 0
+  const hasAlerts = hasBackendAlert || hasConnectionAlert || hasWatchAlert || hasNoteJob || pluginSnapshot.statusItems.length > 0
 
   // Progressive disclosure: completely silent when healthy (zero permanent bottom bar).
   if (!hasAlerts) return null
@@ -76,42 +59,6 @@ export function StatusBar() {
           <Icon name="redo" size="xs" />
           <span>{t('status.restart')}</span>
         </button>
-      )}
-      {visibleJob !== undefined && (
-        <>
-          <button
-            type="button"
-            className={styles['item']}
-            data-status={visibleJob.phase === 'failed' || visibleJob.phase === 'interrupted' ? 'warning' : undefined}
-            aria-label={t('status.preprocessOpen')}
-            onClick={() => openMaterialTask(visibleJob.materialId)}
-          >
-            {(visibleJob.phase === 'running' || visibleJob.phase === 'queued') && <Icon name="loader" size="xs" className="wb-spin" />}
-            <span>
-              {visibleJob.phase === 'failed' || visibleJob.phase === 'interrupted'
-                ? t('status.preprocessFailed', {
-                    title: materials.byId.get(visibleJob.materialId)?.title ?? visibleJob.materialId,
-                    phase: t(visibleJob.phase === 'failed' ? 'preprocess.phase.failed' : 'preprocess.phase.interrupted'),
-                  })
-                : t('status.preprocess', {
-                    title: materials.byId.get(visibleJob.materialId)?.title ?? visibleJob.materialId,
-                    stage: visibleJob.stage === undefined ? '' : stageLabel(visibleJob.stage),
-                    n: overallPercent(visibleJob),
-                  })}
-            </span>
-          </button>
-          {(visibleJob.phase === 'failed' || visibleJob.phase === 'interrupted') && (
-            <button
-              type="button"
-              className={styles['item']}
-              aria-label={t('statusBar.dismissHint')}
-              title={t('statusBar.dismissHint')}
-              onClick={() => setDismissedJobKey(featuredJobKey)}
-            >
-              <Icon name="close" size="xs" />
-            </button>
-          )}
-        </>
       )}
       {hasConnectionAlert && (
         <span className={styles['item']} data-status="warning" role="status">

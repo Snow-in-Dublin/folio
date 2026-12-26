@@ -77,6 +77,7 @@ export interface WorkspaceScopeConfig {
   readonly preprocess: PreprocessService
   readonly reader: ReaderStateStore
   readonly onPreprocessEvent: (status: Parameters<Parameters<PreprocessService['onEvent']>[0]>[0]) => void
+  readonly onPreprocessQueueEvent?: (queue: Parameters<Parameters<PreprocessService['onQueueEvent']>[0]>[0]) => void
   readonly onTranscriptChanged: (id: string, revision: string) => void
   readonly log: (message: string) => void
   readonly onEffectDelta: (delta: number) => void
@@ -103,12 +104,16 @@ export const workspaceScopePlugin = {
       config.workspace.close()
     })
 
-    // Track preprocess progress listener disposal.
+    // Track preprocess progress & queue listener disposal as one workspace effect.
     const stopPreprocess = config.preprocess.onEvent(config.onPreprocessEvent)
+    const stopQueue = config.onPreprocessQueueEvent === undefined
+      ? undefined
+      : config.preprocess.onQueueEvent(config.onPreprocessQueueEvent)
     config.onEffectDelta(1)
     ctx.effect(() => () => {
       config.onEffectDelta(-1)
       stopPreprocess()
+      stopQueue?.()
     })
 
     // Track material transcript listener disposal.

@@ -31,6 +31,7 @@ export function hashStage(preset: PipelinePreset, stage: PipelineStage): string 
   for (const key of STAGE_PARAM_KEYS[stage]) params[key] = resolved[key]
   if (stage === 'subtitles') params.subtitleSources = preset.subtitleSources ?? ''
   if (stage === 'subtitles') params.transcribe = preset.transcribe !== undefined
+  if (stage === 'subtitles' && preset.asrConfigSignature !== undefined) params.asrConfigSignature = preset.asrConfigSignature
   if (stage === 'index') params.buildIndex = preset.buildIndex !== undefined
   const prompt = stage === 'understanding'
     ? preset.prompts.chunkUnderstanding

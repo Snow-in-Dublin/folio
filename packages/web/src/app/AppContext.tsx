@@ -35,7 +35,7 @@ import { fitLayout, LAYOUT_KEY, loadLayout, sanitizeLayout, saveLayout, splitGeo
 import type { LayoutState } from '../state/layout.ts'
 import { useConfirm } from '../ui/Confirm.tsx'
 import { useToast } from '../ui/Toast.tsx'
-import { switchWorkspace } from '../workspace/switchWorkspace.ts'
+import { createPreprocessSwitchHooks, switchWorkspace } from '../workspace/switchWorkspace.ts'
 import { readOrCreateWindowId } from './appContextTypes.ts'
 import type { AppContextValue, NavigationIntent, OpenOptions } from './appContextTypes.ts'
 import { useAppLifecycleEffects } from './useAppLifecycleEffects.ts'
@@ -1057,6 +1057,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         docs,
         confirm,
         saveTab,
+        ...createPreprocessSwitchHooks({ client, media, toast }),
         beforeOpenFlush: () => pluginHost.flushSaveParticipants('workspace-switch'),
         onBeforeOpen: (discarded, src, target) => markPlannedDiscard(discarded, src, target),
         onOpenFailed: src => clearPlannedDiscard(src),
@@ -1085,7 +1086,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }
       }
     },
-    [clearPlannedDiscard, client, confirm, confirmPlannedDiscard, docs, getEditor, homeInfo, markPlannedDiscard, openFileInCurrent, pluginHost, runtime, saveTab, store, toast, unbound, workspaceId, workspacePath, workspaceStamp],
+    [clearPlannedDiscard, client, confirm, confirmPlannedDiscard, docs, getEditor, homeInfo, markPlannedDiscard, media, openFileInCurrent, pluginHost, runtime, saveTab, store, toast, unbound, workspaceId, workspacePath, workspaceStamp],
   )
 
   const [settingsOpen, setSettingsOpen] = useState(false)

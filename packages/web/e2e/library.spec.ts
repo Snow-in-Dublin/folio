@@ -178,7 +178,7 @@ test.describe('material library', () => {
     await page.getByRole('dialog').getByRole('button', { name: '取消', exact: true }).first().click()
     await page.getByRole('dialog', { name: '取消预处理' }).locator('[data-role="confirm"]').click()
     await page.keyboard.press('Escape')
-    await page.getByRole('tab', { name: '素材' }).click()
+    await page.getByRole('tab', { name: '资料库' }).click()
     await expect(page.getByRole('list', { name: '已登记素材' })).toContainText('已取消')
   })
 
@@ -189,7 +189,7 @@ test.describe('material library', () => {
     await page.getByRole('treeitem', { name: 'lecture.mp4' }).click()
     await expect(page.getByTestId('video-player')).toBeVisible()
     const id = await registeredId(server.dir)
-    await page.getByRole('tab', { name: '素材' }).click()
+    await page.getByRole('tab', { name: '资料库' }).click()
     await page.getByRole('button', { name: '展开 lecture.mp4' }).click()
     await page.getByRole('button', { name: '删除素材' }).click()
     const dialog = page.getByRole('dialog', { name: '删除素材' })
@@ -197,7 +197,7 @@ test.describe('material library', () => {
     await dialog.getByRole('button', { name: '删除素材' }).click()
     await expect(page.getByRole('list', { name: '已登记素材' })).toHaveCount(0)
     await expect(page.getByText('还没有素材')).toBeVisible()
-    await expect(page.getByTestId('player-removed')).toContainText('这个视频已从素材库删除')
+    await expect(page.getByTestId('player-removed')).toContainText('这个视频已从资料库删除')
     const hits: string[] = []
     page.on('request', request => {
       if (request.url().includes(`/media/${id}`)) hits.push(request.url())
@@ -232,7 +232,7 @@ test.describe('material library', () => {
     await page.getByTestId('material-stale').getByRole('button', { name: '忽略（保留旧结果）' }).click()
     await expect(page.getByTestId('material-stale')).toHaveCount(0)
     await page.keyboard.press('Escape')
-    await page.getByRole('tab', { name: '素材' }).click()
+    await page.getByRole('tab', { name: '资料库' }).click()
     await page.getByRole('button', { name: '展开 lecture.mp4' }).click()
     await expect(page.getByTestId('material-stale')).toHaveCount(0)
   })

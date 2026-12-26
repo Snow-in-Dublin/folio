@@ -16,6 +16,7 @@ import {
 } from '../state/preprocess.ts'
 import { useConfirm } from '../ui/Confirm.tsx'
 import { Select } from '../ui/Select.tsx'
+import { resolveRestartTranscriptRevision } from './materialActions.ts'
 import styles from './TaskCard.module.css'
 
 function clock(iso: string | undefined): string {
@@ -60,7 +61,7 @@ export function TaskCard({
   const [open, setOpen] = useState(status?.phase !== 'done')
   const [, setTick] = useState(0)
 
-  const running = status?.phase === 'running' || status?.phase === 'queued'
+  const running = status?.phase === 'running' || status?.phase === 'queued' || status?.phase === 'pausing'
   useEffect(() => {
     if (!running || status?.startedAt === undefined) return
     const timer = window.setInterval(() => setTick(n => n + 1), 1000)
@@ -94,6 +95,18 @@ export function TaskCard({
         return void result
       }
       if (action === 'restart') {
+        // Freeze the transcript revision visible BEFORE opening the confirmation modal so edits
+        // made in another window while the dialog is open cause the server to reject stale confirmation.
+        // Retries reading metadata when version is unavailable and refuses to proceed unversioned.
+        const resolved = await resolveRestartTranscriptRevision(client, materialId, status?.transcriptRevision)
+        if (!media.isCurrent()) return
+        if (resolved.revision === undefined) {
+          toast(
+            resolved.error !== undefined ? describeError(resolved.error) : t('preprocess.restartVersionUnavailable'),
+            'error',
+          )
+          return
+        }
         const message = correctSubtitles
           ? t('preprocess.restartMessageWithCorrection', { title })
           : t('preprocess.restartMessage', { title })
@@ -112,6 +125,7 @@ export function TaskCard({
             mode: 'restart',
             presetId: chosen?.id,
             correctSubtitles,
+            expectedTranscriptRevision: resolved.revision,
           }),
         )
         return

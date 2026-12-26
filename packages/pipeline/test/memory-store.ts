@@ -1,5 +1,5 @@
 import { emptyManifest, pendingStage, PIPELINE_STAGES } from '@folio/shared'
-import type { ChunkResult, ChunkState, FramesIndex, MaterialManifest, Outline, PipelineStage, Transcript } from '@folio/shared'
+import type { ChunkResult, ChunkState, CommittedOperation, FramesIndex, MaterialManifest, Outline, PipelineStage, StagePreset, Transcript } from '@folio/shared'
 import type { PipelineStore } from '../src/types.ts'
 
 const DOWNSTREAM: Record<PipelineStage, PipelineStage[]> = {
@@ -18,6 +18,8 @@ export class MemoryStore implements PipelineStore {
   source = ''
   manifest: MaterialManifest | undefined
   transcript: Transcript | undefined
+  subtitlesCheckpoint: Transcript | undefined
+  archivedCheckpoints: Transcript[] = []
   frames = new Map<string, Buffer>()
   framesIndex: FramesIndex | undefined
   chunks = new Map<number, ChunkResult>()
@@ -61,6 +63,28 @@ export class MemoryStore implements PipelineStore {
     return structuredClone(this.transcript)
   }
 
+  async writeSubtitlesCheckpoint(_id: string, transcript: Transcript): Promise<void> {
+    this.subtitlesCheckpoint = structuredClone(transcript)
+  }
+
+  async readSubtitlesCheckpoint(_id: string): Promise<Transcript | undefined> {
+    return this.subtitlesCheckpoint === undefined ? undefined : structuredClone(this.subtitlesCheckpoint)
+  }
+
+  async clearSubtitlesCheckpoint(_id: string): Promise<void> {
+    this.subtitlesCheckpoint = undefined
+  }
+
+  async archiveSubtitlesCheckpoint(_id: string, options?: { archiveKey?: string }): Promise<{ status: 'archived' | 'already_archived'; archivePath: string } | { status: 'missing' }> {
+    const key = options?.archiveKey ?? String(this.archivedCheckpoints.length + 1)
+    const archivePath = `archived-${key}.json`
+    if (this.subtitlesCheckpoint === undefined) {
+      return { status: 'missing' }
+    }
+    this.archivedCheckpoints.push(structuredClone(this.subtitlesCheckpoint))
+    return { status: 'archived', archivePath }
+  }
+
   async writeFrames(_id: string, entries: readonly { name: string; data: Buffer }[]): Promise<void> {
     for (const entry of entries) this.frames.set(entry.name, Buffer.from(entry.data))
   }
@@ -93,12 +117,22 @@ export class MemoryStore implements PipelineStore {
     this.chunks.set(chunk.n, structuredClone(chunk))
   }
 
-  async commitChunk(id: string, chunk: ChunkResult, state?: Partial<ChunkState>): Promise<void> {
+  async commitChunk(
+    id: string,
+    chunk: ChunkResult,
+    state?: Partial<ChunkState>,
+    options?: { expectedRunId?: string; committedOperation?: CommittedOperation },
+  ): Promise<void> {
     await this.writeChunk(id, chunk)
     await this.updateManifest(id, manifest => {
       const row = manifest.chunks.find(item => item.n === chunk.n)
-      if (row === undefined || state === undefined) return
-      Object.assign(row, state)
+      if (row !== undefined && state !== undefined) Object.assign(row, state)
+      if (options?.committedOperation !== undefined) {
+        manifest.committedOperations = {
+          ...(manifest.committedOperations ?? {}),
+          [`${options.committedOperation.kind}:${options.committedOperation.chunk ?? chunk.n}`]: options.committedOperation,
+        }
+      }
     })
   }
 
@@ -106,8 +140,44 @@ export class MemoryStore implements PipelineStore {
     this.outline = structuredClone(outline)
   }
 
+  async readOutline(): Promise<Outline> {
+    if (this.outline === undefined) throw new Error('not_ready')
+    return structuredClone(this.outline)
+  }
+
   async writeSummary(_id: string, text: string): Promise<void> {
     this.summary = text
+  }
+
+  async readSummary(): Promise<string> {
+    if (this.summary === undefined) throw new Error('not_ready')
+    return this.summary
+  }
+
+  async commitSummary(
+    id: string,
+    outline: Outline,
+    summary: string,
+    options?: { expectedRunId?: string; committedOperation?: CommittedOperation; stagePreset?: StagePreset; finishedAt?: string },
+  ): Promise<void> {
+    await this.writeOutline(id, outline)
+    await this.writeSummary(id, summary)
+    await this.updateManifest(id, manifest => {
+      manifest.artifacts = { ...manifest.artifacts, outline: 'outline.json', summary: 'summary.md' }
+      const st = manifest.stages.summary ?? pendingStage()
+      st.status = 'done'
+      st.error = undefined
+      st.finishedAt = options?.finishedAt ?? new Date().toISOString()
+      st.heartbeatAt = undefined
+      manifest.stages.summary = st
+      if (options?.stagePreset !== undefined) manifest.stagePreset.summary = options.stagePreset
+      if (options?.committedOperation !== undefined) {
+        manifest.committedOperations = {
+          ...(manifest.committedOperations ?? {}),
+          [options.committedOperation.kind]: options.committedOperation,
+        }
+      }
+    })
   }
 
   /**
@@ -131,13 +201,15 @@ export class MemoryStore implements PipelineStore {
     return { applied, manifest: structuredClone(manifest) }
   }
 
-  async clearStage(id: string, stage: PipelineStage, options?: { force?: boolean; keepFrames?: boolean }): Promise<void> {
+  async clearStage(id: string, stage: PipelineStage, options?: { force?: boolean; keepFrames?: boolean; keepTranscript?: boolean }): Promise<void> {
     const stages = DOWNSTREAM[stage]
     const running = stages.filter(name => this.manifest?.stages[name]?.status === 'running')
     if (running.length > 0 && options?.force !== true) {
       throw Object.assign(new Error(`stage is running: ${running.join(', ')}`), { code: 'conflict' })
     }
-    if (stage === 'subtitles' || PIPELINE_STAGES.indexOf(stage) < PIPELINE_STAGES.indexOf('subtitles')) this.transcript = undefined
+    if ((stage === 'subtitles' || PIPELINE_STAGES.indexOf(stage) < PIPELINE_STAGES.indexOf('subtitles')) && options?.keepTranscript !== true) {
+      this.transcript = undefined
+    }
     if (stages.includes('frames') && options?.keepFrames !== true) {
       this.frames.clear()
       this.framesIndex = undefined
@@ -152,6 +224,12 @@ export class MemoryStore implements PipelineStore {
       for (const name of stages) manifest.stages[name] = pendingStage()
       if (stages.includes('chunks')) manifest.chunks = []
       else if (stage === 'understanding') manifest.chunks = manifest.chunks.map(chunk => ({ ...chunk, status: 'pending' as const }))
+      if (manifest.committedOperations !== undefined) {
+        const drop = new Set<PipelineStage>(stages)
+        manifest.committedOperations = Object.fromEntries(
+          Object.entries(manifest.committedOperations).filter(([, op]) => !drop.has(op.stage)),
+        )
+      }
     })
   }
 

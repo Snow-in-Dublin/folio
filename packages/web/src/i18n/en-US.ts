@@ -284,7 +284,6 @@ export const enUS = {
   'status.watch.unavailable': 'File watcher unavailable',
   'status.watch.recovered': 'File watcher recovered',
   'status.watch.refresh': 'File watcher issue; click to refresh workspace changes',
-  'status.preprocessFailed': '"{title}" preprocessing {phase}; click to view',
 
   // ── settings ──
   'settings.title': 'Settings',
@@ -426,6 +425,8 @@ export const enUS = {
   'preprocess.phase.idle': 'Not processed',
   'preprocess.phase.queued': 'Queued',
   'preprocess.phase.running': 'Processing {n}%',
+  'preprocess.phase.pausing': 'Pausing',
+  'preprocess.phase.paused': 'Paused',
   'preprocess.phase.done': 'Done',
   'preprocess.phase.failed': 'Failed',
   'preprocess.phase.cancelled': 'Cancelled',
@@ -463,6 +464,7 @@ export const enUS = {
   'preprocess.restartTitle': 'Reprocess',
   'preprocess.restartMessage': 'This calls the AI model again and regenerates subtitles (may overwrite manual edits). Reprocess "{title}"?',
   'preprocess.restartMessageWithCorrection': 'This calls the AI model again and regenerates/corrects subtitles (may overwrite manual edits). Reprocess "{title}"?',
+  'preprocess.restartVersionUnavailable': 'Unable to read the current transcript version. Please try again before reprocessing.',
   'preprocess.doneWithImportToast': 'Imported and preprocessed "{title}"',
   'preprocess.viewMaterial': 'View material',
   'preprocess.aiOff': 'Current AI backend does not support chunk understanding; running local frames, subtitles, and chunking only',
@@ -472,8 +474,6 @@ export const enUS = {
   'preprocess.showOutline': 'Show outline',
   'preprocess.expand': 'Expand preprocessing details',
   'preprocess.collapse': 'Collapse preprocessing details',
-  'status.preprocess': 'Preprocessing: {title} {stage} {n}%',
-  'status.preprocessOpen': 'Open Library',
   'agent.send.saveFailed': 'A note still has unsaved edits. Save your changes before sending or approving edits.',
   'tool.verb.glob': 'Find files',
   'tool.verb.read': 'Read',
@@ -744,7 +744,6 @@ export const enUS = {
   'shell.theme.toLight': 'Switch to light mode',
 
   // Status bar & note jobs
-  'statusBar.dismissHint': 'Dismiss hint',
   'statusBar.noteJobTitle': 'Note generation job: {path} ({phase})',
   'statusBar.noteJobEmpty': 'No writable changes produced by this generation',
   'statusBar.noteJobSubmitted': 'Submitted Diff review for "{path}" — approve in the AI panel on the right',

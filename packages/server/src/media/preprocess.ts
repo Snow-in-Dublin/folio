@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { readFile, stat as fsStat, unlink } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -28,22 +28,39 @@ import type { AiBackend } from '../agent/ai-backend.ts'
 import type { LearningPort } from '../learning/index.ts'
 import { MaterialStore, MaterialStoreError, readSubtitleFile } from './materials.ts'
 import { correctSegments } from './subtitle-correction.ts'
-import type { PreprocessStatus } from '../gateway.ts'
+import type { GatewayResult, PreprocessQueueSnapshot, PreprocessStatus } from '../gateway.ts'
 import type { Workspace } from '../workspace/workspace.ts'
+import { workspaceIdForRoot } from '../workspace/workspace-switch.ts'
 import type { TranscriptSegment } from '@folio/protocol'
+import { PreprocessQueueCoordinator, type BatchCreateParams, type QueueControlParams } from './preprocess-queue.ts'
+import { PreprocessQueueStore } from './preprocess-queue-store.ts'
 
 const HEARTBEAT_MS = 5_000
 const CANCEL_WAIT_MS = 15_000
-const CANCEL_POLL_MS = 100
 
 export interface PreprocessService {
-  start(materialId: string, options?: { presetId?: string; mode?: 'continue' | 'retry-failed' | 'restart'; correctSubtitles?: boolean }): Promise<PreprocessStatus>
+  start(
+    materialId: string,
+    options?: {
+      presetId?: string
+      mode?: 'continue' | 'retry-failed' | 'restart'
+      correctSubtitles?: boolean
+      expectedTranscriptRevision?: string
+    },
+  ): Promise<PreprocessStatus>
   cancel(materialId: string): Promise<PreprocessStatus>
   status(materialId?: string): Promise<PreprocessStatus[]>
-  /** True while a job is queued or running. A workspace switch refuses to start then. */
+  createBatch(params: BatchCreateParams): Promise<GatewayResult<'preprocess/batch/create'>>
+  queueStatus(): Promise<PreprocessQueueSnapshot>
+  controlQueue(params: QueueControlParams): Promise<GatewayResult<'preprocess/queue/control'>>
+  /** True while a job is active/pausing or runnable in a running queue. Safe pause clears this. */
   busy(): boolean
+  /** True when the material has an unfinished item (queued/running/pausing/paused/interrupted) in the queue. */
+  hasActiveMaterial(materialId: string): boolean
+  setTrusted(trusted: boolean): Promise<void>
   presets(): { id: string; title: string; isDefault: boolean }[]
   onEvent(listener: (status: PreprocessStatus) => void): () => void
+  onQueueEvent(listener: (snapshot: PreprocessQueueSnapshot) => void): () => void
   close(): Promise<void>
 }
 
@@ -56,12 +73,26 @@ export interface AsrApiConfig {
   language?: string
 }
 
+/**
+ * Credential-free compatibility signature for ASR configuration (model + language only).
+ * Deliberately excludes `apiKey` and endpoint secrets so checkpoint checks never persist or hash credentials.
+ */
+export function asrConfigSignatureOf(cfg: AsrApiConfig | undefined): string | undefined {
+  if (!cfg?.baseUrl?.trim() || !cfg?.apiKey?.trim()) return undefined
+  const model = cfg.model?.trim() || 'whisper-1'
+  const language = cfg.language?.trim() || ''
+  return createHash('sha256').update(JSON.stringify({ model, language })).digest('hex').slice(0, 16)
+}
+
 /** Wires `PipelineRunner` to the material store, the workspace and `_folio/task`. */
 export function createPreprocessService(options: {
   workspace: Workspace
+  workspaceId?: string
   materials: MaterialStore
   backend: AiBackend
   learning?: LearningPort
+  queueStore?: PreprocessQueueStore
+  trusted?: boolean
   getAsrConfig?: () => Promise<AsrApiConfig | undefined>
   log?: (message: string) => void
   /** Read on each call, so a hot-switched workspace is the one a job runs against. */
@@ -69,15 +100,19 @@ export function createPreprocessService(options: {
 }): PreprocessService {
   const log = options.log ?? ((): void => undefined)
   const workspace = (): Workspace => options.current?.().workspace ?? options.workspace
+  const workspaceId = options.workspaceId ?? workspaceIdForRoot(options.workspace.root)
   const store = options.materials
   let cachedAsr: AsrApiConfig | undefined
   const refreshAsr = async (): Promise<void> => {
     cachedAsr = await options.getAsrConfig?.().catch(() => undefined)
   }
   const ai = aiTasks(options.backend, workspace, log, options.learning, () => cachedAsr)
+  const queueBox: { current?: PreprocessQueueCoordinator } = {}
   const runner = new PipelineRunner(store, {
     ai,
     heartbeatIntervalMs: HEARTBEAT_MS,
+    onExternalCallState: event => queueBox.current?.recordExternalCallState(event),
+    asrConfigSignature: () => asrConfigSignatureOf(cachedAsr),
     extractAudio: async (videoPath, signal) => {
       const outPath = path.join(os.tmpdir(), `folio-asr-${randomUUID()}.mp3`)
       try {
@@ -130,33 +165,39 @@ export function createPreprocessService(options: {
     },
   })
   const listeners = new Set<(status: PreprocessStatus) => void>()
+  const queueListeners = new Set<(snapshot: PreprocessQueueSnapshot) => void>()
   /** Last start failure that never landed in a live run or a readable manifest (corrupt file, rejected start). */
   const startErrors = new Map<string, string>()
   // One chain per material keeps pushes in event order even though each one awaits a manifest read.
   const chains = new Map<string, Promise<void>>()
-  runner.onEvent(event => {
-    const next = (chains.get(event.materialId) ?? Promise.resolve())
-      .then(() => publish(event))
+  const enqueuePublish = (materialId: string, work: () => Promise<void>): void => {
+    const next = (chains.get(materialId) ?? Promise.resolve())
+      .then(work)
       .catch(error => log(`preprocess push failed: ${error instanceof Error ? error.message : String(error)}`))
-    chains.set(event.materialId, next)
+    chains.set(materialId, next)
     void next.then(() => {
-      if (chains.get(event.materialId) === next) chains.delete(event.materialId)
+      if (chains.get(materialId) === next) chains.delete(materialId)
     })
+  }
+  runner.onEvent(event => {
+    enqueuePublish(event.materialId, () => publish(event))
   })
 
   // Pushes carry the per-stage state from the manifest, like `status()` does. Without it every
   // stage except the live one reads `pending`, and the final push leaves the card all `pending`.
+  const hasTaskKind = (kind: TaskKind): boolean =>
+    options.backend.state().features.taskKinds.includes(kind)
+    || (options.learning !== undefined
+      && options.backend.state().features.aiAvailable
+      && options.learning.availableTaskKinds().includes(kind))
+
   const hasPreprocess = (): boolean =>
     options.backend.state().features.aiPreprocess
     || (options.learning !== undefined
       && options.backend.state().features.aiAvailable
       && options.learning.availableTaskKinds().some(k => k === 'chunk-understanding' || k === 'summarize'))
 
-  async function publish(event: PipelineEvent): Promise<void> {
-    const live = runner.status().find(row => row.materialId === event.materialId)
-    const terminal = event.type === 'done' || event.type === 'failed' || event.type === 'cancelled'
-    const manifest = await readManifest(store, event.materialId)
-    const status = toStatus(event.materialId, terminal ? eventStatus(event) : (live ?? eventStatus(event)), manifest, hasPreprocess(), startErrors.get(event.materialId))
+  function emitStatus(status: PreprocessStatus): void {
     for (const listener of listeners) {
       try {
         listener(status)
@@ -164,6 +205,25 @@ export function createPreprocessService(options: {
         log(`preprocess listener failed: ${error instanceof Error ? error.message : String(error)}`)
       }
     }
+  }
+
+  async function publish(event: PipelineEvent): Promise<void> {
+    const live = runner.status().find(row => row.materialId === event.materialId)
+    const terminal =
+      event.type === 'done'
+      || event.type === 'failed'
+      || event.type === 'cancelled'
+      || event.type === 'paused'
+      || event.type === 'interrupted'
+    const manifest = await readManifest(store, event.materialId)
+    const base = toStatus(
+      event.materialId,
+      terminal || event.type === 'pausing' ? eventStatus(event) : (live ?? eventStatus(event)),
+      manifest,
+      hasPreprocess(),
+      startErrors.get(event.materialId),
+    )
+    emitStatus(queue.overlayStatus(base))
   }
 
   function presetOf(presetId: string | undefined, correctSubtitles: boolean): PipelinePreset {
@@ -176,49 +236,63 @@ export function createPreprocessService(options: {
   async function one(materialId: string): Promise<PreprocessStatus> {
     const live = runner.status().find(row => row.materialId === materialId)
     const manifest = await readManifest(store, materialId)
-    return toStatus(materialId, live, manifest, hasPreprocess(), startErrors.get(materialId))
+    const transcriptRevision = await store.transcriptRevision(materialId).catch(() => undefined)
+    const base = toStatus(materialId, live, manifest, hasPreprocess(), startErrors.get(materialId))
+    return queue.overlayStatus({
+      ...base,
+      ...(transcriptRevision === undefined ? {} : { transcriptRevision }),
+    })
   }
+
+  const queue = new PreprocessQueueCoordinator({
+    workspaceId,
+    workspace,
+    materials: store,
+    runner,
+    queueStore: options.queueStore ?? new PreprocessQueueStore(),
+    trusted: options.trusted !== false,
+    presetOf,
+    hasUnderstandingAi: () => hasTaskKind('chunk-understanding'),
+    hasSummaryAi: () => hasTaskKind('summarize'),
+    hasTranscribe: () => Boolean(cachedAsr?.baseUrl?.trim() && cachedAsr?.apiKey?.trim()),
+    asrConfigSignature: () => asrConfigSignatureOf(cachedAsr),
+    refreshAsr,
+    describeError: describePreprocessError,
+    onQueueChanged: snapshot => {
+      for (const listener of queueListeners) {
+        try {
+          listener(snapshot)
+        } catch (error) {
+          log(`preprocess queue listener failed: ${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
+    },
+    onMaterialStatusChanged: materialId => {
+      enqueuePublish(materialId, async () => {
+        emitStatus(await one(materialId))
+      })
+    },
+    log,
+  })
+  queueBox.current = queue
 
   return {
     async start(materialId, startOptions) {
-      await refreshAsr()
-      const known = await store.get(materialId)
-      if (known === undefined) throw new MaterialStoreError('not_found', `no such material: ${materialId}`)
-      const preset = presetOf(startOptions?.presetId, startOptions?.correctSubtitles === true)
-      const mode = startOptions?.mode ?? 'continue'
-      if (runner.status().some(row => row.materialId === materialId && (row.phase === 'running' || row.phase === 'queued'))) {
-        return one(materialId)
-      }
-      let resetCorruptManifest = false
-      if (mode === 'restart') {
-        const current = await readManifest(store, materialId)
-        resetCorruptManifest = current?.readError === 'corrupt'
-      }
       startErrors.delete(materialId)
-      const run = runner.start(materialId, preset, {
-        transcriptRevision: await store.transcriptRevision(materialId),
-        ...(mode === 'restart' ? { force: true, ...(resetCorruptManifest ? { resetCorruptManifest: true } : {}) } : {}),
-        ...(mode === 'retry-failed' ? { retryExhausted: true } : {}),
-      })
-      run.catch(error => {
-        const message = error instanceof Error ? error.message : String(error)
-        startErrors.set(materialId, message)
-        log(`preprocess ${materialId} failed: ${message}`)
-      })
+      const outcome = await queue.enqueueSingle(materialId, startOptions)
+      if (outcome.immediateError !== undefined) {
+        startErrors.set(materialId, outcome.immediateError)
+      }
       return one(materialId)
     },
     async cancel(materialId) {
       const known = await store.get(materialId)
       if (known === undefined) throw new MaterialStoreError('not_found', `no such material: ${materialId}`)
-      await runner.cancel(materialId)
-      const deadline = Date.now() + CANCEL_WAIT_MS
-      while (runner.status().some(row => row.materialId === materialId && (row.phase === 'queued' || row.phase === 'running'))) {
-        if (Date.now() >= deadline) break
-        await new Promise(resolve => setTimeout(resolve, CANCEL_POLL_MS))
-      }
+      await queue.cancelMaterial(materialId, CANCEL_WAIT_MS)
       return one(materialId)
     },
     async status(materialId) {
+      await queue.ready()
       if (materialId !== undefined) {
         const known = await store.get(materialId)
         if (known === undefined) throw new MaterialStoreError('not_found', `no such material: ${materialId}`)
@@ -229,13 +303,22 @@ export function createPreprocessService(options: {
       for (const material of materials) items.push(await one(material.id))
       return items
     },
-    busy: () => runner.status().some(row => row.phase === 'running' || row.phase === 'queued'),
+    createBatch: params => queue.createBatch(params),
+    queueStatus: () => queue.snapshot(),
+    controlQueue: params => queue.control(params),
+    busy: () => queue.busy(),
+    hasActiveMaterial: materialId => queue.hasActiveMaterial(materialId),
+    setTrusted: trusted => queue.setTrusted(trusted),
     presets: () => [{ id: DEFAULT_PIPELINE_PRESET.id, title: '视频默认', isDefault: true }],
     onEvent(listener) {
       listeners.add(listener)
       return () => listeners.delete(listener)
     },
-    close: () => runner.close(),
+    onQueueEvent(listener) {
+      queueListeners.add(listener)
+      return () => queueListeners.delete(listener)
+    },
+    close: () => queue.close(),
   }
 }
 
@@ -459,6 +542,7 @@ export function toStatus(
     ...(chunks === undefined ? {} : { chunks }),
     ...(error === undefined || phase === 'done' ? {} : { error: describePreprocessError(error) }),
     ...(error === undefined || phase === 'done' ? {} : { errorDetail: error }),
+    ...(live?.waitingForExternalCall === true ? { waitingForInFlightRequest: true } : {}),
     retryable: readError === 'unsupported' ? false : phase === 'failed' || phase === 'interrupted',
     aiAvailable,
     ...(startedAt === undefined ? {} : { startedAt }),
@@ -486,12 +570,25 @@ export function describePreprocessError(error: string): string {
 }
 
 function stageStatus(stage: PipelineStage, row: StageState | undefined, live: PipelineStatus | undefined): PreprocessStatus['stages'][number]['status'] {
-  if (live !== undefined && live.stage === stage && (live.phase === 'running' || live.phase === 'queued')) return 'running'
+  if (live !== undefined && live.stage === stage && (live.phase === 'running' || live.phase === 'queued' || live.phase === 'pausing')) return 'running'
   return row?.status ?? 'pending'
 }
 
 function eventStatus(event: PipelineEvent): PipelineStatus {
-  const phase = event.type === 'done' ? 'done' : event.type === 'failed' ? 'failed' : event.type === 'cancelled' ? 'cancelled' : 'running'
+  const phase =
+    event.type === 'done'
+      ? 'done'
+      : event.type === 'failed'
+        ? 'failed'
+        : event.type === 'cancelled'
+          ? 'cancelled'
+          : event.type === 'paused'
+            ? 'paused'
+            : event.type === 'pausing'
+              ? 'pausing'
+              : event.type === 'interrupted'
+                ? 'interrupted'
+                : 'running'
   return {
     materialId: event.materialId,
     phase,
@@ -499,6 +596,7 @@ function eventStatus(event: PipelineEvent): PipelineStatus {
     ...(event.progress === undefined ? {} : { progress: event.progress }),
     ...(event.chunk === undefined ? {} : { currentChunk: event.chunk }),
     ...(event.error === undefined ? {} : { lastError: event.error }),
+    ...(event.waitingForExternalCall === true ? { waitingForExternalCall: true } : {}),
     ...(event.runId === undefined || event.runId === '' ? {} : { runId: event.runId }),
   }
 }
