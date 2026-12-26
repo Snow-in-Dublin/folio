@@ -1,4 +1,4 @@
-import type { EditorState } from '@codemirror/state'
+import type { EditorState, StateEffect } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
 import { movePath } from '../lib/files.ts'
 
@@ -9,10 +9,15 @@ interface CachedEditor {
   /** Document instance id; reopening a closed path in the same workspace gets a new entryId. */
   entryId: number
   scrollTop: number
+  /** CodeMirror scroll anchor snapshot (`view.scrollSnapshot()`) for exact restoration across async layout/widgets. */
+  scrollSnapshot?: StateEffect<unknown> | undefined
+  /** Document length when `scrollSnapshot` was captured (guards against stale offsets after background edits). */
+  scrollSnapshotDocLength?: number | undefined
 }
 
 export function createEditorRuntime() {
   const cache = new Map<string, CachedEditor>()
+  const previewScrollMap = new Map<string, number>()
   const live = new Map<string, EditorView>()
   let workspaceGen = 1
 
@@ -23,10 +28,14 @@ export function createEditorRuntime() {
       if (gen !== workspaceGen) return
       cache.set(path, value)
     },
-    delete: (path: string): void => void cache.delete(path),
+    delete(path: string): void {
+      cache.delete(path)
+      previewScrollMap.delete(path)
+    },
     clear(): void {
       workspaceGen += 1
       cache.clear()
+      previewScrollMap.clear()
       live.clear()
     },
     /** The file or folder was renamed in the explorer. */
@@ -38,7 +47,26 @@ export function createEditorRuntime() {
           cache.set(moved, value)
         }
       }
+      for (const [path, scrollTop] of [...previewScrollMap]) {
+        const moved = movePath(path, from, to)
+        if (moved !== path) {
+          previewScrollMap.delete(path)
+          previewScrollMap.set(moved, scrollTop)
+        }
+      }
     },
+  }
+
+  /** Saved scroll position for Markdown Preview tabs, scoped to the active workspace generation. */
+  const previewScroll = {
+    currentGen: (): number => workspaceGen,
+    get: (path: string, gen = workspaceGen): number | undefined =>
+      gen === workspaceGen ? previewScrollMap.get(path) : undefined,
+    set: (path: string, scrollTop: number, gen = workspaceGen): void => {
+      if (gen !== workspaceGen) return
+      previewScrollMap.set(path, Math.max(0, scrollTop))
+    },
+    delete: (path: string): void => void previewScrollMap.delete(path),
   }
 
   /** Mounted views, by file path (for reading the selection when a question is sent). */
@@ -131,7 +159,7 @@ export function createEditorRuntime() {
     return from === to ? '' : view.state.sliceDoc(from, Math.min(to, from + limit))
   }
 
-  return { editorCache, liveEditors, pendingEditorInsert, selectedText }
+  return { editorCache, previewScroll, liveEditors, pendingEditorInsert, selectedText }
 }
 
 /** The document selection when it sits inside `root` (the transcript). `''` otherwise. */

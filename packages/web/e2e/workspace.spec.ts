@@ -296,3 +296,118 @@ test('overflow picker and keyboard switch tabs without changing the focused grou
   await expect(tab.getByRole('img', { name: '有未保存的修改' })).toBeAttached()
   expect((await tab.boundingBox())?.width).toEqual(width)
 })
+
+test('preserves markdown reading scroll position across tab switches and Edit/Preview mode switches', async ({
+  app: page,
+  server,
+  problems,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 720 })
+  const makeLongDoc = (title: string) =>
+    [
+      `# ${title}`,
+      '',
+      ...Array.from(
+        { length: 90 },
+        (_, i) => `## 第 ${i + 1} 节\n\n这是 ${title} 的第 ${i + 1} 段正文内容，用于验证切换标签页与阅读预览时保持阅读进度不回到顶部。`,
+      ),
+      '',
+    ].join('\n')
+
+  await server.write('alpha.md', makeLongDoc('文档 Alpha'))
+  await server.write('beta.md', makeLongDoc('文档 Beta'))
+  await page.reload()
+
+  await page.getByRole('treeitem', { name: 'alpha.md', exact: true }).click()
+  await expect(page.getByRole('tab', { name: 'alpha.md' })).toHaveAttribute('aria-selected', 'true')
+  await page.getByRole('treeitem', { name: 'beta.md', exact: true }).click()
+  await expect(page.getByRole('tab', { name: 'beta.md' })).toHaveAttribute('aria-selected', 'true')
+
+  // 1. Edit mode: scroll alpha.md and beta.md to distinct positions (caret remains at top), switch tabs back and forth
+  await page.getByRole('tab', { name: 'alpha.md' }).click()
+  await expect(page.locator('.cm-scroller')).toBeVisible()
+  const alphaEditTarget = await page.locator('.cm-scroller').evaluate(el => {
+    const target = Math.min(1800, Math.floor((el.scrollHeight - el.clientHeight) * 0.6))
+    el.scrollTop = target
+    return el.scrollTop
+  })
+  expect(alphaEditTarget).toBeGreaterThan(600)
+  await page.waitForTimeout(80)
+
+  await page.getByRole('tab', { name: 'beta.md' }).click()
+  await expect(page.locator('.cm-scroller')).toBeVisible()
+  const betaEditTarget = await page.locator('.cm-scroller').evaluate(el => {
+    const target = Math.min(900, Math.floor((el.scrollHeight - el.clientHeight) * 0.3))
+    el.scrollTop = target
+    return el.scrollTop
+  })
+  expect(betaEditTarget).toBeGreaterThan(300)
+  await page.waitForTimeout(80)
+
+  // Switch back to alpha.md (and wait a couple frames to ensure CodeMirror measure doesn't jump back to 0)
+  await page.getByRole('tab', { name: 'alpha.md' }).click()
+  await expect
+    .poll(() => page.locator('.cm-scroller').evaluate(el => el.scrollTop))
+    .toBeGreaterThan(alphaEditTarget - 120)
+  await page.waitForTimeout(150)
+  const alphaEditRestored = await page.locator('.cm-scroller').evaluate(el => el.scrollTop)
+  expect(Math.abs(alphaEditRestored - alphaEditTarget)).toBeLessThan(120)
+
+  // Switch back to beta.md -> also preserved
+  await page.getByRole('tab', { name: 'beta.md' }).click()
+  await expect
+    .poll(() => page.locator('.cm-scroller').evaluate(el => el.scrollTop))
+    .toBeGreaterThan(betaEditTarget - 120)
+
+  // 2. Preview mode: scroll alpha.md & beta.md in Preview, switch tabs back and forth
+  await page.getByRole('tab', { name: 'alpha.md' }).click()
+  await page.getByTestId('doc-more-btn').click()
+  await page.getByRole('menuitem', { name: '阅读预览' }).click()
+  const preview = page.getByTestId('markdown-preview')
+  await expect(preview).toBeVisible()
+
+  const alphaPreviewTarget = await preview.evaluate(el => {
+    const target = Math.min(2000, Math.floor((el.scrollHeight - el.clientHeight) * 0.65))
+    el.scrollTop = target
+    return el.scrollTop
+  })
+  expect(alphaPreviewTarget).toBeGreaterThan(600)
+  await page.waitForTimeout(80)
+
+  await page.getByRole('tab', { name: 'beta.md' }).click()
+  await expect(preview).toBeVisible()
+  const betaPreviewTarget = await preview.evaluate(el => {
+    const target = Math.min(1000, Math.floor((el.scrollHeight - el.clientHeight) * 0.35))
+    el.scrollTop = target
+    return el.scrollTop
+  })
+  expect(betaPreviewTarget).toBeGreaterThan(300)
+  await page.waitForTimeout(80)
+
+  // Switch back to alpha.md in Preview -> exact reading progress preserved
+  await page.getByRole('tab', { name: 'alpha.md' }).click()
+  await expect(preview).toBeVisible()
+  await expect
+    .poll(() => preview.evaluate(el => el.scrollTop))
+    .toBeGreaterThan(alphaPreviewTarget - 20)
+  const alphaPreviewRestored = await preview.evaluate(el => el.scrollTop)
+  expect(Math.abs(alphaPreviewRestored - alphaPreviewTarget)).toBeLessThan(20)
+
+  // Switch back to beta.md in Preview -> also preserved
+  await page.getByRole('tab', { name: 'beta.md' }).click()
+  await expect(preview).toBeVisible()
+  await expect
+    .poll(() => preview.evaluate(el => el.scrollTop))
+    .toBeGreaterThan(betaPreviewTarget - 20)
+
+  // 3. Switch back to alpha.md -> back to Edit mode -> Edit scroll position survived display:none AND tab switch!
+  await page.getByRole('tab', { name: 'alpha.md' }).click()
+  await page.getByTestId('doc-more-btn').click()
+  await page.getByRole('menuitem', { name: '实时编辑' }).click()
+  await expect(page.locator('.cm-scroller')).toBeVisible()
+  await expect
+    .poll(() => page.locator('.cm-scroller').evaluate(el => el.scrollTop))
+    .toBeGreaterThan(alphaEditTarget - 120)
+
+  expect(problems).toEqual([])
+})

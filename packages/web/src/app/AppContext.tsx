@@ -1103,9 +1103,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (livePath === from || livePath.startsWith(from + '/')) {
           const liveEntry = docs.get(livePath)
           if (liveEntry !== undefined && liveEntry.status === 'ready') {
+            const existing = editorCache.get(livePath, gen)
+            const liveVisible = view.scrollDOM.isConnected && view.scrollDOM.clientHeight > 0
             editorCache.set(
               livePath,
-              { state: view.state, revision: liveEntry.revision, entryId: liveEntry.entryId, scrollTop: view.scrollDOM.scrollTop },
+              {
+                state: view.state,
+                revision: liveEntry.revision,
+                entryId: liveEntry.entryId,
+                scrollTop: liveVisible ? view.scrollDOM.scrollTop : (existing?.scrollTop ?? 0),
+                scrollSnapshot: liveVisible ? view.scrollSnapshot() : existing?.scrollSnapshot,
+                scrollSnapshotDocLength: liveVisible ? view.state.doc.length : existing?.scrollSnapshotDocLength,
+              },
               gen,
             )
             const liveText = view.state.doc.toString()

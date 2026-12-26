@@ -476,6 +476,101 @@ export function MarkdownPreview({ text, docPath, wideMode = false, visible = tru
     return () => setOverlayEls(null)
   }, [docPath])
 
+  // Persist and restore Markdown Preview scroll position across tab switches, Edit<->Preview switches,
+  // and compact split visibility toggles (where `hidden` resets DOM `scrollTop` to 0).
+  useLayoutEffect(() => {
+    const scrollEl = wrapRef.current
+    const previewScroll = appCtx?.runtime.editors.previewScroll
+    if (scrollEl === null || docPath === undefined || previewScroll === undefined) return undefined
+
+    const mountGen = previewScroll.currentGen()
+    let targetTop = previewScroll.get(docPath, mountGen) ?? 0
+    let restoring = false
+    let rafId: number | null = null
+    let timerId: number | null = null
+    let ro: ResizeObserver | null = null
+
+    const stopRestoring = (): void => {
+      if (!restoring) return
+      restoring = false
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId)
+        rafId = null
+      }
+      if (timerId !== null) {
+        window.clearTimeout(timerId)
+        timerId = null
+      }
+      ro?.disconnect()
+      ro = null
+    }
+
+    const saveLive = (): void => {
+      if (restoring || !scrollEl.isConnected || scrollEl.clientHeight <= 0) return
+      targetTop = scrollEl.scrollTop
+      previewScroll.set(docPath, targetTop, mountGen)
+    }
+
+    const onScroll = (): void => {
+      saveLive()
+    }
+
+    const onUserInteract = (): void => {
+      stopRestoring()
+    }
+
+    scrollEl.addEventListener('scroll', onScroll, { passive: true })
+    scrollEl.addEventListener('wheel', onUserInteract, { capture: true, passive: true })
+    scrollEl.addEventListener('pointerdown', onUserInteract, { capture: true, passive: true })
+    scrollEl.addEventListener('touchstart', onUserInteract, { capture: true, passive: true })
+    scrollEl.addEventListener('keydown', onUserInteract, { capture: true, passive: true })
+
+    if (visible && targetTop > 0 && scrollEl.clientHeight > 0) {
+      restoring = true
+      scrollEl.scrollTop = targetTop
+      if (scrollEl.scrollTop >= targetTop - 2) {
+        rafId = window.requestAnimationFrame(() => {
+          rafId = null
+          stopRestoring()
+        })
+      } else {
+        const paper = paperRef.current
+        if (typeof ResizeObserver !== 'undefined' && paper !== null) {
+          ro = new ResizeObserver(() => {
+            if (!restoring || !scrollEl.isConnected || scrollEl.clientHeight <= 0) return
+            scrollEl.scrollTop = targetTop
+            if (scrollEl.scrollTop >= targetTop - 2) {
+              rafId = window.requestAnimationFrame(() => {
+                rafId = null
+                stopRestoring()
+              })
+            }
+          })
+          ro.observe(paper)
+        }
+        timerId = window.setTimeout(() => {
+          timerId = null
+          stopRestoring()
+        }, 1500)
+      }
+    }
+
+    return () => {
+      const wasRestoring = restoring
+      stopRestoring()
+      scrollEl.removeEventListener('scroll', onScroll)
+      scrollEl.removeEventListener('wheel', onUserInteract, true)
+      scrollEl.removeEventListener('pointerdown', onUserInteract, true)
+      scrollEl.removeEventListener('touchstart', onUserInteract, true)
+      scrollEl.removeEventListener('keydown', onUserInteract, true)
+      if (!wasRestoring && scrollEl.isConnected && scrollEl.clientHeight > 0) {
+        previewScroll.set(docPath, scrollEl.scrollTop, mountGen)
+      } else if (targetTop > 0) {
+        previewScroll.set(docPath, targetTop, mountGen)
+      }
+    }
+  }, [appCtx?.runtime.editors.previewScroll, docPath, visible])
+
   useEffect(() => {
     setLayoutSignal(n => n + 1)
     for (const fn of [...previewLayoutListenersRef.current]) {

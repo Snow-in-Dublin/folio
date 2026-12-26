@@ -1,10 +1,11 @@
 import { isolateHistory } from '@codemirror/commands'
 import { EditorState } from '@codemirror/state'
+import type { StateEffect } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import { formatTimestamp } from '@folio/shared'
 import { getCachedVideoFrame, requestVideoFrame } from '../player/videoFramePreview.ts'
 import { Icon } from '../ui/Icon.tsx'
-import { useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ClipboardEvent as ReactClipboardEvent, DragEvent as ReactDragEvent, KeyboardEvent as ReactKeyboardEvent } from 'react'
 import type { UploadPrepareItem } from '@folio/protocol'
 import type { PluginDocumentChange } from '@folio/plugin-sdk/web'
@@ -126,6 +127,7 @@ function cspNonce(): string | undefined {
  */
 export function MarkdownEditor(props: MarkdownEditorProps) {
   const { path, entry, docs, markdown } = props
+  const visible = props.visible ?? true
   const { editorCache, liveEditors, pendingEditorInsert } = props.editors
   const appCtx = useContext(AppContext)
   const locale = useLocale()
@@ -634,6 +636,147 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
       ...(caret === undefined ? {} : { caret }),
     })
 
+  const savedScrollRef = useRef<{
+    scrollTop: number
+    scrollSnapshot?: StateEffect<unknown> | undefined
+    scrollSnapshotDocLength?: number | undefined
+  }>({ scrollTop: 0 })
+  const restoringScrollRef = useRef(false)
+  const cancelScrollRestoreRef = useRef<(() => void) | null>(null)
+
+  const captureLiveScroll = (view: EditorView | null): void => {
+    if (view === null || restoringScrollRef.current) return
+    const scroller = view.scrollDOM
+    // Detached DOM (React useEffect unmount) or hidden DOM (display: none in Preview / compact split) reports scrollTop=0 & clientHeight=0.
+    if (!scroller.isConnected || scroller.clientHeight <= 0) return
+    savedScrollRef.current = {
+      scrollTop: scroller.scrollTop,
+      scrollSnapshot: view.scrollSnapshot(),
+      scrollSnapshotDocLength: view.state.doc.length,
+    }
+  }
+
+  const cancelPendingScrollRestore = (): void => {
+    cancelScrollRestoreRef.current?.()
+    cancelScrollRestoreRef.current = null
+    restoringScrollRef.current = false
+  }
+
+  const restoreSavedScroll = (view: EditorView): void => {
+    cancelPendingScrollRestore()
+    const saved = savedScrollRef.current
+    if (saved.scrollTop <= 0 && saved.scrollSnapshot === undefined) return
+    const scroller = view.scrollDOM
+    if (!scroller.isConnected || scroller.clientHeight <= 0) return
+
+    const canUseSnapshot =
+      saved.scrollSnapshot !== undefined
+      && (saved.scrollSnapshotDocLength === undefined || saved.scrollSnapshotDocLength === view.state.doc.length)
+
+    restoringScrollRef.current = true
+    let done = false
+    let rafId: number | null = null
+    let timerId: number | null = null
+    let ro: ResizeObserver | null = null
+
+    const finish = (preserveSaved: boolean): void => {
+      if (done) return
+      done = true
+      if (rafId !== null) window.cancelAnimationFrame(rafId)
+      if (timerId !== null) window.clearTimeout(timerId)
+      ro?.disconnect()
+      scroller.removeEventListener('wheel', onUserInteract, true)
+      scroller.removeEventListener('pointerdown', onUserInteract, true)
+      scroller.removeEventListener('touchstart', onUserInteract, true)
+      view.contentDOM.removeEventListener('keydown', onUserInteract, true)
+      restoringScrollRef.current = false
+      cancelScrollRestoreRef.current = null
+      if (!preserveSaved) captureLiveScroll(view)
+    }
+
+    const onUserInteract = (): void => {
+      finish(false)
+    }
+
+    const applyTarget = (allowPixelFallback: boolean): boolean => {
+      if (done || !scroller.isConnected || scroller.clientHeight <= 0) return false
+      if (canUseSnapshot && saved.scrollSnapshot !== undefined) {
+        view.dispatch({ effects: saved.scrollSnapshot })
+        if (allowPixelFallback && saved.scrollTop > 0 && scroller.scrollTop === 0) {
+          scroller.scrollTop = saved.scrollTop
+        }
+      } else if (saved.scrollTop > 0 && Math.abs(scroller.scrollTop - saved.scrollTop) > 1) {
+        scroller.scrollTop = saved.scrollTop
+      }
+      return saved.scrollTop <= 0 || scroller.scrollTop >= saved.scrollTop - 2
+    }
+
+    scroller.addEventListener('wheel', onUserInteract, { capture: true, passive: true })
+    scroller.addEventListener('pointerdown', onUserInteract, { capture: true, passive: true })
+    scroller.addEventListener('touchstart', onUserInteract, { capture: true, passive: true })
+    view.contentDOM.addEventListener('keydown', onUserInteract, { capture: true, passive: true })
+    cancelScrollRestoreRef.current = () => finish(true)
+
+    const reachedImmediately = applyTarget(true)
+    if (reachedImmediately) {
+      // Wait one frame for CodeMirror's scrollSnapshot measure & programmatic scroll event to settle.
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null
+        if (!done && saved.scrollTop > 0 && scroller.scrollTop < saved.scrollTop - 2) {
+          applyTarget(false)
+        }
+        finish(true)
+      })
+      return
+    }
+
+    // Content (wrapped lines, images, KaTeX, widgets) has not expanded to full height yet: re-apply until settled or user interacts.
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => {
+        if (applyTarget(false)) {
+          rafId = window.requestAnimationFrame(() => {
+            rafId = null
+            finish(true)
+          })
+        }
+      })
+      ro.observe(view.contentDOM)
+    }
+    rafId = window.requestAnimationFrame(() => {
+      rafId = null
+      if (applyTarget(false)) {
+        finish(true)
+      }
+    })
+    timerId = window.setTimeout(() => {
+      timerId = null
+      finish(true)
+    }, 1200)
+  }
+
+  // Snapshot live scroll synchronously BEFORE React detaches the DOM on tab switch or unmount
+  // (React 18/19 runs `useEffect` cleanups after DOM removal, when `scrollDOM.scrollTop` is already 0).
+  useLayoutEffect(() => {
+    return () => {
+      captureLiveScroll(viewRef.current)
+      cancelPendingScrollRestore()
+    }
+  }, [path, markdown, docs])
+
+  // Restore scroll position when becoming visible again (e.g., Preview -> Edit or compact split pane switch;
+  // `display: none` resets `.cm-scroller.scrollTop` to 0 while hidden).
+  useLayoutEffect(() => {
+    if (!visible) {
+      cancelPendingScrollRestore()
+      return
+    }
+    const view = viewRef.current
+    if (view !== null) {
+      restoreSavedScroll(view)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visible])
+
   useEffect(() => {
     const parent = host.current
     if (parent === null) return undefined
@@ -644,17 +787,25 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     const reuse = cached !== undefined && cached.entryId === mountEntryId && cached.revision === current.revision
     userPlacedCursorRef.current = reuse && (pendingEditorInsert.peekCursor?.(path) !== undefined || pendingEditorInsert.peekRange(path) !== undefined)
     revisionRef.current = current.revision
+    savedScrollRef.current = reuse
+      ? {
+          scrollTop: cached.scrollTop,
+          scrollSnapshot: cached.scrollSnapshot,
+          scrollSnapshotDocLength: cached.scrollSnapshotDocLength,
+        }
+      : { scrollTop: 0 }
     const view = new EditorView({ state: reuse ? cached.state : buildState(current.draftOverride ?? current.text), parent })
     viewRef.current = view
     setOverlayEls({ scrollEl: view.scrollDOM, contentEl: view.contentDOM })
     liveEditors.set(path, view)
     docs.registerBuffer(path, () => view.state.doc.toString(), mountEntryId)
     if (current.draftOverride !== undefined) docs.consumeDraftOverride(path, mountEntryId)
-    if (reuse) view.scrollDOM.scrollTop = cached.scrollTop
+    if (reuse) restoreSavedScroll(view)
     latest.current.onCursor(cursorPosition(view.state))
     setOutlineTick(tick => tick + 1)
     const queued = pendingEditorInsert.take(path)
     if (queued !== null) {
+      cancelPendingScrollRestore()
       const hasRange = queued.from !== undefined && queued.to !== undefined && queued.to <= view.state.doc.length
       const from = hasRange ? queued.from! : view.state.doc.length
       const to = hasRange ? queued.to! : view.state.doc.length
@@ -668,6 +819,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     }
 
     const onScroll = () => {
+      captureLiveScroll(view)
       setSelBar(null)
       setSlashTrigger(null)
       setLatexCmdTrigger(null)
@@ -695,6 +847,8 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     view.contentDOM.addEventListener('compositionend', applyPendingReload)
 
     return () => {
+      captureLiveScroll(view)
+      cancelPendingScrollRestore()
       view.scrollDOM.removeEventListener('scroll', onScroll)
       view.contentDOM.removeEventListener('blur', onBlur)
       view.contentDOM.removeEventListener('compositionend', applyPendingReload)
@@ -702,7 +856,18 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
       const finalState = view.state
       const latestEntry = docs.get(path)
       if (latestEntry?.entryId === mountEntryId && latestEntry.revision === revisionRef.current) {
-        editorCache.set(path, { state: finalState, revision: revisionRef.current, entryId: mountEntryId, scrollTop: view.scrollDOM.scrollTop }, mountGen)
+        editorCache.set(
+          path,
+          {
+            state: finalState,
+            revision: revisionRef.current,
+            entryId: mountEntryId,
+            scrollTop: savedScrollRef.current.scrollTop,
+            scrollSnapshot: savedScrollRef.current.scrollSnapshot,
+            scrollSnapshotDocLength: savedScrollRef.current.scrollSnapshotDocLength,
+          },
+          mountGen,
+        )
         docs.registerBuffer(path, () => finalState.doc.toString(), mountEntryId)
         if (userPlacedCursorRef.current) {
           pendingEditorInsert.rememberRange(path, view.state.selection.main.from, view.state.selection.main.to, mountGen)
@@ -748,6 +913,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
       if (destination.focus) view.contentDOM.focus({ preventScroll: true })
       return
     }
+    cancelPendingScrollRestore()
     userPlacedCursorRef.current = true
     if (destination.focus) view.focus()
     const doc = view.state.doc
@@ -1068,6 +1234,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
   const jumpToHeading = (heading: HeadingItem, closeAfter = false) => {
     const view = viewRef.current
     if (!view) return
+    cancelPendingScrollRestore()
     const target = Math.min(heading.from, view.state.doc.length)
     view.dispatch({ selection: { anchor: target }, effects: EditorView.scrollIntoView(target, { y: 'center' }) })
     if (closeAfter) {
