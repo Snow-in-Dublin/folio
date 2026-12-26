@@ -306,6 +306,18 @@ if (existsSync(path.join(stage, 'app', 'node_modules', '@openai')) || forbiddenB
 const webDist = path.join(root, 'packages/web/dist')
 cpSync(webDist, path.join(stage, 'web'), { recursive: true })
 
+const pluginsSrc = path.join(root, 'plugins')
+if (existsSync(pluginsSrc)) {
+  const pluginsDest = path.join(stage, 'plugins')
+  mkdirSync(pluginsDest, { recursive: true })
+  for (const entry of readdirSync(pluginsSrc, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.name.startsWith('.')) continue
+    const candidate = path.join(pluginsSrc, entry.name)
+    if (!existsSync(path.join(candidate, 'folio-plugin.json'))) continue
+    copyResolved(candidate, path.join(pluginsDest, entry.name))
+  }
+}
+
 writeFileSync(path.join(stage, 'start.mjs'), START_MJS)
 writeFileSync(path.join(stage, 'check-node.cjs'), readFileSync(new URL('./check-node.cjs', import.meta.url)))
 writeFileSync(path.join(stage, 'start.cmd'), START_CMD)

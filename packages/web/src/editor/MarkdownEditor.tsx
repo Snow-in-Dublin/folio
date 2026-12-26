@@ -7,22 +7,25 @@ import { Icon } from '../ui/Icon.tsx'
 import { useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { ClipboardEvent as ReactClipboardEvent, DragEvent as ReactDragEvent, KeyboardEvent as ReactKeyboardEvent } from 'react'
 import type { UploadPrepareItem } from '@folio/protocol'
+import type { PluginDocumentChange } from '@folio/plugin-sdk/web'
 import { AppContext } from '../app/AppContext.tsx'
 import type { OpenOptions } from '../app/AppContext.tsx'
 import type { AppRuntime } from '../app/appRuntime.ts'
 import { getEditorPhrases, t, useLocale } from '../i18n/index.ts'
 import { basename, dirname } from '../lib/files.ts'
 import { isImeComposing } from '../lib/keyboard.ts'
+import { PluginEditorOverlaySlot } from '../plugins/PluginSlots.tsx'
 import type { DocEntry, DocumentStore } from '../state/documents.ts'
 import { ContextMenu } from '../ui/ContextMenu.tsx'
 import type { MenuItem } from '../ui/ContextMenu.tsx'
 import { streamUploadChunks, toFileSpecs } from '../uploads/uploadClient.ts'
 import type { LocalUploadEntry } from '../uploads/uploadClient.ts'
+import { createCodeMirrorAnchorService, viewUpdateToDocumentChange } from './anchorService.ts'
 import { createCompletionExtension } from './completion.ts'
 import type { CompletionExtensionOptions } from './completion.ts'
-import { completionSlot, createEditorState, cursorPosition, phrasesSlot, pluginExtensionsSlot } from './extensions.ts'
+import { completionSlot, createEditorState, cursorPosition, phrasesSlot, pluginExtensionsSlot, pluginImageWidgetsSlot } from './extensions.ts'
 import type { CursorPosition, EditorHandlers } from './extensions.ts'
-import { relativePathFromNote } from './livePreview.ts'
+import { pluginImageWidgetsFacet, relativePathFromNote } from './livePreview.ts'
 import { LatexQuickEditor } from './LatexQuickEditor.tsx'
 import { detectLatexCommandTrigger, filterLatexCommands, formatMathMarkdown } from './latexQuickEdit.ts'
 import type { LatexCommandItem, LatexCommandTrigger } from './latexQuickEdit.ts'
@@ -62,6 +65,8 @@ export interface MarkdownEditorProps {
   onToggleOutline?(): void
   /** Optional wide reading mode (Notion Full Width toggle). */
   wideMode?: boolean
+  /** Whether the editor is currently visible (false while hidden behind Preview or compact split). */
+  visible?: boolean
 }
 
 const TOOLBAR_STORAGE_KEY = 'folio:editor-toolbar-open'
@@ -171,6 +176,29 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
   const userPlacedCursorRef = useRef(false)
   const [outlineTick, setOutlineTick] = useState(0)
   const [uploadingCount, setUploadingCount] = useState(0)
+  const [overlayEls, setOverlayEls] = useState<{ scrollEl: HTMLElement; contentEl: HTMLElement } | null>(null)
+  const docChangeListenersRef = useRef<Set<(change: PluginDocumentChange) => void>>(new Set())
+  const anchorLayoutListenersRef = useRef<Set<() => void>>(new Set())
+
+  const anchorService = useMemo(
+    () =>
+      createCodeMirrorAnchorService({
+        getView: () => viewRef.current,
+        subscribeLayoutChange: listener => {
+          anchorLayoutListenersRef.current.add(listener)
+          return () => {
+            anchorLayoutListenersRef.current.delete(listener)
+          }
+        },
+        subscribeDocumentChange: listener => {
+          docChangeListenersRef.current.add(listener)
+          return () => {
+            docChangeListenersRef.current.delete(listener)
+          }
+        },
+      }),
+    [],
+  )
 
   const slashItems = ((): SlashCommandItem[] => {
     if (slashTrigger === null) return []
@@ -195,13 +223,6 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     return [...base, ...pluginItems]
   })()
   const latexCmdItems = latexCmdTrigger === null ? [] : filterLatexCommands(latexCmdTrigger.query)
-
-  useEffect(() => {
-    const view = viewRef.current
-    if (!view || !markdown) return
-    const exts = appCtx?.pluginSnapshot.editorExtensions ?? []
-    view.dispatch({ effects: pluginExtensionsSlot.reconfigure([...exts]) })
-  }, [appCtx?.pluginSnapshot.editorExtensions, markdown])
 
   useEffect(() => {
     setSlashIdx(0)
@@ -578,6 +599,25 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
         syncSlash(viewRef.current)
         syncLatexCmd(viewRef.current)
       },
+      onDocUpdate: update => {
+        if (update.docChanged) {
+          const change = viewUpdateToDocumentChange(path, update)
+          for (const fn of [...docChangeListenersRef.current]) {
+            try {
+              fn(change)
+            } catch (error) {
+              console.warn('[folio:plugin]', 'editor.onDocumentChange failed:', error instanceof Error ? error.message : String(error))
+            }
+          }
+        }
+        for (const fn of [...anchorLayoutListenersRef.current]) {
+          try {
+            fn()
+          } catch (error) {
+            console.warn('[folio:plugin]', 'editor.onLayoutChange failed:', error instanceof Error ? error.message : String(error))
+          }
+        }
+      },
       onOpenAnchor: (anchor, label) => latest.current.onOpenAnchor(anchor, label),
       onOpenMath: pos => openLatexQuickEditor(viewRef.current, pos),
       onQuickMathShortcut: () => openLatexQuickEditor(viewRef.current),
@@ -606,6 +646,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     revisionRef.current = current.revision
     const view = new EditorView({ state: reuse ? cached.state : buildState(current.draftOverride ?? current.text), parent })
     viewRef.current = view
+    setOverlayEls({ scrollEl: view.scrollDOM, contentEl: view.contentDOM })
     liveEditors.set(path, view)
     docs.registerBuffer(path, () => view.state.doc.toString(), mountEntryId)
     if (current.draftOverride !== undefined) docs.consumeDraftOverride(path, mountEntryId)
@@ -668,6 +709,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
         }
       }
       liveEditors.remove(path, view)
+      setOverlayEls(null)
       viewRef.current = null
       view.destroy()
     }
@@ -751,6 +793,23 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     if (view === null) return
     view.dispatch({ effects: phrasesSlot.reconfigure(EditorState.phrases.of(getEditorPhrases())) })
   }, [locale, path, entry.revision])
+
+  useEffect(() => {
+    const view = viewRef.current
+    if (view === null || !markdown) return
+    const exts = appCtx?.pluginSnapshot.editorExtensions ?? []
+    view.dispatch({ effects: pluginExtensionsSlot.reconfigure([...exts]) })
+  }, [appCtx?.pluginSnapshot.editorExtensions, markdown, path, entry.revision])
+
+  useEffect(() => {
+    const view = viewRef.current
+    if (view === null || !markdown) return
+    const widgets = (appCtx?.pluginSnapshot.editorImageWidgets ?? []).map(item => ({
+      key: `${item.pluginId}:${item.widgetId}`,
+      spec: item.spec,
+    }))
+    view.dispatch({ effects: pluginImageWidgetsSlot.reconfigure(pluginImageWidgetsFacet.of(widgets)) })
+  }, [appCtx?.pluginSnapshot.editorImageWidgets, markdown, path, entry.revision])
 
   const headings = useMemo(() => {
     if (!markdown) return [] as HeadingItem[]
@@ -1378,6 +1437,20 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
                 )}
               </div>
             </aside>
+          )}
+
+          {markdown && (
+            <PluginEditorOverlaySlot
+              overlays={appCtx?.pluginSnapshot.editorOverlays ?? []}
+              docPath={path}
+              mode="edit"
+              scrollEl={overlayEls?.scrollEl ?? null}
+              contentEl={overlayEls?.contentEl ?? null}
+              wideMode={props.wideMode === true}
+              visible={props.visible !== false}
+              layoutSignal={outlineTick}
+              anchors={anchorService}
+            />
           )}
         </div>
       </div>

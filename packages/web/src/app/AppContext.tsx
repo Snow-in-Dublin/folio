@@ -1,9 +1,14 @@
+import { isolateHistory } from '@codemirror/commands'
+import type { EditorState } from '@codemirror/state'
+import { EditorView } from '@codemirror/view'
 import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { DEFAULT_COMPLETION_SETTINGS, resolveCompletionSettings } from '@folio/shared'
 import type { Anchor, CompletionSettings } from '@folio/shared'
 import type { FileHistoryEntry, NoteJobSnapshot } from '@folio/protocol'
 import { useStore } from 'zustand'
+import { applyFrozenInsert, captureInsertTarget } from '../notes/record.ts'
+import type { FrozenInsertTarget, LiveInsertContext } from '../notes/record.ts'
 import { WebPluginHost } from '../plugins/host.ts'
 import type { PluginHostSnapshot } from '../plugins/host.ts'
 import { createAppRuntime } from './appRuntime.ts'
@@ -243,7 +248,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         getStamp: () => docs.workspaceStamp,
         getActiveFile: () => {
           const cur = activeTabRef.current
-          return cur !== null && !cur.startsWith('wb:preset:') ? cur : null
+          return cur !== null && !cur.startsWith('wb:preset:') && !cur.startsWith('folio:plugin:') ? cur : null
         },
         getActiveFileText: () => {
           const cur = activeTabRef.current
@@ -253,25 +258,88 @@ export function AppProvider({ children }: { children: ReactNode }) {
         openPluginTab: (pluginId, tabId) => {
           dispatchEditor({ type: 'open', tab: pluginTabId(pluginId, tabId) })
         },
-        insertEditorText: text => {
-          const cur = activeTabRef.current
+        captureInsertTarget: targetPath => {
+          const cur = targetPath ?? activeTabRef.current
+          if (cur === null || cur.startsWith('wb:preset:') || cur.startsWith('folio:plugin:')) return null
+          const liveCtx: LiveInsertContext = {
+            docs,
+            liveEditors: runtime.editors.liveEditors as unknown as Map<string, EditorView>,
+            editorCache: runtime.editors.editorCache as unknown as Map<string, { entryId: number; revision: number; state: EditorState }>,
+            pendingEditorInsert: runtime.editors.pendingEditorInsert,
+            openTabs: () => allTabs(store.getState().editor.groups),
+            currentStamp: () => docs.workspaceStamp,
+            activateTab: tab => dispatchEditor({ type: 'activate', tab }),
+          }
+          return captureInsertTarget(liveCtx, cur)
+        },
+        applyFrozenInsert: (target, text, opts) => {
+          const frozen = target as FrozenInsertTarget
+          const liveView = runtime.editors.liveEditors.get(frozen.targetPath)
+          const cachedView = runtime.editors.editorCache.get(frozen.targetPath)
+          if (opts?.allowQueue === false && liveView === undefined && cachedView === undefined) {
+            return { ok: false, status: 'unavailable' }
+          }
+          const liveCtx: LiveInsertContext = {
+            docs,
+            liveEditors: runtime.editors.liveEditors as unknown as Map<string, EditorView>,
+            editorCache: runtime.editors.editorCache as unknown as Map<string, { entryId: number; revision: number; state: EditorState }>,
+            pendingEditorInsert: runtime.editors.pendingEditorInsert,
+            openTabs: () => allTabs(store.getState().editor.groups),
+            currentStamp: () => docs.workspaceStamp,
+            activateTab: tab => dispatchEditor({ type: 'activate', tab }),
+          }
+          const outcome = applyFrozenInsert(liveCtx, frozen, text)
+          if (!outcome.ok) {
+            return { ok: false, status: outcome.reason ?? 'unavailable' }
+          }
+          if (outcome.reason === 'queued') {
+            return { ok: true, status: 'queued' }
+          }
+          const updatedLive = runtime.editors.liveEditors.get(frozen.targetPath)
+          if (updatedLive !== undefined) {
+            updatedLive.dispatch({ effects: EditorView.scrollIntoView(updatedLive.state.selection.main.head) })
+          }
+          return { ok: true, status: 'inserted' }
+        },
+        insertEditorText: (text, opts) => {
+          const cur = opts?.targetPath ?? activeTabRef.current
           if (cur === null) return false
           const view = runtime.editors.liveEditors.get(cur)
-          if (view === undefined) return false
-          const range = view.state.selection.main
-          view.dispatch({
-            changes: { from: range.from, to: range.to, insert: text },
-            selection: { anchor: range.from + text.length },
-          })
-          view.focus()
-          return true
+          if (view !== undefined) {
+            const range = view.state.selection.main
+            view.dispatch({
+              changes: { from: range.from, to: range.to, insert: text },
+              selection: { anchor: range.from + text.length },
+              annotations: isolateHistory.of('full'),
+              scrollIntoView: true,
+            })
+            view.focus()
+            return true
+          }
+          if (opts?.targetPath !== undefined) {
+            runtime.editors.pendingEditorInsert.queue(cur, text)
+            return true
+          }
+          return false
         },
         notify: (msg, tone) => toastRef.current(msg, tone),
       }),
-    [client, dispatchEditor, docs, runtime],
+    [client, dispatchEditor, docs, runtime, store],
   )
   const [pluginSnapshot, setPluginSnapshot] = useState<PluginHostSnapshot>(() => pluginHost.getSnapshot())
   useEffect(() => pluginHost.subscribe(() => setPluginSnapshot(pluginHost.getSnapshot())), [pluginHost])
+  useEffect(
+    () =>
+      docs.onSaved(event =>
+        pluginHost.notifyDocumentSaved({
+          docPath: event.path,
+          text: event.text,
+          mtimeMs: event.mtimeMs,
+          reason: event.reason,
+        }),
+      ),
+    [docs, pluginHost],
+  )
   useEffect(() => () => { void pluginHost.dispose() }, [pluginHost])
 
   const updateCompletionSettings = useCallback(
@@ -390,6 +458,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
             ...(message.reason === undefined ? {} : { reason: message.reason }),
           })
           setShellViewRaw('start')
+          pluginHost.notifyWorkspaceChanged(null)
           void pluginHost.refresh()
           break
         }
@@ -404,6 +473,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
             break
           }
           app.media.connect()
+          pluginHost.notifyWorkspaceChanged(`${nextStamp.workspaceId}:${nextStamp.workspaceEpoch}`)
           void pluginHost.refresh()
           if (transition === 'initial' || transition === 'switched') {
             setNoteJobs(new Map())
@@ -796,6 +866,25 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (capturedStamp !== null && !sameStamp(docs.workspaceStamp, capturedStamp)) return
         if (capturedEntryId !== undefined && docs.get(tab)?.entryId !== capturedEntryId) return
       }
+      if (presetId === undefined && !tab.startsWith('folio:plugin:')) {
+        const pluginFlushed = await pluginHost.flushSaveParticipants('doc-close', { docPath: tab })
+        if (capturedStamp !== null && !sameStamp(docs.workspaceStamp, capturedStamp)) return
+        if (capturedEntryId !== undefined && docs.get(tab)?.entryId !== capturedEntryId) return
+        if (!pluginFlushed) {
+          const choice = await confirm({
+            title: t('editor.dirtyClose.title'),
+            message: t('editor.dirtyClose.message', { name: basename(tab) }),
+            confirmLabel: t('common.retry'),
+            secondaryLabel: t('editor.dirtyClose.discard'),
+          })
+          if (choice === 'cancel') return
+          if (choice === 'confirm') {
+            if (!(await pluginHost.flushSaveParticipants('doc-close', { docPath: tab }))) return
+          }
+          if (capturedStamp !== null && !sameStamp(docs.workspaceStamp, capturedStamp)) return
+          if (capturedEntryId !== undefined && docs.get(tab)?.entryId !== capturedEntryId) return
+        }
+      }
       dispatchEditor({ type: 'close', tab })
       if (presetId === undefined) {
         editorCache.delete(tab)
@@ -810,7 +899,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }
       docs.forget(tab)
     },
-    [client, confirm, docs, saveTab, dispatchEditor, editorCache, pendingEditorInsert, store, runtime, windowId],
+    [client, confirm, docs, saveTab, dispatchEditor, editorCache, pendingEditorInsert, pluginHost, store, runtime, windowId],
   )
 
   const consumeFocus = useCallback((path: string, entryId: number): OpenOptions | null => {
@@ -968,6 +1057,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         docs,
         confirm,
         saveTab,
+        beforeOpenFlush: () => pluginHost.flushSaveParticipants('workspace-switch'),
         onBeforeOpen: (discarded, src, target) => markPlannedDiscard(discarded, src, target),
         onOpenFailed: src => clearPlannedDiscard(src),
         onAfterOpen: opened => {
@@ -995,7 +1085,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }
       }
     },
-    [clearPlannedDiscard, client, confirm, confirmPlannedDiscard, docs, getEditor, homeInfo, markPlannedDiscard, openFileInCurrent, runtime, saveTab, store, toast, unbound, workspaceId, workspacePath, workspaceStamp],
+    [clearPlannedDiscard, client, confirm, confirmPlannedDiscard, docs, getEditor, homeInfo, markPlannedDiscard, openFileInCurrent, pluginHost, runtime, saveTab, store, toast, unbound, workspaceId, workspacePath, workspaceStamp],
   )
 
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -1066,7 +1156,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (activeTab !== null && !activeTab.startsWith('wb:preset:') && (fileKind(activeTab) === 'markdown' || fileKind(activeTab) === 'text')) {
       media.focusNote(activeTab)
     }
-  }, [activeTab, media])
+    const activeFilePath =
+      activeTab !== null && !activeTab.startsWith('wb:preset:') && !activeTab.startsWith('folio:plugin:') ? activeTab : null
+    pluginHost.notifyActiveFileChanged(activeFilePath)
+  }, [activeTab, media, pluginHost])
 
   const openAnchor = useCallback(
     (anchor: Anchor): void => {

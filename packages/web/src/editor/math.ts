@@ -374,6 +374,10 @@ interface RemarkMdNode {
   value?: string
   children?: RemarkMdNode[]
   data?: Record<string, unknown>
+  position?: {
+    start?: { offset?: number }
+    end?: { offset?: number }
+  }
 }
 
 /**
@@ -387,6 +391,7 @@ export function remarkMath() {
     for (const child of node.children) {
       if (child.type === 'text' && typeof child.value === 'string' && child.value.includes('$')) {
         const value = child.value
+        const baseOffset = typeof child.position?.start?.offset === 'number' ? child.position.start.offset : undefined
         // Handle multiline $$...$$ first, then single-line inline/display math via findInlineMathInRange.
         const blockRe = /\$\$([\s\S]+?)\$\$/g
         const hits: Array<{ from: number; to: number; latex: string; display: boolean }> = []
@@ -413,15 +418,28 @@ export function remarkMath() {
         let last = 0
         for (const hit of hits) {
           if (hit.from < last) continue
-          if (hit.from > last) next.push({ type: 'text', value: value.slice(last, hit.from) })
+          if (hit.from > last) {
+            next.push({
+              type: 'text',
+              value: value.slice(last, hit.from),
+              ...(baseOffset === undefined ? {} : { position: { start: { offset: baseOffset + last }, end: { offset: baseOffset + hit.from } } }),
+            })
+          }
           next.push({
             type: 'strong',
             data: { hName: 'span', hProperties: { 'data-math': hit.latex, 'data-display': hit.display ? '1' : '0' } },
+            ...(baseOffset === undefined ? {} : { position: { start: { offset: baseOffset + hit.from }, end: { offset: baseOffset + hit.to } } }),
             children: [{ type: 'text', value: hit.latex }],
           })
           last = hit.to
         }
-        if (last < value.length) next.push({ type: 'text', value: value.slice(last) })
+        if (last < value.length) {
+          next.push({
+            type: 'text',
+            value: value.slice(last),
+            ...(baseOffset === undefined ? {} : { position: { start: { offset: baseOffset + last }, end: { offset: baseOffset + value.length } } }),
+          })
+        }
       } else {
         walk(child)
         next.push(child)

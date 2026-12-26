@@ -16,6 +16,7 @@ import type { EditorState, Extension, Range } from '@codemirror/state'
 import { Decoration, EditorView, ViewPlugin, WidgetType } from '@codemirror/view'
 import type { DecorationSet, ViewUpdate } from '@codemirror/view'
 import type { SyntaxNodeRef, Tree } from '@lezer/common'
+import type { PluginEditorImageWidgetSpec } from '@folio/plugin-sdk/web'
 import { parseAnchor } from '@folio/shared'
 import type { Anchor } from '@folio/shared'
 import { t } from '../i18n/index.ts'
@@ -54,6 +55,19 @@ const editorFocusedField = StateField.define<boolean>({
 /** Active document's workspace-relative path (used to resolve relative inline image paths). */
 export const docPathFacet = Facet.define<string | undefined, string | undefined>({
   combine: values => values[0],
+})
+
+export interface BoundPluginImageWidget {
+  readonly key: string
+  readonly spec: PluginEditorImageWidgetSpec
+}
+
+/** Optional custom inline image widgets contributed by trusted plugins (`editor:extend`). */
+export const pluginImageWidgetsFacet = Facet.define<
+  readonly BoundPluginImageWidget[],
+  readonly BoundPluginImageWidget[]
+>({
+  combine: values => values.flat(),
 })
 
 /** GitHub-flavored Markdown (tables, task lists, strikethrough, autolinks). */
@@ -613,6 +627,89 @@ export class ImageWidget extends WidgetType {
   }
 }
 
+export class PluginImageWidget extends WidgetType {
+  readonly widgetKey: string
+  readonly spec: PluginEditorImageWidgetSpec
+  readonly alt: string
+  readonly src: string
+  readonly rawUrl: string
+  readonly docPath: string | undefined
+
+  constructor(
+    widgetKey: string,
+    spec: PluginEditorImageWidgetSpec,
+    alt: string,
+    src: string,
+    rawUrl: string,
+    docPath: string | undefined,
+  ) {
+    super()
+    this.widgetKey = widgetKey
+    this.spec = spec
+    this.alt = alt
+    this.src = src
+    this.rawUrl = rawUrl
+    this.docPath = docPath
+  }
+
+  override eq(other: PluginImageWidget): boolean {
+    return (
+      other.widgetKey === this.widgetKey
+      && other.spec === this.spec
+      && other.src === this.src
+      && other.alt === this.alt
+      && other.rawUrl === this.rawUrl
+      && other.docPath === this.docPath
+    )
+  }
+
+  override toDOM(view: EditorView): HTMLElement {
+    const wrap = document.createElement('div')
+    wrap.className = 'cm-lp-plugin-image-wrap'
+    const openSource = () => {
+      try {
+        const pos = view.posAtDOM(wrap)
+        view.dispatch({ selection: { anchor: pos } })
+        view.focus()
+      } catch {
+        // ignore detached widget
+      }
+    }
+    try {
+      const cleanup = this.spec.mount(wrap, {
+        alt: this.alt,
+        rawUrl: this.rawUrl,
+        safeUrl: this.src,
+        ...(this.docPath === undefined ? {} : { docPath: this.docPath }),
+        openSource,
+      })
+      if (typeof cleanup === 'function') {
+        ;(wrap as unknown as { __cleanup?: () => void }).__cleanup = cleanup
+      }
+    } catch (error) {
+      console.warn('[folio:plugin]', this.widgetKey, 'editorImageWidget mount failed:', error instanceof Error ? error.message : String(error))
+      const fallback = document.createElement('span')
+      fallback.className = 'cm-lp-image-fallback'
+      fallback.textContent = t('ed2.lp.imageFailed', { label: this.alt || this.rawUrl })
+      wrap.replaceChildren(fallback)
+    }
+    return wrap
+  }
+
+  override destroy(dom: HTMLElement): void {
+    const cleanup = (dom as unknown as { __cleanup?: () => void }).__cleanup
+    try {
+      cleanup?.()
+    } catch (error) {
+      console.warn('[folio:plugin]', this.widgetKey, 'editorImageWidget cleanup failed:', error instanceof Error ? error.message : String(error))
+    }
+  }
+
+  override ignoreEvent(): boolean {
+    return true
+  }
+}
+
 export class MathWidget extends WidgetType {
   readonly latex: string
   readonly display: boolean
@@ -730,6 +827,7 @@ export function buildLivePreview(
   const active = revealSource ? activeLineNumbers(state) : new Set<number>()
   const open = state.facet(anchorOpener)
   const docPath = state.facet(docPathFacet)
+  const pluginImageWidgets = state.facet(pluginImageWidgetsFacet)
   const out: Range<Decoration>[] = []
   const excluded: TextRange[] = []
   const seen = new Set<string>()
@@ -807,6 +905,29 @@ export function buildLivePreview(
     const alt = doc.sliceString(open1.to, close1.from).replace(/\\(.)/g, '$1')
     const safeUrl = resolveSafeImageUrl(rawUrl, docPath)
     if (safeUrl !== null && !lineActive(node.from, node.to) && sameLine(node.from, node.to)) {
+      const custom = pluginImageWidgets.find(item => {
+        try {
+          return item.spec.match({
+            alt,
+            rawUrl,
+            safeUrl,
+            ...(docPath === undefined ? {} : { docPath }),
+          })
+        } catch (error) {
+          console.warn('[folio:plugin]', item.key, 'editorImageWidget match failed:', error instanceof Error ? error.message : String(error))
+          return false
+        }
+      })
+      if (custom !== undefined) {
+        add(
+          Decoration.replace({
+            widget: new PluginImageWidget(custom.key, custom.spec, alt, safeUrl, rawUrl, docPath),
+          }),
+          node.from,
+          node.to,
+        )
+        return false
+      }
       add(Decoration.replace({ widget: new ImageWidget(alt, safeUrl, rawUrl) }), node.from, node.to)
       return false
     }
@@ -1183,6 +1304,7 @@ export function describeDecorations(set: DecorationSet): DecorationInfo[] {
     else if (widget instanceof TaskCheckboxWidget) infos.push({ kind: 'checkbox', from, to, checked: widget.checked })
     else if (widget instanceof TableWidget) infos.push({ kind: 'table', from, to })
     else if (widget instanceof ImageWidget) infos.push({ kind: 'image', from, to, alt: widget.alt, url: widget.src })
+    else if (widget instanceof PluginImageWidget) infos.push({ kind: 'image', from, to, alt: widget.alt, url: widget.src })
     else if (widget instanceof MathWidget) infos.push({ kind: 'math', from, to, latex: widget.latex, display: widget.display })
     else if (widget instanceof WidgetBlockWidget) infos.push({ kind: 'widget', from, to, label: widget.title })
     else if (from === to) infos.push({ kind: 'line', from, to, className: spec.class ?? '' })
@@ -1244,7 +1366,8 @@ const livePreviewPlugin = ViewPlugin.fromClass(
         update.selectionSet ||
         update.viewportChanged ||
         update.focusChanged ||
-        syntaxTree(update.startState) !== syntaxTree(update.state)
+        syntaxTree(update.startState) !== syntaxTree(update.state) ||
+        update.startState.facet(pluginImageWidgetsFacet) !== update.state.facet(pluginImageWidgetsFacet)
       ) {
         this.decorations = buildLivePreview(update.state, update.view.visibleRanges, syntaxTree(update.state), update.view.hasFocus)
       }

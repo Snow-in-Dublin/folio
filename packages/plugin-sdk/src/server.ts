@@ -20,14 +20,32 @@ export interface PluginStorageApi {
   keys(): Promise<string[]>
 }
 
+export interface PluginWorkspaceTextFile {
+  readonly content: string
+  readonly size: number
+  readonly mtimeMs: number
+}
+
+export interface PluginWorkspaceWriteResult {
+  readonly size: number
+  readonly mtimeMs: number
+}
+
 export interface PluginWorkspaceReadApi {
   readonly rootName: string | null
   listFiles(options?: { ext?: readonly string[]; maxEntries?: number }): Promise<WorkspaceEntrySummary[]>
-  readText(relativePath: string): Promise<string>
+  readText(relativePath: string, options?: { readonly maxBytes?: number }): Promise<string>
+  readTextWithMeta?(relativePath: string, options?: { readonly maxBytes?: number }): Promise<PluginWorkspaceTextFile>
 }
 
 export interface PluginWorkspaceWriteApi {
   writeText(relativePath: string, content: string): Promise<void>
+  writeTextWithMeta?(
+    relativePath: string,
+    content: string,
+    options?: { readonly expectedMtimeMs?: number; readonly createExclusive?: boolean },
+  ): Promise<PluginWorkspaceWriteResult>
+  deleteFile?(relativePath: string, options?: { readonly expectedMtimeMs?: number }): Promise<boolean>
 }
 
 export interface PluginMaterialsReadApi {

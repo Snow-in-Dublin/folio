@@ -35,7 +35,7 @@ import { WORKSPACE_STATE_DIR, WorkspaceStateStore } from '../workspace/workspace
 import { resolveWorkspaceRoot } from '../workspace/workspace-switch.ts'
 import { Workspace, WorkspaceError } from '../workspace/workspace.ts'
 import { Authenticator, generateToken } from './auth.ts'
-import { DEFAULT_PORT, LISTEN_HOST } from './config.ts'
+import { DEFAULT_PORT, LISTEN_HOST, defaultBuiltinPluginDirs } from './config.ts'
 import type { ServerConfig } from './config.ts'
 import { resolveStartupWorkspace } from './startup-workspace.ts'
 import { WorkspaceServices } from './workspace-services.ts'
@@ -87,6 +87,8 @@ export interface CreateServerOptions {
   workspacesFile?: string
   /** Workspace recovery state directory. Default: `workspace-state` beside `workspacesFile` or under `userConfigDir()`. */
   workspaceStateDir?: string
+  /** Optional override for built-in plugin directories. Default: auto-discovered `<repo>/plugins/*`. */
+  builtinPluginDirs?: readonly string[]
 }
 
 /** Wires workspace, AI backend, auth, HTTP and the WebSocket gateway together. Does not listen until `start()`. */
@@ -238,7 +240,7 @@ export async function createWorkbenchServer(config: ServerConfig, options: Creat
   const pluginManager = new PluginManager({
     host,
     configDir: userDataDir,
-    builtinDirs: [],
+    builtinDirs: options.builtinPluginDirs ?? defaultBuiltinPluginDirs(),
     log,
     getWorkspace: () => ({
       workspace: isUnbound ? undefined : binding.workspace,

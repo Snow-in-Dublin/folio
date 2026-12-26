@@ -1,0 +1,68 @@
+{
+  "schemaVersion": 1,
+  "id": "folio.handwriting",
+  "name": "笔记手写 (Handwriting)",
+  "version": "0.1.0",
+  "description": "为 Markdown 笔记增加压感手写能力：支持标准 SVG 内嵌手写块与整页覆盖手写层，支持手写笔压感、倾斜、防误触及右侧悬浮工具条。",
+  "author": "Folio",
+  "kind": "code",
+  "engines": {
+    "folio": ">=0.1.0"
+  },
+  "permissions": [
+    "workspace:read",
+    "workspace:write",
+    "commands",
+    "ui:editorAction",
+    "ui:statusbar",
+    "editor:extend",
+    "storage"
+  ],
+  "entry": {
+    "server": "./server.mjs",
+    "web": "./web.mjs",
+    "style": "./style.css"
+  },
+  "contributes": {
+    "commands": [
+      {
+        "id": "toggle-overlay",
+        "title": "切换整页手写模式",
+        "description": "在当前笔记上开启或关闭整页覆盖手写层",
+        "target": "web"
+      },
+      {
+        "id": "insert-block",
+        "title": "插入内嵌手写块",
+        "description": "在当前笔记光标处插入标准 SVG 内嵌手写块",
+        "target": "web"
+      },
+      {
+        "id": "toggle-overlay-visibility",
+        "title": "显示/隐藏整页手写墨迹",
+        "description": "在阅读和编辑笔记时切换整页手写墨迹可见性",
+        "target": "web"
+      },
+      {
+        "id": "toggle-input-mode",
+        "title": "切换仅手写笔防误触 / 笔+鼠标触屏",
+        "description": "切换默认仅手写笔防误触模式或允许鼠标与触屏绘制",
+        "target": "web"
+      }
+    ],
+    "editorActions": [
+      {
+        "id": "toggle-overlay",
+        "title": "整页手写",
+        "command": "toggle-overlay",
+        "kinds": ["markdown"]
+      },
+      {
+        "id": "insert-block",
+        "title": "+ 手写块",
+        "command": "insert-block",
+        "kinds": ["markdown"]
+      }
+    ]
+  }
+}

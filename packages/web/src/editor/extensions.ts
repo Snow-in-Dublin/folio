@@ -5,7 +5,7 @@ import { search, searchKeymap } from '@codemirror/search'
 import { Annotation, Compartment, EditorSelection, EditorState } from '@codemirror/state'
 import type { Extension } from '@codemirror/state'
 import { drawSelection, EditorView, highlightActiveLine, keymap } from '@codemirror/view'
-import type { KeyBinding } from '@codemirror/view'
+import type { KeyBinding, ViewUpdate } from '@codemirror/view'
 import { getEditorPhrases, t } from '../i18n/index.ts'
 import { acceptGhostText } from './completion.ts'
 import { anchorOpener, docPathFacet, livePreview, markdownSupport, mathOpener, openAnchorAtCursor } from './livePreview.ts'
@@ -26,6 +26,9 @@ export const completionSlot = new Compartment()
 /** Dynamic slot for CodeMirror 6 extensions registered by trusted plugins (`editor:extend`). */
 export const pluginExtensionsSlot = new Compartment()
 
+/** Dynamic slot for custom inline image widgets registered by trusted plugins (`editor:extend`). */
+export const pluginImageWidgetsSlot = new Compartment()
+
 /** Dynamic slot for CodeMirror UI phrases so live locale switches update open editors. */
 export const phrasesSlot = new Compartment()
 
@@ -43,6 +46,8 @@ export interface EditorHandlers {
   onCursor(position: CursorPosition): void
   /** The current selection, so an insert from another tab can replace it. */
   onSelection?(from: number, to: number): void
+  /** Notifies generic editor observers of CodeMirror document/layout/viewport transactions. */
+  onDocUpdate?(update: ViewUpdate): void
   onOpenAnchor: AnchorOpener
   onOpenMath?: MathOpener
   onQuickMathShortcut?: () => void
@@ -201,6 +206,9 @@ export function createEditorState(doc: string, options: EditorStateOptions): Edi
           handlers().onUserEdit()
         }
       }
+      if (update.docChanged || update.viewportChanged || update.geometryChanged) {
+        handlers().onDocUpdate?.(update)
+      }
       if (update.selectionSet || update.docChanged) {
         handlers().onCursor(cursorPosition(update.state))
         const range = update.state.selection.main
@@ -209,6 +217,7 @@ export function createEditorState(doc: string, options: EditorStateOptions): Edi
     }),
     completionSlot.of([]),
     pluginExtensionsSlot.of([]),
+    pluginImageWidgetsSlot.of([]),
   ]
   if (options.markdown) extensions.push(markdownSupport(), livePreview())
   if (options.nonce !== undefined) extensions.push(EditorView.cspNonce.of(options.nonce))

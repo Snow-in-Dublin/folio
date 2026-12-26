@@ -27,6 +27,8 @@ export interface SwitchWorkspaceDeps {
   docs: DocumentStore
   confirm(options: ConfirmOptions): Promise<'confirm' | 'secondary' | 'cancel'>
   saveTab(tab: string): Promise<boolean>
+  /** Flushes dirty plugin state while the source workspace is still active; returning false aborts switch. */
+  beforeOpenFlush?: (sourceStamp: WorkspaceStamp) => Promise<boolean>
   onBeforeOpen?: (discarded: readonly PlannedDiscardItem[], sourceStamp: WorkspaceStamp, targetPath: string) => void
   onOpenFailed?: (sourceStamp: WorkspaceStamp) => void
   onAfterOpen?: (opened: GatewayResult<'workspace/open'>) => void
@@ -111,6 +113,14 @@ export async function switchWorkspace(deps: SwitchWorkspaceDeps): Promise<Switch
   }
   if (!sameStamp(docs.workspaceStamp, sourceStamp)) {
     return { status: 'aborted', reason: 'stale' }
+  }
+
+  if (deps.beforeOpenFlush !== undefined) {
+    const flushed = await deps.beforeOpenFlush(sourceStamp)
+    if (!flushed) return { status: 'aborted', reason: 'dirty' }
+    if (!sameStamp(docs.workspaceStamp, sourceStamp)) {
+      return { status: 'aborted', reason: 'stale' }
+    }
   }
 
   const discarded: PlannedDiscardItem[] = [...decisions.entries()]

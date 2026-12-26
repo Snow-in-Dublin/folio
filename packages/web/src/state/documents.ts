@@ -51,6 +51,13 @@ export interface CapturedDirtyDoc {
 
 export type SaveOutcome = { result: 'saved' | 'conflict' | 'noop' } | { result: 'error'; error: unknown }
 
+export interface DocumentSavedEvent {
+  readonly path: string
+  readonly text: string
+  readonly mtimeMs: number
+  readonly reason: 'manual' | 'autosave' | 'ai' | 'restore'
+}
+
 /** The part of the gateway client the store needs. */
 export interface DocumentClient {
   request<M extends GatewayMethod>(method: M, params: GatewayParams<M>): Promise<GatewayResult<M>>
@@ -83,6 +90,7 @@ export class DocumentStore {
   #entries = new Map<string, DocEntry>()
   #snapshot: Snapshot = this.#entries
   readonly #listeners = new Set<() => void>()
+  readonly #savedListeners = new Set<(event: DocumentSavedEvent) => void | Promise<void>>()
   readonly #buffers = new Map<string, { entryId: number | undefined; getter: () => string | undefined }>()
   readonly #timers = new Map<string, ReturnType<typeof setTimeout>>()
   readonly #readSeq = new Map<number, number>()
@@ -114,6 +122,13 @@ export class DocumentStore {
 
   get workspaceStamp(): WorkspaceStamp | null {
     return this.#workspaceStamp
+  }
+
+  onSaved(listener: (event: DocumentSavedEvent) => void | Promise<void>): () => void {
+    this.#savedListeners.add(listener)
+    return () => {
+      this.#savedListeners.delete(listener)
+    }
   }
 
   setWorkspaceStamp(stamp: WorkspaceStamp | null): void {
@@ -565,6 +580,10 @@ export class DocumentStore {
         forceRequired: undefined,
         conflictLatest: null,
       })
+      if (this.#savedListeners.size > 0) {
+        const savedEvent: DocumentSavedEvent = { path, text, mtimeMs: result.mtimeMs, reason: historyReason }
+        await Promise.allSettled([...this.#savedListeners].map(fn => Promise.resolve(fn(savedEvent))))
+      }
       return { result: 'saved' }
     } catch (error) {
       if (gen !== this.#instanceGen || this.#entries.get(path)?.entryId !== entryId) {

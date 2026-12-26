@@ -1,3 +1,4 @@
+import { existsSync, readdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import { parseArgs } from 'node:util'
@@ -49,6 +50,37 @@ export interface ServerConfig {
  */
 export function defaultWebRoot(): string {
   return fileURLToPath(new URL('../../../web/dist', import.meta.url))
+}
+
+/**
+ * Discovers shipped built-in plugins containing a `folio-plugin.json`.
+ * Checks both the monorepo `<repo>/plugins` directory and the packaged release `<release>/plugins`
+ * layout (plus optional `FOLIO_BUILTIN_PLUGINS_DIR` override).
+ * Code plugins stay `inactive_untrusted` until the user explicitly trusts & enables them.
+ */
+export function defaultBuiltinPluginDirs(candidateRoots?: readonly string[]): string[] {
+  const envRoot = process.env['FOLIO_BUILTIN_PLUGINS_DIR']?.trim()
+  const roots = candidateRoots ?? [
+    ...(envRoot ? [path.resolve(envRoot)] : []),
+    fileURLToPath(new URL('../../../../plugins', import.meta.url)),
+    fileURLToPath(new URL('../../../plugins', import.meta.url)),
+  ]
+  const pluginsRoot = roots.find(root => existsSync(root))
+  if (pluginsRoot === undefined) return []
+  try {
+    const entries = readdirSync(pluginsRoot, { withFileTypes: true })
+    const dirs: string[] = []
+    for (const ent of entries) {
+      if (!ent.isDirectory() || ent.name.startsWith('.')) continue
+      const candidate = path.join(pluginsRoot, ent.name)
+      if (existsSync(path.join(candidate, 'folio-plugin.json'))) {
+        dirs.push(candidate)
+      }
+    }
+    return dirs.sort()
+  } catch {
+    return []
+  }
 }
 
 /** Splits a command line into arguments. Understands single quotes, double quotes and backslash escapes; no shell features. */

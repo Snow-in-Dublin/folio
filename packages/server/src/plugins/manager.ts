@@ -23,7 +23,7 @@ import type { MaterialStore } from '../media/materials.ts'
 import type { NotesService } from '../notes/service.ts'
 import type { Workspace } from '../workspace/workspace.ts'
 import { assertNotInsideRealFolio, isFolioInternalPath } from '../workspace/guard.ts'
-import { parseRelativePath } from '../workspace/workspace.ts'
+import { DEFAULT_WORKSPACE_LIMITS, WorkspaceError, parseRelativePath } from '../workspace/workspace.ts'
 import { WORKSPACE_PRESET_KINDS, type PresetFile } from '@folio/shared'
 import type { PresetKind } from '@folio/protocol'
 import {
@@ -413,7 +413,7 @@ export class PluginManager {
                 await walk('')
                 return out
               },
-              readText: async relativePath => {
+              readText: async (relativePath, options) => {
                 requirePerm('workspace:read')
                 if (isFolioInternalPath(relativePath)) {
                   throw new Error('插件不能读取 .folio/ 内部目录')
@@ -421,8 +421,27 @@ export class PluginManager {
                 const ws = this.#getWorkspace().workspace
                 if (ws === undefined) throw new Error('当前未打开工作区')
                 await assertNotInsideRealFolio(ws.root, parseRelativePath(relativePath))
-                const file = await ws.read(relativePath)
+                const maxBytes = Math.min(
+                  options?.maxBytes ?? DEFAULT_WORKSPACE_LIMITS.maxWriteBytes,
+                  DEFAULT_WORKSPACE_LIMITS.maxWriteBytes,
+                )
+                const file = await ws.read(relativePath, 'utf8', { maxBytes })
                 return file.content
+              },
+              readTextWithMeta: async (relativePath, options) => {
+                requirePerm('workspace:read')
+                if (isFolioInternalPath(relativePath)) {
+                  throw new Error('插件不能读取 .folio/ 内部目录')
+                }
+                const ws = this.#getWorkspace().workspace
+                if (ws === undefined) throw new Error('当前未打开工作区')
+                await assertNotInsideRealFolio(ws.root, parseRelativePath(relativePath))
+                const maxBytes = Math.min(
+                  options?.maxBytes ?? DEFAULT_WORKSPACE_LIMITS.maxWriteBytes,
+                  DEFAULT_WORKSPACE_LIMITS.maxWriteBytes,
+                )
+                const file = await ws.read(relativePath, 'utf8', { maxBytes })
+                return { content: file.content, size: file.size, mtimeMs: file.mtimeMs }
               },
             },
           }
@@ -441,6 +460,50 @@ export class PluginManager {
                 }
                 await assertNotInsideRealFolio(bind.workspace.root, parseRelativePath(relativePath))
                 await bind.workspace.write(relativePath, content, { createDirs: true })
+              },
+              writeTextWithMeta: async (relativePath, content, options) => {
+                requirePerm('workspace:write')
+                if (isFolioInternalPath(relativePath)) {
+                  throw new Error('插件不能写入 .folio/ 内部目录')
+                }
+                const bind = this.#getWorkspace()
+                if (bind.workspace === undefined || !bind.trusted) {
+                  throw new Error('当前工作区未打开或未受信任，禁止插件写入')
+                }
+                await assertNotInsideRealFolio(bind.workspace.root, parseRelativePath(relativePath))
+                if (options?.createExclusive === true) {
+                  return bind.workspace.create(relativePath, content, { createDirs: true })
+                }
+                return bind.workspace.write(relativePath, content, {
+                  createDirs: true,
+                  ...(options?.expectedMtimeMs === undefined ? {} : { expectedMtimeMs: options.expectedMtimeMs }),
+                })
+              },
+              deleteFile: async (relativePath, options) => {
+                requirePerm('workspace:write')
+                if (isFolioInternalPath(relativePath)) {
+                  throw new Error('插件不能删除 .folio/ 内部目录文件')
+                }
+                const bind = this.#getWorkspace()
+                if (bind.workspace === undefined || !bind.trusted) {
+                  throw new Error('当前工作区未打开或未受信任，禁止插件删除文件')
+                }
+                const segments = parseRelativePath(relativePath)
+                if (segments.length === 0) throw new Error('无效文件路径')
+                await assertNotInsideRealFolio(bind.workspace.root, segments)
+                try {
+                  await bind.workspace.delete(relativePath, {
+                    filesOnly: true,
+                    ...(options?.expectedMtimeMs === undefined ? {} : { expectedMtimeMs: options.expectedMtimeMs }),
+                  })
+                  return true
+                } catch (error) {
+                  if (error instanceof WorkspaceError && error.code === 'not_found') return false
+                  if (error instanceof WorkspaceError && error.code === 'not_a_file') {
+                    throw new Error('插件不能删除目录')
+                  }
+                  throw error
+                }
               },
             },
           }

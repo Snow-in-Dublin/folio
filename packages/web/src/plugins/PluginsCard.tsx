@@ -105,6 +105,22 @@ export function PluginsCard({
     }
     setBusyId(plugin.id)
     try {
+      if (!nextEnabled) {
+        const flushed = await host.flushSaveParticipants('plugin-unload', { pluginId: plugin.id })
+        if (!flushed) {
+          const choice = await confirm({
+            title: t('editor.dirtyClose.title'),
+            message: t('editor.dirtyClose.message', { name: plugin.manifest.name }),
+            confirmLabel: t('common.retry'),
+            secondaryLabel: t('editor.dirtyClose.discard'),
+            danger: true,
+          })
+          if (choice === 'cancel') return
+          if (choice === 'confirm' && !(await host.flushSaveParticipants('plugin-unload', { pluginId: plugin.id }))) {
+            return
+          }
+        }
+      }
       await client.request('plugins/setEnabled', {
         id: plugin.id,
         enabled: nextEnabled,
@@ -130,6 +146,20 @@ export function PluginsCard({
   const handleReload = async (plugin: PluginSnapshot) => {
     setBusyId(plugin.id)
     try {
+      const flushed = await host.flushSaveParticipants('plugin-unload', { pluginId: plugin.id })
+      if (!flushed) {
+        const choice = await confirm({
+          title: t('editor.dirtyClose.title'),
+          message: t('editor.dirtyClose.message', { name: plugin.manifest.name }),
+          confirmLabel: t('common.retry'),
+          secondaryLabel: t('editor.dirtyClose.discard'),
+          danger: true,
+        })
+        if (choice === 'cancel') return
+        if (choice === 'confirm' && !(await host.flushSaveParticipants('plugin-unload', { pluginId: plugin.id }))) {
+          return
+        }
+      }
       await client.request('plugins/reload', { id: plugin.id })
       await host.reloadOne(plugin.id)
       onChanged()

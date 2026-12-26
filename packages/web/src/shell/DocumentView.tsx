@@ -633,17 +633,26 @@ export function DocumentView({ path, visible = true }: { path: string; visible?:
           )}
           {pluginSnapshot.editorActions
             .filter(act => act.kinds.includes(entry.kind === 'markdown' ? 'markdown' : 'text'))
-            .map(act => (
-              <Button
-                key={`${act.pluginId}:${act.actionId}`}
-                size="sm"
-                variant="ghost"
-                data-testid={`plugin-action-${act.pluginId}-${act.actionId}`}
-                onClick={() => void pluginHost.runCommand(act.pluginId, act.commandId).catch(err => toast(describeError(err), 'error'))}
-              >
-                {act.title}
-              </Button>
-            ))}
+            .map(act => {
+              const docOverride = act.byDoc?.get(path)
+              const isActive = docOverride?.active ?? act.active
+              const label = docOverride?.title ?? act.title
+              return (
+                <Button
+                  key={`${act.pluginId}:${act.actionId}`}
+                  size="sm"
+                  variant={isActive ? 'secondary' : 'ghost'}
+                  aria-pressed={isActive}
+                  data-active={isActive || undefined}
+                  data-testid={`plugin-action-${act.pluginId}-${act.actionId}`}
+                  onClick={() =>
+                    void pluginHost.runCommand(act.pluginId, act.commandId, { docPath: path }).catch(err => toast(describeError(err), 'error'))
+                  }
+                >
+                  {label}
+                </Button>
+              )
+            })}
         </div>
       </div>
       {moreMenuAt !== null && (
@@ -664,6 +673,7 @@ export function DocumentView({ path, visible = true }: { path: string; visible?:
             text={previewText}
             docPath={path}
             wideMode={wideMode}
+            visible={visible}
             onOpenAnchor={anchor => openAnchor(anchor)}
           />
         )}
@@ -675,6 +685,7 @@ export function DocumentView({ path, visible = true }: { path: string; visible?:
             docs={docs}
             editors={runtime.editors}
             markdown={entry.kind === 'markdown'}
+            visible={visible && !isPreview}
             consumeFocus={consumeFocus}
             navigationSeq={navigationSeq}
             completion={completion}

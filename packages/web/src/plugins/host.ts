@@ -1,17 +1,27 @@
-import { EditorState, StateEffect, StateField } from '@codemirror/state'
+import { isolateHistory } from '@codemirror/commands'
+import { syntaxTree } from '@codemirror/language'
+import { EditorState, Facet, StateEffect, StateField } from '@codemirror/state'
 import type { Extension } from '@codemirror/state'
 import { Decoration, EditorView, ViewPlugin, WidgetType, keymap } from '@codemirror/view'
 import type { PluginLoadError, PluginPermission, PluginSnapshot } from '@folio/plugin-sdk'
 import type {
+  PluginDocumentSavedEvent,
+  PluginEditorImageWidgetSpec,
+  PluginEditorInsertResult,
+  PluginEditorInsertTarget,
+  PluginEditorOverlaySpec,
   PluginExcerptFormatter,
   PluginPlayerCueActionSpec,
   PluginPlayerSideTabMountContext,
   PluginReaderSelectionActionSpec,
+  PluginSaveParticipant,
   PluginSelectionActionSpec,
   PluginSlashCommandSpec,
   WebPluginContext,
   WebPluginModule,
 } from '@folio/plugin-sdk/web'
+import { indexMarkdownBlocks, normalizeDocText, resolveAnchorInBlocks } from '../editor/documentBlocks.ts'
+import { docPathFacet } from '../editor/livePreview.ts'
 import type { GatewayClient } from '../gateway/client.ts'
 import type { WorkspaceStamp } from '../gateway/types.ts'
 import { t } from '../i18n/index.ts'
@@ -19,12 +29,16 @@ import { t } from '../i18n/index.ts'
 const SHARED_CM6 = Object.freeze({
   EditorState,
   EditorView,
+  Facet,
   StateField,
   StateEffect,
   Decoration,
   WidgetType,
   ViewPlugin,
   keymap,
+  syntaxTree,
+  isolateHistory,
+  docPathFacet,
 })
 
 export interface RegisteredPluginPanel {
@@ -58,6 +72,20 @@ export interface RegisteredPluginEditorAction {
   readonly title: string
   readonly commandId: string
   readonly kinds: readonly ('markdown' | 'text')[]
+  readonly active?: boolean
+  readonly byDoc?: ReadonlyMap<string, { readonly active?: boolean; readonly title?: string }>
+}
+
+export interface RegisteredPluginEditorOverlay {
+  readonly pluginId: string
+  readonly overlayId: string
+  readonly spec: PluginEditorOverlaySpec
+}
+
+export interface RegisteredPluginEditorImageWidget {
+  readonly pluginId: string
+  readonly widgetId: string
+  readonly spec: PluginEditorImageWidgetSpec
 }
 
 export interface RegisteredPluginTab {
@@ -105,6 +133,8 @@ export interface PluginHostSnapshot {
   readonly commands: readonly RegisteredPluginCommand[]
   readonly editorActions: readonly RegisteredPluginEditorAction[]
   readonly editorExtensions: readonly Extension[]
+  readonly editorOverlays: readonly RegisteredPluginEditorOverlay[]
+  readonly editorImageWidgets: readonly RegisteredPluginEditorImageWidget[]
   readonly slashCommands: readonly RegisteredPluginSlashCommand[]
   readonly selectionActions: readonly RegisteredPluginSelectionAction[]
   readonly playerSideTabs: readonly RegisteredPluginPlayerSideTab[]
@@ -121,7 +151,13 @@ interface HostCallbacks {
   readonly getActiveFileText: () => string | null
   readonly openFile: (path: string, opts?: { line?: number }) => void
   readonly openPluginTab?: (pluginId: string, tabId: string) => void
-  readonly insertEditorText?: (text: string) => boolean
+  readonly captureInsertTarget?: (targetPath?: string) => PluginEditorInsertTarget | null
+  readonly applyFrozenInsert?: (
+    target: PluginEditorInsertTarget,
+    text: string,
+    options?: { readonly allowQueue?: boolean },
+  ) => PluginEditorInsertResult
+  readonly insertEditorText?: (text: string, options?: { readonly targetPath?: string }) => boolean
   readonly notify: (msg: string, tone?: 'info' | 'success' | 'warning' | 'error') => void
 }
 
@@ -154,15 +190,25 @@ export class WebPluginHost {
   readonly #commands = new Map<string, RegisteredPluginCommand>()
   readonly #editorActions = new Map<string, RegisteredPluginEditorAction>()
   readonly #editorExtensions = new Map<string, { pluginId: string; ext: Extension }>()
+  readonly #editorOverlays = new Map<string, RegisteredPluginEditorOverlay>()
+  readonly #editorImageWidgets = new Map<string, RegisteredPluginEditorImageWidget>()
   readonly #slashCommands = new Map<string, RegisteredPluginSlashCommand>()
   readonly #selectionActions = new Map<string, RegisteredPluginSelectionAction>()
   readonly #playerSideTabs = new Map<string, RegisteredPluginPlayerSideTab>()
   readonly #playerCueActions = new Map<string, RegisteredPluginPlayerCueAction>()
   readonly #excerptFormatters = new Map<string, { pluginId: string; fn: PluginExcerptFormatter }>()
   readonly #readerSelectionActions = new Map<string, RegisteredPluginReaderSelectionAction>()
+  readonly #activeFileListeners = new Map<string, { pluginId: string; fn: (path: string | null) => void }>()
+  readonly #workspaceListeners = new Map<string, { pluginId: string; fn: (workspaceKey: string | null) => void }>()
+  readonly #documentSavedListeners = new Map<string, { pluginId: string; fn: (event: PluginDocumentSavedEvent) => void | Promise<void> }>()
+  readonly #saveParticipants = new Map<string, { pluginId: string; participant: PluginSaveParticipant }>()
   readonly #listeners = new Set<() => void>()
   #plugins: PluginSnapshot[] = []
   #errors: PluginLoadError[] = []
+  #workspaceKey: string | null = null
+  #cachedEditorExtensions: readonly Extension[] = []
+  #cachedEditorOverlays: readonly RegisteredPluginEditorOverlay[] = []
+  #cachedEditorImageWidgets: readonly RegisteredPluginEditorImageWidget[] = []
   #revision = 0
   #syncSeq = 0
   #extSeq = 0
@@ -194,7 +240,9 @@ export class WebPluginHost {
       statusItems: [...this.#statusItems.values()],
       commands: [...this.#commands.values()],
       editorActions: [...this.#editorActions.values()],
-      editorExtensions: [...this.#editorExtensions.values()].map(item => item.ext),
+      editorExtensions: this.#cachedEditorExtensions,
+      editorOverlays: this.#cachedEditorOverlays,
+      editorImageWidgets: this.#cachedEditorImageWidgets,
       slashCommands: [...this.#slashCommands.values()],
       selectionActions: [...this.#selectionActions.values()],
       playerSideTabs: [...this.#playerSideTabs.values()],
@@ -211,19 +259,127 @@ export class WebPluginHost {
     for (const fn of this.#listeners) fn()
   }
 
+  #rebuildEditorExtensions(): void {
+    this.#cachedEditorExtensions = [...this.#editorExtensions.values()].map(item => item.ext)
+  }
+
+  #rebuildEditorOverlays(): void {
+    this.#cachedEditorOverlays = [...this.#editorOverlays.values()]
+  }
+
+  #rebuildEditorImageWidgets(): void {
+    this.#cachedEditorImageWidgets = [...this.#editorImageWidgets.values()]
+  }
+
   #clearPluginRegistrations(id: string): void {
     for (const [k, v] of this.#panels) if (v.pluginId === id) this.#panels.delete(k)
     for (const [k, v] of this.#tabs) if (v.pluginId === id) this.#tabs.delete(k)
     for (const [k, v] of this.#statusItems) if (v.pluginId === id) this.#statusItems.delete(k)
     for (const [k, v] of this.#commands) if (v.pluginId === id) this.#commands.delete(k)
     for (const [k, v] of this.#editorActions) if (v.pluginId === id) this.#editorActions.delete(k)
-    for (const [k, v] of this.#editorExtensions) if (v.pluginId === id) this.#editorExtensions.delete(k)
+    let extChanged = false
+    for (const [k, v] of this.#editorExtensions) if (v.pluginId === id) { this.#editorExtensions.delete(k); extChanged = true }
+    if (extChanged) this.#rebuildEditorExtensions()
+    let ovlChanged = false
+    for (const [k, v] of this.#editorOverlays) if (v.pluginId === id) { this.#editorOverlays.delete(k); ovlChanged = true }
+    if (ovlChanged) this.#rebuildEditorOverlays()
+    let imgwChanged = false
+    for (const [k, v] of this.#editorImageWidgets) if (v.pluginId === id) { this.#editorImageWidgets.delete(k); imgwChanged = true }
+    if (imgwChanged) this.#rebuildEditorImageWidgets()
     for (const [k, v] of this.#slashCommands) if (v.pluginId === id) this.#slashCommands.delete(k)
     for (const [k, v] of this.#selectionActions) if (v.pluginId === id) this.#selectionActions.delete(k)
     for (const [k, v] of this.#playerSideTabs) if (v.pluginId === id) this.#playerSideTabs.delete(k)
     for (const [k, v] of this.#playerCueActions) if (v.pluginId === id) this.#playerCueActions.delete(k)
     for (const [k, v] of this.#excerptFormatters) if (v.pluginId === id) this.#excerptFormatters.delete(k)
     for (const [k, v] of this.#readerSelectionActions) if (v.pluginId === id) this.#readerSelectionActions.delete(k)
+    for (const [k, v] of this.#activeFileListeners) if (v.pluginId === id) this.#activeFileListeners.delete(k)
+    for (const [k, v] of this.#workspaceListeners) if (v.pluginId === id) this.#workspaceListeners.delete(k)
+    for (const [k, v] of this.#documentSavedListeners) if (v.pluginId === id) this.#documentSavedListeners.delete(k)
+    for (const [k, v] of this.#saveParticipants) if (v.pluginId === id) this.#saveParticipants.delete(k)
+  }
+
+  notifyActiveFileChanged(path: string | null): void {
+    for (const item of [...this.#activeFileListeners.values()]) {
+      try {
+        item.fn(path)
+      } catch (error) {
+        console.warn('[folio:plugin]', item.pluginId, 'onActiveFileChange failed:', error instanceof Error ? error.message : String(error))
+      }
+    }
+  }
+
+  async notifyDocumentSaved(info: {
+    readonly docPath: string
+    readonly text: string
+    readonly mtimeMs: number
+    readonly reason: 'manual' | 'autosave' | 'ai' | 'restore'
+  }): Promise<void> {
+    if (this.#documentSavedListeners.size === 0) return
+    const normalized = normalizeDocText(info.text)
+    let cachedBlocks: ReturnType<typeof indexMarkdownBlocks> | null = null
+    const getBlocks = () => {
+      if (cachedBlocks === null) cachedBlocks = indexMarkdownBlocks(normalized)
+      return cachedBlocks
+    }
+    const event: PluginDocumentSavedEvent = {
+      docPath: info.docPath,
+      text: info.text,
+      mtimeMs: info.mtimeMs,
+      reason: info.reason,
+      getBlocks,
+      resolveAnchor: (anchor, opts) => resolveAnchorInBlocks(anchor, getBlocks(), normalized, opts),
+    }
+    for (const item of [...this.#documentSavedListeners.values()]) {
+      try {
+        await item.fn(event)
+      } catch (error) {
+        console.warn('[folio:plugin]', item.pluginId, 'onDocumentSaved failed:', error instanceof Error ? error.message : String(error))
+      }
+    }
+  }
+
+  notifyWorkspaceChanged(workspaceKey: string | null): void {
+    if (workspaceKey === this.#workspaceKey) return
+    this.#workspaceKey = workspaceKey
+    let actionsChanged = false
+    for (const [key, act] of this.#editorActions) {
+      if (act.byDoc !== undefined && act.byDoc.size > 0) {
+        const { byDoc: _removed, ...rest } = act
+        this.#editorActions.set(key, rest)
+        actionsChanged = true
+      }
+    }
+    if (actionsChanged) this.#emit()
+    for (const item of [...this.#workspaceListeners.values()]) {
+      try {
+        item.fn(workspaceKey)
+      } catch (error) {
+        console.warn('[folio:plugin]', item.pluginId, 'onWorkspaceChange failed:', error instanceof Error ? error.message : String(error))
+      }
+    }
+  }
+
+  async flushSaveParticipants(
+    reason: 'workspace-switch' | 'doc-close' | 'plugin-unload',
+    options: { readonly docPath?: string; readonly pluginId?: string } = {},
+  ): Promise<boolean> {
+    let allOk = true
+    for (const item of [...this.#saveParticipants.values()]) {
+      if (options.pluginId !== undefined && item.pluginId !== options.pluginId) continue
+      try {
+        const res = await item.participant.flush(reason, options.docPath)
+        if (res === false) allOk = false
+      } catch (error) {
+        allOk = false
+        console.warn(
+          '[folio:plugin]',
+          item.pluginId,
+          `saveParticipant(${reason}) failed:`,
+          error instanceof Error ? error.message : String(error),
+        )
+      }
+    }
+    return allOk
   }
 
   async refresh(): Promise<void> {
@@ -317,6 +473,76 @@ export class WebPluginHost {
         permissions: perms,
         activeFile: () => this.#cb.getActiveFile(),
         activeFileText: () => this.#cb.getActiveFileText(),
+        workspaceKey: () => this.#workspaceKey,
+        onActiveFileChange: listener => {
+          const key = `${snap.id}:af:${++this.#extSeq}`
+          this.#activeFileListeners.set(key, { pluginId: snap.id, fn: listener })
+          return () => {
+            this.#activeFileListeners.delete(key)
+          }
+        },
+        onWorkspaceChange: listener => {
+          const key = `${snap.id}:ws:${++this.#extSeq}`
+          this.#workspaceListeners.set(key, { pluginId: snap.id, fn: listener })
+          return () => {
+            this.#workspaceListeners.delete(key)
+          }
+        },
+        registerSaveParticipant: participant => {
+          const key = `${snap.id}:sp:${++this.#extSeq}`
+          this.#saveParticipants.set(key, { pluginId: snap.id, participant })
+          return () => {
+            this.#saveParticipants.delete(key)
+          }
+        },
+        onDocumentSaved: listener => {
+          const key = `${snap.id}:ds:${++this.#extSeq}`
+          this.#documentSavedListeners.set(key, { pluginId: snap.id, fn: listener })
+          return () => {
+            this.#documentSavedListeners.delete(key)
+          }
+        },
+        setEditorActionState: (actionId, next) => {
+          if (!has('ui:editorAction')) return
+          const key = `${snap.id}:${actionId}`
+          const current = this.#editorActions.get(key)
+          if (current === undefined) return
+          if (next.resetDocs === true) {
+            const { byDoc: _removed, ...base } = current
+            const updated: RegisteredPluginEditorAction = {
+              ...base,
+              ...(next.title === undefined ? {} : { title: next.title }),
+              ...(next.active === undefined ? {} : { active: next.active }),
+            }
+            const hadDocs = current.byDoc !== undefined && current.byDoc.size > 0
+            if (!hadDocs && updated.title === current.title && updated.active === current.active) return
+            this.#editorActions.set(key, updated)
+            this.#emit()
+            return
+          }
+          if (next.docPath !== undefined) {
+            const prevDoc = current.byDoc?.get(next.docPath)
+            const nextDoc = {
+              ...(prevDoc ?? {}),
+              ...(next.title === undefined ? {} : { title: next.title }),
+              ...(next.active === undefined ? {} : { active: next.active }),
+            }
+            if (prevDoc?.title === nextDoc.title && prevDoc?.active === nextDoc.active) return
+            const nextMap = new Map(current.byDoc ?? [])
+            nextMap.set(next.docPath, nextDoc)
+            this.#editorActions.set(key, { ...current, byDoc: nextMap })
+            this.#emit()
+            return
+          }
+          const updated: RegisteredPluginEditorAction = {
+            ...current,
+            ...(next.title === undefined ? {} : { title: next.title }),
+            ...(next.active === undefined ? {} : { active: next.active }),
+          }
+          if (updated.title === current.title && updated.active === current.active) return
+          this.#editorActions.set(key, updated)
+          this.#emit()
+        },
         notify: (msg, tone = 'info') => this.#cb.notify(msg, tone),
         openFile: (relPath, opts) => this.#cb.openFile(relPath, opts),
         openTab: tabId => this.#cb.openPluginTab?.(snap.id, tabId),
@@ -351,9 +577,13 @@ export class WebPluginHost {
                 registerExtension: extension => {
                   const key = `${snap.id}:ext:${++this.#extSeq}`
                   this.#editorExtensions.set(key, { pluginId: snap.id, ext: extension as Extension })
+                  this.#rebuildEditorExtensions()
                   this.#emit()
                   return () => {
-                    if (this.#editorExtensions.delete(key)) this.#emit()
+                    if (this.#editorExtensions.delete(key)) {
+                      this.#rebuildEditorExtensions()
+                      this.#emit()
+                    }
                   }
                 },
                 registerSlashCommand: spec => {
@@ -372,7 +602,34 @@ export class WebPluginHost {
                     if (this.#selectionActions.delete(key)) this.#emit()
                   }
                 },
-                insertText: text => this.#cb.insertEditorText?.(text) ?? false,
+                registerOverlay: (overlayId, spec) => {
+                  const key = `${snap.id}:ovl:${overlayId}`
+                  this.#editorOverlays.set(key, { pluginId: snap.id, overlayId, spec })
+                  this.#rebuildEditorOverlays()
+                  this.#emit()
+                  return () => {
+                    if (this.#editorOverlays.delete(key)) {
+                      this.#rebuildEditorOverlays()
+                      this.#emit()
+                    }
+                  }
+                },
+                registerImageWidget: (widgetId, spec) => {
+                  const key = `${snap.id}:imgw:${widgetId}`
+                  this.#editorImageWidgets.set(key, { pluginId: snap.id, widgetId, spec })
+                  this.#rebuildEditorImageWidgets()
+                  this.#emit()
+                  return () => {
+                    if (this.#editorImageWidgets.delete(key)) {
+                      this.#rebuildEditorImageWidgets()
+                      this.#emit()
+                    }
+                  }
+                },
+                captureInsertTarget: targetPath => this.#cb.captureInsertTarget?.(targetPath) ?? null,
+                applyFrozenInsert: (target, text, opts) =>
+                  this.#cb.applyFrozenInsert?.(target, text, opts) ?? { ok: false, status: 'unavailable' },
+                insertText: (text, opts) => this.#cb.insertEditorText?.(text, opts) ?? false,
               },
             }
           : {}),

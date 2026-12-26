@@ -575,7 +575,7 @@ export class Workspace {
   }
 
   /** Deletes a file, a symlink (not its target) or a folder. Folders need `recursive` unless empty. */
-  async delete(rel: string, options: { recursive?: boolean; expectedMtimeMs?: number; mutation?: WorkspaceMutation } = {}): Promise<void> {
+  async delete(rel: string, options: { recursive?: boolean; filesOnly?: boolean; expectedMtimeMs?: number; mutation?: WorkspaceMutation } = {}): Promise<void> {
     const segments = parseRelativePath(rel)
     if (segments.length === 0) throw new WorkspaceError('invalid_path', 'cannot delete the workspace root')
     const softDelete = async (targetAbs: string, relPath: string, stat: Stats): Promise<void> =>
@@ -622,6 +622,9 @@ export class Workspace {
     if (!entry.stat.isDirectory()) {
       await commit(options.mutation, () => softDelete(entry.target, rel, entry.stat!))
       return
+    }
+    if (options.filesOnly === true) {
+      throw new WorkspaceError('not_a_file', `not a file: ${rel}`)
     }
     if (options.recursive === true) {
       await commit(options.mutation, () => softDelete(entry.target, rel, entry.stat!))

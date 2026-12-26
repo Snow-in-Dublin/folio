@@ -1,15 +1,18 @@
 import { Icon } from '../ui/Icon.tsx'
-import { Children, isValidElement, useContext, useMemo, useState } from 'react'
+import { Children, isValidElement, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { Anchor } from '@folio/shared'
 import { AppContext } from '../app/AppContext.tsx'
+import { PluginEditorOverlaySlot } from '../plugins/PluginSlots.tsx'
 import { t } from '../i18n/index.ts'
 import { parseAnchorHref, parseFileAnchorHref } from '../lib/anchors.ts'
 import { AnchorChip } from '../agent/AnchorChip.tsx'
 import { nodeText, remarkBareAnchors, urlTransform } from '../agent/MarkdownText.tsx'
 import { resolveSafeImageUrl } from './livePreview.ts'
+import { createPreviewAnchorService } from './anchorService.ts'
+import { normalizeDocText } from './documentBlocks.ts'
 import { remarkMath } from './math.ts'
 import { MathView } from './MathView.tsx'
 import { FolioWidgetFrame } from '../widget/FolioWidgetFrame.tsx'
@@ -20,13 +23,14 @@ interface FrontmatterProp {
   values: string[]
 }
 
-function splitFrontmatter(raw: string): { props: FrontmatterProp[]; body: string } {
-  const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(raw)
-  if (!match) return { props: [], body: raw }
+function splitFrontmatter(rawInput: string): { props: FrontmatterProp[]; body: string; bodyOffset: number; normalized: string } {
+  const raw = normalizeDocText(rawInput)
+  const match = /^---\n([\s\S]*?)\n---(?:\n|$)/.exec(raw)
+  if (!match) return { props: [], body: raw, bodyOffset: 0, normalized: raw }
   const block = match[1] ?? ''
   const props: FrontmatterProp[] = []
   let activeKey: FrontmatterProp | null = null
-  for (const line of block.split(/\r?\n/)) {
+  for (const line of block.split('\n')) {
     const listItem = /^\s*-\s+(.+)$/.exec(line)
     if (listItem && activeKey) {
       activeKey.values.push(listItem[1]!.trim())
@@ -51,7 +55,60 @@ function splitFrontmatter(raw: string): { props: FrontmatterProp[]; body: string
       props.push({ key, values: [val.replace(/^["']|["']$/g, '')] })
     }
   }
-  return { props: props.filter(p => p.values.length > 0), body: raw.slice(match[0].length) }
+  return {
+    props: props.filter(p => p.values.length > 0),
+    body: raw.slice(match[0].length),
+    bodyOffset: match[0].length,
+    normalized: raw,
+  }
+}
+
+const ANCHORABLE_MDAST_TYPES = new Set([
+  'heading',
+  'paragraph',
+  'blockquote',
+  'listItem',
+  'code',
+  'table',
+  'thematicBreak',
+  'image',
+])
+
+/** Attaches canonical document UTF-16 `[from, to]` source offsets onto rendered Preview elements. */
+function createRemarkSourceAnchors(bodyOffset: number) {
+  interface MdastNode {
+    type: string
+    children?: MdastNode[]
+    data?: {
+      hName?: string
+      hProperties?: Record<string, unknown>
+    }
+    position?: {
+      start?: { offset?: number }
+      end?: { offset?: number }
+    }
+  }
+  return () => {
+    const visit = (node: MdastNode): void => {
+      const startOff = node.position?.start?.offset
+      const endOff = node.position?.end?.offset
+      const isMathNode = node.data?.hName === 'span' && typeof node.data.hProperties?.['data-math'] === 'string'
+      if (
+        typeof startOff === 'number'
+        && typeof endOff === 'number'
+        && (ANCHORABLE_MDAST_TYPES.has(node.type) || isMathNode)
+      ) {
+        if (!node.data) node.data = {}
+        if (!node.data.hProperties) node.data.hProperties = {}
+        node.data.hProperties['data-folio-src-from'] = String(bodyOffset + startOff)
+        node.data.hProperties['data-folio-src-to'] = String(bodyOffset + endOff)
+      }
+      if (node.children) {
+        for (const child of node.children) visit(child)
+      }
+    }
+    return (tree: MdastNode) => visit(tree)
+  }
 }
 
 type CalloutKind = 'note' | 'tip' | 'warn' | 'help'
@@ -111,10 +168,26 @@ function remarkHighlight() {
   return (tree: Node) => visit(tree)
 }
 
-function CodeCard({ lang, code, children }: { lang: string; code: string; children: ReactNode }) {
+function CodeCard({
+  lang,
+  code,
+  children,
+  srcFrom,
+  srcTo,
+}: {
+  lang: string
+  code: string
+  children: ReactNode
+  srcFrom?: string | undefined
+  srcTo?: string | undefined
+}) {
   const [copied, setCopied] = useState(false)
   return (
-    <div className={styles['codeCard']}>
+    <div
+      className={styles['codeCard']}
+      {...(srcFrom === undefined ? {} : { 'data-folio-src-from': srcFrom })}
+      {...(srcTo === undefined ? {} : { 'data-folio-src-to': srcTo })}
+    >
       <div className={styles['codeHead']}>
         <span>{lang || 'text'}</span>
         <button
@@ -140,18 +213,63 @@ export interface MarkdownPreviewProps {
   text: string
   docPath?: string
   wideMode?: boolean
+  visible?: boolean
   onOpenAnchor(anchor: Anchor, label: string): void
 }
 
 /** Calm read-only Notion × Obsidian preview view (zero raw HTML, safe images & folio:// links). */
-export function MarkdownPreview({ text, docPath, wideMode = false, onOpenAnchor }: MarkdownPreviewProps) {
+export function MarkdownPreview({ text, docPath, wideMode = false, visible = true, onOpenAnchor }: MarkdownPreviewProps) {
   const appCtx = useContext(AppContext)
   const [propsOpen, setPropsOpen] = useState(true)
-  const { props, body } = useMemo(() => splitFrontmatter(text), [text])
+  const wrapRef = useRef<HTMLDivElement>(null)
+  const paperRef = useRef<HTMLElement>(null)
+  const [overlayEls, setOverlayEls] = useState<{ scrollEl: HTMLElement; contentEl: HTMLElement } | null>(null)
+  const [layoutSignal, setLayoutSignal] = useState(0)
+  const { props, body, bodyOffset, normalized } = useMemo(() => splitFrontmatter(text), [text])
+  const normalizedRef = useRef(normalized)
+  normalizedRef.current = normalized
+  const previewLayoutListenersRef = useRef<Set<() => void>>(new Set())
+  const remarkPlugins = useMemo(
+    () => [remarkGfm, remarkBareAnchors, remarkHighlight, remarkMath, createRemarkSourceAnchors(bodyOffset)],
+    [bodyOffset],
+  )
+  const anchorService = useMemo(
+    () =>
+      createPreviewAnchorService({
+        getText: () => normalizedRef.current,
+        getPaperEl: () => paperRef.current,
+        subscribeLayoutChange: listener => {
+          previewLayoutListenersRef.current.add(listener)
+          return () => {
+            previewLayoutListenersRef.current.delete(listener)
+          }
+        },
+      }),
+    [],
+  )
+
+  useLayoutEffect(() => {
+    if (wrapRef.current !== null && paperRef.current !== null) {
+      setOverlayEls({ scrollEl: wrapRef.current, contentEl: paperRef.current })
+    }
+    return () => setOverlayEls(null)
+  }, [docPath])
+
+  useEffect(() => {
+    setLayoutSignal(n => n + 1)
+    for (const fn of [...previewLayoutListenersRef.current]) {
+      try {
+        fn()
+      } catch {
+        // isolated plugin listener
+      }
+    }
+  }, [text, wideMode, propsOpen])
 
   return (
-    <div className={styles['wrap']} data-testid="markdown-preview">
-      <article className={styles['paper']} data-width={wideMode ? 'wide' : 'standard'}>
+    <div className={styles['previewShell']}>
+      <div ref={wrapRef} className={styles['wrap']} data-testid="markdown-preview">
+        <article ref={paperRef} className={styles['paper']} data-width={wideMode ? 'wide' : 'standard'}>
         {props.length > 0 && (
           <div className={styles['props']}>
             <button type="button" className={styles['propToggle']} onClick={() => setPropsOpen(o => !o)}>
@@ -180,13 +298,16 @@ export function MarkdownPreview({ text, docPath, wideMode = false, onOpenAnchor 
           <p className={styles['empty']}>{t('preview.empty')}</p>
         ) : (
           <ReactMarkdown
-            remarkPlugins={[remarkGfm, remarkBareAnchors, remarkHighlight, remarkMath]}
+            remarkPlugins={remarkPlugins}
             urlTransform={urlTransform}
             components={{
               span: ({ children, ...rest }) => {
-                const latex = (rest as Record<string, unknown>)['data-math']
+                const record = rest as Record<string, unknown>
+                const latex = record['data-math']
                 if (typeof latex === 'string') {
-                  return <MathView latex={latex} display={(rest as Record<string, unknown>)['data-display'] === '1'} />
+                  const srcFrom = typeof record['data-folio-src-from'] === 'string' ? record['data-folio-src-from'] : undefined
+                  const srcTo = typeof record['data-folio-src-to'] === 'string' ? record['data-folio-src-to'] : undefined
+                  return <MathView latex={latex} display={record['data-display'] === '1'} srcFrom={srcFrom} srcTo={srcTo} />
                 }
                 return <span {...rest}>{children}</span>
               },
@@ -245,15 +366,30 @@ export function MarkdownPreview({ text, docPath, wideMode = false, onOpenAnchor 
                 }
                 return <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>
               },
-              img: ({ src, alt }) => {
+              img: ({ src, alt, ...rest }) => {
+                const record = rest as Record<string, unknown>
+                const srcFrom = typeof record['data-folio-src-from'] === 'string' ? record['data-folio-src-from'] : undefined
+                const srcTo = typeof record['data-folio-src-to'] === 'string' ? record['data-folio-src-to'] : undefined
                 const safe = typeof src === 'string' ? resolveSafeImageUrl(src, docPath) : null
-                return safe ? <img src={safe} alt={alt ?? ''} loading="lazy" /> : <span>{alt ? t('preview.imageAlt', { alt }) : t('preview.image')}</span>
+                return safe
+                  ? (
+                      <img
+                        src={safe}
+                        alt={alt ?? ''}
+                        loading="lazy"
+                        {...(srcFrom === undefined ? {} : { 'data-folio-src-from': srcFrom })}
+                        {...(srcTo === undefined ? {} : { 'data-folio-src-to': srcTo })}
+                      />
+                    )
+                  : <span>{alt ? t('preview.imageAlt', { alt }) : t('preview.image')}</span>
               },
               pre: ({ children }) => {
-                if (isValidElement<{ className?: string; children?: ReactNode; node?: { data?: { meta?: string } } }>(children)) {
+                if (isValidElement<{ className?: string; children?: ReactNode; node?: { data?: { meta?: string } }; 'data-folio-src-from'?: string; 'data-folio-src-to'?: string }>(children)) {
                   const match = /language-([^\s]+)/.exec(children.props.className ?? '')
                   const lang = match?.[1] ?? 'text'
                   const raw = nodeText(children.props.children).replace(/\n$/, '')
+                  const srcFrom = typeof children.props['data-folio-src-from'] === 'string' ? children.props['data-folio-src-from'] : undefined
+                  const srcTo = typeof children.props['data-folio-src-to'] === 'string' ? children.props['data-folio-src-to'] : undefined
                   if (lang === 'folio-widget') {
                     const meta = typeof children.props.node?.data?.meta === 'string' ? children.props.node.data.meta : ''
                     const titleMatch = /title\s*=\s*(?:"([^"]+)"|'([^']+)'|(\S+))/i.exec(meta)
@@ -266,25 +402,41 @@ export function MarkdownPreview({ text, docPath, wideMode = false, onOpenAnchor 
                       />
                     )
                   }
-                  return <CodeCard lang={lang} code={raw}>{children}</CodeCard>
+                  return <CodeCard lang={lang} code={raw} srcFrom={srcFrom} srcTo={srcTo}>{children}</CodeCard>
                 }
                 return <pre>{children}</pre>
               },
-              table: ({ children }) => (
-                <div className={styles['tableWrap']}>
-                  <table>{children}</table>
-                </div>
-              ),
-              blockquote: ({ children }) => {
+              table: ({ children, ...rest }) => {
+                const record = rest as Record<string, unknown>
+                const srcFrom = typeof record['data-folio-src-from'] === 'string' ? record['data-folio-src-from'] : undefined
+                const srcTo = typeof record['data-folio-src-to'] === 'string' ? record['data-folio-src-to'] : undefined
+                return (
+                  <div
+                    className={styles['tableWrap']}
+                    {...(srcFrom === undefined ? {} : { 'data-folio-src-from': srcFrom })}
+                    {...(srcTo === undefined ? {} : { 'data-folio-src-to': srcTo })}
+                  >
+                    <table>{children}</table>
+                  </div>
+                )
+              },
+              blockquote: ({ children, ...rest }) => {
+                const record = rest as Record<string, unknown>
+                const srcFrom = typeof record['data-folio-src-from'] === 'string' ? record['data-folio-src-from'] : undefined
+                const srcTo = typeof record['data-folio-src-to'] === 'string' ? record['data-folio-src-to'] : undefined
+                const srcProps = {
+                  ...(srcFrom === undefined ? {} : { 'data-folio-src-from': srcFrom }),
+                  ...(srcTo === undefined ? {} : { 'data-folio-src-to': srcTo }),
+                }
                 const items = Children.toArray(children).filter(n => !(typeof n === 'string' && n.trim() === ''))
                 const firstText = nodeText(items[0] ?? children).trim()
                 const marker = parseCalloutMarker(firstText)
-                if (!marker) return <blockquote>{children}</blockquote>
+                if (!marker) return <blockquote {...srcProps}>{children}</blockquote>
                 const firstLines = firstText.split('\n')
                 const restOfFirst = firstLines.slice(1).join('\n').trim()
                 const tailItems = items.slice(1)
                 return (
-                  <div className={styles['callout']} data-kind={marker.kind}>
+                  <div className={styles['callout']} data-kind={marker.kind} {...srcProps}>
                     <div className={styles['calloutHead']}>
                       <CalloutIcon kind={marker.kind} />
                       <span>{marker.title}</span>
@@ -303,7 +455,21 @@ export function MarkdownPreview({ text, docPath, wideMode = false, onOpenAnchor 
             {body}
           </ReactMarkdown>
         )}
-      </article>
+        </article>
+      </div>
+      {docPath !== undefined && (
+        <PluginEditorOverlaySlot
+          overlays={appCtx?.pluginSnapshot.editorOverlays ?? []}
+          docPath={docPath}
+          mode="preview"
+          scrollEl={overlayEls?.scrollEl ?? null}
+          contentEl={overlayEls?.contentEl ?? null}
+          wideMode={wideMode}
+          visible={visible}
+          layoutSignal={layoutSignal}
+          anchors={anchorService}
+        />
+      )}
     </div>
   )
 }

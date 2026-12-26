@@ -1,3 +1,11 @@
+.previewShell {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+
 .wrap {
   flex: 1;
   min-height: 0;

@@ -386,6 +386,11 @@
   }
 }
 
+.host:has([data-plugin-overlay-layer] [role='toolbar']:not([hidden])) .miniOutline {
+  opacity: 0;
+  pointer-events: none;
+}
+
 .outlinePopover {
   position: absolute;
   top: 12px;

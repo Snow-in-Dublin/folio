@@ -1,0 +1,1834 @@
+/**
+ * Full-page transparent ink overlay for Folio notes (synced across Edit & Preview modes).
+ *
+ * Phase 1 Hybrid Ink Architecture:
+ * - Canvas is pure renderer (`pointer-events: none`); capture-phase pointer routing on `scrollEl`
+ *   lets stylus write/circle anywhere while mouse selects text, clicks links, and keyboard/IME types Markdown.
+ * - Anchored `v: 2` stroke groups (`block`, `margin`, `page`, plus read-compatible `legacy-page` for `v: 1`):
+ *   strokes track Markdown source ranges via live transaction mapping (`changes.mapPos`) and 3-tier
+ *   re-anchoring with disambiguation (`resolved` | `not_rendered` | `ambiguous` | `deleted`).
+ * - Preserves all P0/P1 data-safety invariants: 16 MiB parity, strict state machine, non-destructive
+ *   `v: 1` backup before first upgrade, optimistic concurrency `.conflict-*` backups, and dirty retention.
+ */
+
+import {
+  classifyPointerInput,
+  computeSamplePressure,
+  computeStrokeBBox,
+  hitTestStroke,
+  isDarkTheme,
+  makeStrokeId,
+  renderStroke,
+  renderStrokes,
+  round2,
+  sizeForTool,
+} from './ink-engine.mjs'
+import {
+  GroupHistory,
+  applyDocumentChangeToLiveAnchors,
+  blockMatchesAnchorExact,
+  cloneAnchor,
+  cloneGroups,
+  computeGroupProjection,
+  computeHorizontalOverflow,
+  convertViewportStrokeToGroupLocal,
+  countGroupStrokes,
+  sameHeadingPath,
+  selectTargetGroupForStroke,
+  unprojectPoint,
+} from './overlay-anchors.mjs'
+import {
+  conflictCopyPath,
+  decodeOverlayJsonResult,
+  encodeOverlayJson,
+  legacyOverlayPathForNote,
+  overlayPathForNote,
+  v1BackupPath,
+} from './svg-codec.mjs'
+import { createHandwritingDock } from './toolbar.mjs'
+
+const SAVE_DEBOUNCE_MS = 280
+
+function logPluginWarn(phase, error) {
+  const msg = error instanceof Error ? error.message : String(error)
+  console.warn('[folio:plugin]', 'folio.handwriting', `${phase}:`, msg)
+}
+
+function errorCodeOf(err) {
+  return err && typeof err === 'object' && typeof err.code === 'string' ? err.code : ''
+}
+
+function isConflictError(err) {
+  const code = errorCodeOf(err)
+  return code === 'conflict' || code === 'exists'
+}
+
+function describeDecodeError(reason, version) {
+  if (reason === 'unsupported_version') {
+    return `整页手写文件版本（${String(version ?? '未知')}）不受当前插件支持，已只读保护原文件`
+  }
+  if (reason === 'invalid_kind') return '整页手写文件类型标识无效，已保护原文件不被覆盖'
+  if (reason === 'invalid_strokes') return '整页手写文件包含无效笔迹结构，已保护原文件不被覆盖'
+  return '整页手写文件已损坏，无法解析，已保护原文件不被覆盖'
+}
+
+function describeReadError(err) {
+  const code = errorCodeOf(err)
+  if (code === 'too_large') return '整页手写文件超过读取大小限制，已保护原文件不被覆盖'
+  if (code === 'read_only') return '没有读取整页手写文件的权限，已保护原文件不被覆盖'
+  const msg = err instanceof Error ? err.message : String(err)
+  return `读取整页手写文件失败（${msg}），已保护原文件不被覆盖`
+}
+
+function isElementHidden(el) {
+  if (!el.isConnected) return true
+  if (el.closest('[hidden]') !== null) return true
+  let cur = el
+  while (cur) {
+    if (cur.style && cur.style.display === 'none') return true
+    if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+      if (window.getComputedStyle(cur).display === 'none') return true
+    }
+    cur = cur.parentElement
+  }
+  return false
+}
+
+function getContentBox(contentEl) {
+  const rect = contentEl.getBoundingClientRect()
+  const cs = typeof window !== 'undefined' && typeof window.getComputedStyle === 'function'
+    ? window.getComputedStyle(contentEl)
+    : null
+  const padL = cs ? (parseFloat(cs.paddingLeft) || 0) : 0
+  const padR = cs ? (parseFloat(cs.paddingRight) || 0) : 0
+  const padT = cs ? (parseFloat(cs.paddingTop) || 0) : 0
+  const padB = cs ? (parseFloat(cs.paddingBottom) || 0) : 0
+  return {
+    left: rect.left + padL,
+    top: rect.top + padT,
+    width: Math.max(1, rect.width - padL - padR),
+    height: Math.max(1, rect.height - padT - padB),
+  }
+}
+
+function isOnNativeScrollbar(scrollEl, clientX, clientY) {
+  const r = scrollEl.getBoundingClientRect()
+  const hasVScroll = scrollEl.offsetWidth > scrollEl.clientWidth
+  const hasHScroll = scrollEl.offsetHeight > scrollEl.clientHeight
+  if (hasVScroll && clientX > r.left + scrollEl.clientWidth) return true
+  if (hasHScroll && clientY > r.top + scrollEl.clientHeight) return true
+  return false
+}
+
+function isExcludedOverlayTarget(target, pointerType) {
+  if (!(target instanceof Element)) return false
+  // Plugin chrome, inline ink blocks, dialogs/menus/popovers ALWAYS own their own events
+  if (
+    target.closest(
+      '.folio-hw-dock, .folio-hw-banner, .folio-hw-anchor-bar, .folio-hw-margin-peek, .folio-hw-block, [role="dialog"], [aria-modal="true"], [role="menu"], .cm-tooltip',
+    ) !== null
+  ) {
+    return true
+  }
+  // In mouse-draw (`all`) mode, keep buttons/inputs/selects clickable inside widgets
+  if (pointerType === 'mouse' && target.closest('button, input, textarea, select, .cm-lp-widget-btn') !== null) {
+    return true
+  }
+  return false
+}
+
+function makeActiveLiveState(block) {
+  return {
+    from: block.from,
+    to: block.to,
+    deletedInSession: false,
+    deletedRange: null,
+    excludedSiblings: [],
+    restoredRange: null,
+    resolvedBlock: block,
+  }
+}
+
+function buildAnchorResolveInput(anchor) {
+  return {
+    blockType: anchor.blockType,
+    ...(anchor.orphaned === true ? { orphaned: true } : {}),
+    ...(anchor.orphanMeta ? { orphanMeta: anchor.orphanMeta } : {}),
+    source: anchor.source,
+  }
+}
+
+function buildResolveOptionsFromLive(live) {
+  if (!live) return undefined
+  return {
+    liveRange: { from: live.from, to: live.to },
+    deletedInSession: live.deletedInSession === true,
+    deletedRange: live.deletedRange ?? null,
+    restoredRange: live.restoredRange ?? null,
+    excludedRanges: Array.isArray(live.excludedSiblings) ? live.excludedSiblings : null,
+  }
+}
+
+function sourceFromBlock(blk) {
+  return {
+    from: blk.from,
+    to: blk.to,
+    exact: blk.exact,
+    prefix: blk.prefix,
+    suffix: blk.suffix,
+    ...(Array.isArray(blk.headingPath) && blk.headingPath.length > 0 ? { headingPath: [...blk.headingPath] } : {}),
+  }
+}
+
+function sameOrphanMeta(a, b) {
+  if (!a && !b) return true
+  if (!a || !b) return false
+  if (a.deletedFrom !== b.deletedFrom || a.deletedTo !== b.deletedTo || a.remainingCount !== b.remainingCount) {
+    return false
+  }
+  const ra = Array.isArray(a.excludedRanges) ? a.excludedRanges : []
+  const rb = Array.isArray(b.excludedRanges) ? b.excludedRanges : []
+  if (ra.length !== rb.length) return false
+  for (let i = 0; i < ra.length; i++) {
+    if (ra[i].from !== rb[i].from || ra[i].to !== rb[i].to) return false
+  }
+  return true
+}
+
+function buildOrphanMeta(anchor, live, blocks) {
+  const matchingBlocks = blocks.filter(b => blockMatchesAnchorExact(b, anchor))
+  const excludedRanges = matchingBlocks.map(b => ({ from: b.from, to: b.to }))
+  const deletedFrom = live?.deletedRange
+    ? live.deletedRange.from
+    : (anchor.orphanMeta ? anchor.orphanMeta.deletedFrom : anchor.source.from)
+  const deletedTo = live?.deletedRange
+    ? live.deletedRange.to
+    : (anchor.orphanMeta ? anchor.orphanMeta.deletedTo : anchor.source.from)
+  return {
+    deletedFrom,
+    deletedTo,
+    excludedRanges,
+    remainingCount: matchingBlocks.length,
+  }
+}
+
+function fallbackResolveAnchorOnSave(anchor, blocks, opts) {
+  const inSessionDeleted = opts?.deletedInSession === true
+  const hasSessionState = opts?.deletedInSession !== undefined
+  const persistedOrphan = !hasSessionState && anchor.orphaned === true
+  if (inSessionDeleted || persistedOrphan) {
+    const rr = opts?.restoredRange
+    if (rr && rr.from < rr.to) {
+      const restored = blocks.find(
+        b => b.blockType === anchor.blockType && b.from === rr.from && b.to === rr.to && blockMatchesAnchorExact(b, anchor),
+      )
+      if (restored) return { status: 'matched', block: restored }
+    }
+    return { status: 'deleted' }
+  }
+  const live = opts?.liveRange
+  if (live && live.from < live.to) {
+    const exactLive = blocks.find(
+      b => b.blockType === anchor.blockType && b.from === live.from && b.to === live.to,
+    )
+    if (exactLive) return { status: 'matched', block: exactLive }
+  }
+  const exactSaved = blocks.find(
+    b => b.blockType === anchor.blockType && b.from === anchor.source.from && b.to === anchor.source.to,
+  )
+  if (exactSaved) return { status: 'matched', block: exactSaved }
+  return { status: 'deleted' }
+}
+
+/**
+ * Shared per-note overlay document state so Edit and Preview views share live anchored groups,
+ * undo history, live transaction ranges, visibility toggle, version metadata, and safe persistence.
+ */
+export class OverlayDocStore {
+  constructor(ctx, inkIo) {
+    this.ctx = ctx
+    this.inkIo = inkIo
+    this.docs = new Map()
+  }
+
+  peek(docPath) {
+    return this.docs.get(docPath) ?? null
+  }
+
+  isWriting(docPath) {
+    return this.docs.get(docPath)?.writing === true
+  }
+
+  canEdit(docPath) {
+    const rec = this.docs.get(docPath)
+    return rec !== undefined && rec.status === 'ready'
+  }
+
+  getOrCreate(docPath) {
+    let rec = this.docs.get(docPath)
+    if (!rec) {
+      const canonicalPath = overlayPathForNote(docPath)
+      rec = {
+        docPath,
+        workspaceKey: this.ctx.workspaceKey?.() ?? null,
+        overlayPath: canonicalPath,
+        canonicalPath,
+        legacyPath: legacyOverlayPathForNote(docPath),
+        migratedFromLegacyPath: null,
+        legacyMtimeMs: null,
+        loadedVersion: null,
+        rawV1Content: null,
+        v1BackupWritten: false,
+        history: new GroupHistory([]),
+        liveAnchors: new Map(), // groupId -> { from, to, deletedInSession, resolvedBlock }
+        lastEditDomain: 'ink', // 'ink' | 'text'
+        refWidth: 720,
+        refWidthLocked: false,
+        sidecarExists: false,
+        mtimeMs: null,
+        status: 'idle', // 'idle' | 'loading' | 'ready' | 'error' | 'conflict'
+        errorCode: null,
+        errorMessage: null,
+        saveError: null,
+        conflictCopyPath: null,
+        visible: true,
+        writing: false,
+        loaded: false,
+        loading: null,
+        dirty: false,
+        anchorDirty: false,
+        inFlightFlush: null,
+        saveTimer: null,
+        refCount: 0,
+        evictTimer: null,
+        listeners: new Set(),
+      }
+      this.docs.set(docPath, rec)
+    }
+    return rec
+  }
+
+  retain(docPath) {
+    const rec = this.getOrCreate(docPath)
+    if (rec.evictTimer !== null) {
+      clearTimeout(rec.evictTimer)
+      rec.evictTimer = null
+    }
+    rec.refCount += 1
+    return rec
+  }
+
+  release(docPath) {
+    const rec = this.docs.get(docPath)
+    if (!rec) return
+    rec.refCount = Math.max(0, rec.refCount - 1)
+    if (rec.refCount === 0 && rec.evictTimer === null) {
+      // Defer eviction briefly so multi-commit Edit <-> Preview swaps preserve writing mode and undo history.
+      rec.evictTimer = setTimeout(() => {
+        rec.evictTimer = null
+        if (this.docs.get(docPath) !== rec || rec.refCount > 0) return
+        const sameWorkspace = (this.ctx.workspaceKey?.() ?? null) === rec.workspaceKey
+        const cleanup = () => {
+          if (this.docs.get(docPath) !== rec || rec.refCount > 0) return
+          // Never discard records with unsaved edits, pending unsaved doc-anchor mappings, failed saves, or conflicts.
+          if (sameWorkspace && (rec.dirty || rec.anchorDirty || rec.saveError !== null || rec.status === 'conflict')) return
+          this.docs.delete(docPath)
+        }
+        if (rec.saveTimer !== null) {
+          clearTimeout(rec.saveTimer)
+          rec.saveTimer = null
+        }
+        if (sameWorkspace && (rec.dirty || rec.inFlightFlush !== null)) {
+          void this.flush(docPath).finally(cleanup)
+        } else {
+          cleanup()
+        }
+      }, 150)
+    }
+  }
+
+  resetForWorkspace() {
+    for (const rec of this.docs.values()) {
+      if (rec.saveTimer !== null) {
+        clearTimeout(rec.saveTimer)
+        rec.saveTimer = null
+      }
+      if (rec.evictTimer !== null) {
+        clearTimeout(rec.evictTimer)
+        rec.evictTimer = null
+      }
+      rec.dirty = false
+      rec.anchorDirty = false
+    }
+    this.docs.clear()
+  }
+
+  clearUnsavedAnchorEdits(docPath) {
+    const rec = this.docs.get(docPath)
+    if (!rec) return
+    rec.anchorDirty = false
+    rec.liveAnchors.clear()
+  }
+
+  subscribe(docPath, fn) {
+    const rec = this.getOrCreate(docPath)
+    rec.listeners.add(fn)
+    return () => {
+      rec.listeners.delete(fn)
+    }
+  }
+
+  notify(docPath) {
+    const rec = this.docs.get(docPath)
+    if (!rec) return
+    for (const fn of [...rec.listeners]) {
+      try {
+        fn(rec)
+      } catch (error) {
+        logPluginWarn('overlayStore.notify', error)
+      }
+    }
+  }
+
+  #hydrateDecoded(rec, decoded, rawContent) {
+    rec.loadedVersion = decoded.doc.v
+    rec.rawV1Content = decoded.doc.v === 1 ? rawContent : null
+    rec.v1BackupWritten = false
+    rec.refWidth = decoded.doc.refWidth
+    rec.refWidthLocked = countGroupStrokes(decoded.doc.groups) > 0
+    rec.liveAnchors.clear()
+    rec.anchorDirty = false
+    rec.history.resetGroups(decoded.doc.groups)
+    rec.status = 'ready'
+    rec.loaded = true
+  }
+
+  async ensureLoaded(docPath, options = {}) {
+    const rec = this.getOrCreate(docPath)
+    if (options.force !== true) {
+      if (rec.status === 'ready' || rec.status === 'error' || rec.status === 'conflict') return rec
+      if (rec.loading) return rec.loading
+    }
+    const originWsKey = rec.workspaceKey
+    rec.status = 'loading'
+    rec.loaded = false
+    rec.errorCode = null
+    rec.errorMessage = null
+    this.notify(docPath)
+
+    const loadTask = (async () => {
+      try {
+        // 1. Try canonical collision-free path first
+        const res = await this.inkIo.readText(rec.canonicalPath, originWsKey, { withMeta: true })
+        if (this.docs.get(docPath) !== rec || (this.ctx.workspaceKey?.() ?? null) !== originWsKey) return rec
+        if (res?.exists === true) {
+          const decoded = decodeOverlayJsonResult(res.content)
+          if (!decoded.ok) {
+            rec.status = 'error'
+            rec.errorCode = decoded.reason
+            rec.errorMessage = describeDecodeError(decoded.reason, decoded.version)
+            return rec
+          }
+          if (decoded.doc.docPath !== '' && decoded.doc.docPath !== docPath) {
+            rec.status = 'error'
+            rec.errorCode = 'ownership_mismatch'
+            rec.errorMessage = `手写文件归属于「${decoded.doc.docPath}」，与当前笔记不一致，已保护原文件`
+            return rec
+          }
+          rec.overlayPath = rec.canonicalPath
+          rec.sidecarExists = true
+          rec.mtimeMs = typeof res.mtimeMs === 'number' ? res.mtimeMs : null
+          rec.migratedFromLegacyPath = null
+          rec.legacyMtimeMs = null
+          this.#hydrateDecoded(rec, decoded, res.content)
+          return rec
+        }
+
+        // 2. Canonical path genuinely does not exist -> check legacy `<stem>.overlay.ink.json` safely
+        if (rec.legacyPath !== rec.canonicalPath) {
+          const legacyRes = await this.inkIo.readText(rec.legacyPath, originWsKey, { withMeta: true })
+          if (this.docs.get(docPath) !== rec || (this.ctx.workspaceKey?.() ?? null) !== originWsKey) return rec
+          if (legacyRes?.exists === true) {
+            const decoded = decodeOverlayJsonResult(legacyRes.content)
+            if (!decoded.ok) {
+              rec.status = 'error'
+              rec.errorCode = decoded.reason
+              rec.errorMessage = describeDecodeError(decoded.reason, decoded.version)
+              return rec
+            }
+            if (decoded.doc.docPath === '') {
+              rec.status = 'error'
+              rec.errorCode = 'ownership_ambiguous'
+              rec.errorMessage = `检测到未标记归属的旧版手写文件（${rec.legacyPath}），已保护原件以防误覆盖`
+              return rec
+            }
+            if (decoded.doc.docPath === docPath) {
+              rec.overlayPath = rec.canonicalPath
+              rec.migratedFromLegacyPath = rec.legacyPath
+              rec.legacyMtimeMs = typeof legacyRes.mtimeMs === 'number' ? legacyRes.mtimeMs : null
+              rec.sidecarExists = false
+              rec.mtimeMs = null
+              this.#hydrateDecoded(rec, decoded, legacyRes.content)
+              return rec
+            }
+            // Legacy file belongs to a different sibling note — leave untouched.
+          }
+        }
+
+        // 3. Confirmed genuinely missing — safe to initialize empty overlay
+        rec.overlayPath = rec.canonicalPath
+        rec.sidecarExists = false
+        rec.mtimeMs = null
+        rec.migratedFromLegacyPath = null
+        rec.legacyMtimeMs = null
+        rec.loadedVersion = null
+        rec.rawV1Content = null
+        rec.v1BackupWritten = false
+        rec.liveAnchors.clear()
+        rec.anchorDirty = false
+        rec.history.resetGroups([])
+        rec.refWidthLocked = false
+        rec.status = 'ready'
+        rec.loaded = true
+        return rec
+      } catch (error) {
+        if (this.docs.get(docPath) !== rec || (this.ctx.workspaceKey?.() ?? null) !== originWsKey) return rec
+        logPluginWarn(`overlayStore.ensureLoaded(${docPath})`, error)
+        rec.status = 'error'
+        rec.errorCode = errorCodeOf(error) || 'read_error'
+        rec.errorMessage = describeReadError(error)
+        return rec
+      } finally {
+        if (rec.loading === loadTask) rec.loading = null
+        this.notify(docPath)
+      }
+    })()
+
+    rec.loading = loadTask
+    return loadTask
+  }
+
+  async retryLoad(docPath) {
+    const rec = this.docs.get(docPath)
+    if (!rec) return null
+    rec.loaded = false
+    rec.loading = null
+    return this.ensureLoaded(docPath, { force: true })
+  }
+
+  async reloadFromDisk(docPath) {
+    const rec = this.docs.get(docPath)
+    if (!rec) return null
+    if (rec.saveTimer !== null) {
+      clearTimeout(rec.saveTimer)
+      rec.saveTimer = null
+    }
+    rec.dirty = false
+    rec.anchorDirty = false
+    rec.saveError = null
+    rec.conflictCopyPath = null
+    rec.loaded = false
+    rec.loading = null
+    return this.ensureLoaded(docPath, { force: true })
+  }
+
+  markDirty(docPath, refWidth) {
+    const rec = this.docs.get(docPath)
+    if (!rec || rec.status !== 'ready') return false
+    if (!rec.refWidthLocked && countGroupStrokes(rec.history.groups) > 0 && typeof refWidth === 'number' && refWidth > 200) {
+      rec.refWidth = Math.round(refWidth)
+      rec.refWidthLocked = true
+    }
+    rec.dirty = true
+    rec.saveError = null
+    this.notify(docPath)
+    if (rec.saveTimer !== null) clearTimeout(rec.saveTimer)
+    rec.saveTimer = setTimeout(() => {
+      void this.flush(docPath)
+    }, SAVE_DEBOUNCE_MS)
+    return true
+  }
+
+  #prepareGroupsForSave(rec) {
+    return rec.history.groups.map(g => {
+      if (!g.anchor || (g.anchor.kind !== 'block' && g.anchor.kind !== 'margin')) return g
+      const live = rec.liveAnchors.get(g.id)
+      if (!live) return g
+      if (live.deletedInSession) {
+        const excludedRanges = Array.isArray(live.excludedSiblings)
+          ? live.excludedSiblings.map(r => ({ from: r.from, to: r.to }))
+          : (g.anchor.orphanMeta?.excludedRanges ?? [])
+        const orphanMeta = {
+          deletedFrom: live.deletedRange?.from ?? g.anchor.orphanMeta?.deletedFrom ?? g.anchor.source.from,
+          deletedTo: live.deletedRange?.to ?? g.anchor.orphanMeta?.deletedTo ?? g.anchor.source.from,
+          excludedRanges,
+          remainingCount: excludedRanges.length,
+        }
+        return {
+          ...g,
+          anchor: {
+            ...g.anchor,
+            orphaned: true,
+            orphanMeta,
+          },
+        }
+      }
+      if (!live.resolvedBlock) return g
+      const blk = live.resolvedBlock
+      const { orphaned: _cleared, orphanMeta: _clearedMeta, ...baseAnchor } = g.anchor
+      return {
+        ...g,
+        anchor: {
+          ...baseAnchor,
+          source: sourceFromBlock(blk),
+        },
+      }
+    })
+  }
+
+  /**
+   * Synchronizes affected `block` / `margin` anchors onto disk strictly after the Markdown
+   * document itself has been successfully saved (never called on pure scroll/resize/preview reflow).
+   * Uses the host's unified `resolveAnchor` (same `resolveAnchorInBlocks` used by runtime and reopen)
+   * so runtime, save, and reopen decisions can never diverge.
+   */
+  async syncAnchorsOnDocumentSave(docPath, _savedText, getBlocks, resolveAnchor) {
+    const rec = this.docs.get(docPath)
+    if (!rec || rec.status !== 'ready') return true
+    const hasAnchoredGroups = rec.history.groups.some(
+      g => g.anchor && (g.anchor.kind === 'block' || g.anchor.kind === 'margin'),
+    )
+    if (!hasAnchoredGroups) {
+      rec.anchorDirty = false
+      return true
+    }
+
+    const blocks = typeof getBlocks === 'function' ? getBlocks() : []
+    const resolveFn =
+      typeof resolveAnchor === 'function'
+        ? resolveAnchor
+        : (anchor, opts) => fallbackResolveAnchorOnSave(anchor, blocks, opts)
+    const updatedAnchorsById = new Map()
+    let anyDiskChange = false
+
+    for (const g of rec.history.groups) {
+      if (!g.anchor || (g.anchor.kind !== 'block' && g.anchor.kind !== 'margin')) continue
+      const live = rec.liveAnchors.get(g.id) ?? null
+      const prevSrc = g.anchor.source
+      const wasOrphaned = g.anchor.orphaned === true
+      const match = resolveFn(buildAnchorResolveInput(g.anchor), buildResolveOptionsFromLive(live))
+
+      if (match.status === 'matched') {
+        const matchedBlock = match.block
+        const srcChanged =
+          matchedBlock.from !== prevSrc.from
+          || matchedBlock.to !== prevSrc.to
+          || matchedBlock.exact !== prevSrc.exact
+          || matchedBlock.prefix !== prevSrc.prefix
+          || matchedBlock.suffix !== prevSrc.suffix
+          || !sameHeadingPath(matchedBlock.headingPath, prevSrc.headingPath)
+        if (srcChanged || wasOrphaned || g.anchor.orphanMeta !== undefined) {
+          const { orphaned: _cleared, orphanMeta: _clearedMeta, ...baseAnchor } = g.anchor
+          const nextAnchor = {
+            ...baseAnchor,
+            source: sourceFromBlock(matchedBlock),
+          }
+          g.anchor = nextAnchor
+          updatedAnchorsById.set(g.id, nextAnchor)
+          anyDiskChange = true
+        }
+        rec.liveAnchors.set(g.id, makeActiveLiveState(matchedBlock))
+        continue
+      }
+
+      if (match.status === 'deleted') {
+        const nextMeta = buildOrphanMeta(g.anchor, live, blocks)
+        rec.liveAnchors.set(g.id, {
+          from: nextMeta.deletedFrom,
+          to: nextMeta.deletedTo,
+          deletedInSession: true,
+          deletedRange: { from: nextMeta.deletedFrom, to: nextMeta.deletedTo },
+          excludedSiblings: nextMeta.excludedRanges.map(r => ({ from: r.from, to: r.to })),
+          restoredRange: null,
+          resolvedBlock: null,
+        })
+        if (!wasOrphaned || !sameOrphanMeta(g.anchor.orphanMeta, nextMeta)) {
+          const nextAnchor = {
+            ...g.anchor,
+            orphaned: true,
+            orphanMeta: nextMeta,
+          }
+          g.anchor = nextAnchor
+          updatedAnchorsById.set(g.id, nextAnchor)
+          anyDiskChange = true
+        }
+      }
+    }
+
+    // Keep ink undo/redo snapshots aligned with saved Markdown anchors so ink Undo never reverts saved doc offsets
+    if (updatedAnchorsById.size > 0) {
+      const syncStack = stack => {
+        for (const snap of stack) {
+          for (const g of snap) {
+            const nextAnchor = updatedAnchorsById.get(g.id)
+            if (nextAnchor) g.anchor = cloneAnchor(nextAnchor)
+          }
+        }
+      }
+      syncStack(rec.history.undoStack)
+      syncStack(rec.history.redoStack)
+    }
+
+    rec.anchorDirty = false
+    if (!anyDiskChange) return true
+
+    rec.dirty = true
+    rec.saveError = null
+    this.notify(docPath)
+    return this.flush(docPath)
+  }
+
+  #encodeCurrentOverlay(rec) {
+    const groups = this.#prepareGroupsForSave(rec)
+    const hasAnchoredV2 = groups.some(g => g.anchor?.kind !== 'legacy-page')
+    // Keep pure legacy-only v1 edits compact v1 unless upgraded to v2 groups
+    if (!hasAnchoredV2 && rec.loadedVersion === 1) {
+      return {
+        version: 1,
+        json: encodeOverlayJson({
+          docPath: rec.docPath,
+          refWidth: rec.refWidth,
+          strokes: groups.flatMap(g => g.strokes),
+        }),
+      }
+    }
+    return {
+      version: 2,
+      json: encodeOverlayJson({
+        docPath: rec.docPath,
+        refWidth: rec.refWidth,
+        groups,
+      }),
+    }
+  }
+
+  async #handleConflict(rec, localJson) {
+    const backupPath = conflictCopyPath(rec.canonicalPath)
+    let savedBackup = null
+    try {
+      const res = await this.inkIo.writeText(backupPath, localJson, rec.workspaceKey, {
+        createExclusive: true,
+        withMeta: true,
+      })
+      if (res?.ok && !res?.skipped) savedBackup = backupPath
+    } catch (backupErr) {
+      logPluginWarn(`overlayStore.conflictBackup(${rec.docPath})`, backupErr)
+    }
+    rec.status = 'conflict'
+    rec.dirty = false
+    rec.conflictCopyPath = savedBackup
+    rec.saveError = null
+    rec.errorCode = 'conflict'
+    rec.errorMessage = savedBackup
+      ? `整页手写文件已在外部修改，原文件已保留，本次笔迹已另存为 ${savedBackup}`
+      : '整页手写文件已在外部修改，已停止覆盖以保护原文件（本地笔迹暂留在内存中）'
+    this.ctx.notify(rec.errorMessage, 'warning')
+    this.notify(rec.docPath)
+  }
+
+  async flush(docPath) {
+    const rec = this.docs.get(docPath)
+    if (!rec) return true
+    if (rec.saveTimer !== null) {
+      clearTimeout(rec.saveTimer)
+      rec.saveTimer = null
+    }
+    if (rec.status !== 'ready') {
+      return rec.status !== 'conflict' && !rec.dirty && rec.saveError === null
+    }
+    if (rec.inFlightFlush !== null) {
+      const prevOk = await rec.inFlightFlush
+      if (this.docs.get(docPath) !== rec) return true
+      if (!rec.dirty) return prevOk && rec.saveError === null && rec.status === 'ready'
+    }
+    if (!rec.dirty) return rec.saveError === null
+
+    let ok = true
+    const run = (async () => {
+      while (rec.dirty) {
+        if (rec.status !== 'ready') {
+          ok = false
+          return false
+        }
+        if ((this.ctx.workspaceKey?.() ?? null) !== rec.workspaceKey) {
+          rec.dirty = false
+          return true
+        }
+        rec.dirty = false
+        try {
+          if (countGroupStrokes(rec.history.groups) === 0) {
+            if (rec.sidecarExists) {
+              const res = await this.inkIo.deleteFile(
+                rec.canonicalPath,
+                rec.workspaceKey,
+                rec.mtimeMs === null ? {} : { expectedMtimeMs: rec.mtimeMs },
+              )
+              if (!res?.skipped) {
+                rec.sidecarExists = false
+                rec.mtimeMs = null
+              }
+            }
+            if (rec.migratedFromLegacyPath !== null) {
+              await this.inkIo.deleteFile(
+                rec.migratedFromLegacyPath,
+                rec.workspaceKey,
+                rec.legacyMtimeMs === null ? {} : { expectedMtimeMs: rec.legacyMtimeMs },
+              )
+              rec.migratedFromLegacyPath = null
+              rec.legacyMtimeMs = null
+            }
+            rec.saveError = null
+          } else {
+            const encoded = this.#encodeCurrentOverlay(rec)
+
+            // Before first upgrade from on-disk v1 -> v2, create a recoverable v1 backup copy first
+            if (
+              encoded.version === 2
+              && rec.loadedVersion === 1
+              && rec.rawV1Content !== null
+              && !rec.v1BackupWritten
+            ) {
+              const bakPath = v1BackupPath(rec.canonicalPath)
+              try {
+                await this.inkIo.writeText(bakPath, rec.rawV1Content, rec.workspaceKey, {
+                  createExclusive: true,
+                  withMeta: true,
+                })
+                rec.v1BackupWritten = true
+              } catch (bakErr) {
+                if (errorCodeOf(bakErr) === 'exists') {
+                  rec.v1BackupWritten = true
+                } else {
+                  throw bakErr
+                }
+              }
+            }
+
+            const writeOpts = {
+              withMeta: true,
+              ...(rec.mtimeMs !== null
+                ? { expectedMtimeMs: rec.mtimeMs }
+                : rec.sidecarExists
+                  ? {}
+                  : { createExclusive: true }),
+            }
+            let res
+            try {
+              res = await this.inkIo.writeText(rec.canonicalPath, encoded.json, rec.workspaceKey, writeOpts)
+            } catch (writeErr) {
+              if (isConflictError(writeErr)) {
+                await this.#handleConflict(rec, encoded.json)
+                ok = false
+                return false
+              }
+              throw writeErr
+            }
+            if (!res?.skipped) {
+              rec.sidecarExists = true
+              rec.loadedVersion = encoded.version
+              rec.mtimeMs = typeof res?.mtimeMs === 'number' ? res.mtimeMs : rec.mtimeMs
+              rec.saveError = null
+              if (rec.migratedFromLegacyPath !== null) {
+                const legacyToClean = rec.migratedFromLegacyPath
+                const legacyMtime = rec.legacyMtimeMs
+                rec.migratedFromLegacyPath = null
+                rec.legacyMtimeMs = null
+                void this.inkIo
+                  .deleteFile(legacyToClean, rec.workspaceKey, legacyMtime === null ? {} : { expectedMtimeMs: legacyMtime })
+                  .catch(err => logPluginWarn(`overlayStore.cleanupLegacy(${legacyToClean})`, err))
+              }
+            }
+          }
+        } catch (error) {
+          if (isConflictError(error)) {
+            const encoded = this.#encodeCurrentOverlay(rec)
+            await this.#handleConflict(rec, encoded.json)
+            ok = false
+            return false
+          }
+          rec.dirty = true
+          const msg = error instanceof Error ? error.message : String(error)
+          rec.saveError = `保存整页手写失败：${msg}`
+          logPluginWarn(`overlayStore.flush(${docPath})`, error)
+          this.ctx.notify(rec.saveError, 'error')
+          this.notify(docPath)
+          ok = false
+          return false
+        }
+      }
+      this.notify(docPath)
+      return true
+    })()
+
+    rec.inFlightFlush = run
+    try {
+      ok = await run
+    } finally {
+      if (rec.inFlightFlush === run) rec.inFlightFlush = null
+    }
+    return ok
+  }
+
+  async flushAll(targetDocPath) {
+    let allOk = true
+    const paths = targetDocPath !== undefined ? [targetDocPath] : [...this.docs.keys()]
+    for (const docPath of paths) {
+      const ok = await this.flush(docPath)
+      if (!ok) allOk = false
+    }
+    return allOk
+  }
+
+  setWriting(docPath, writing) {
+    const rec = this.getOrCreate(docPath)
+    if (rec.writing === writing) return
+    rec.writing = writing
+    if (writing) rec.visible = true
+    if (!writing && rec.dirty && rec.status === 'ready') void this.flush(docPath)
+    this.notify(docPath)
+  }
+
+  toggleWriting(docPath) {
+    const rec = this.getOrCreate(docPath)
+    this.setWriting(docPath, !rec.writing)
+    return rec.writing
+  }
+
+  toggleVisibility(docPath) {
+    const rec = this.getOrCreate(docPath)
+    rec.visible = !rec.visible
+    if (!rec.visible && rec.writing) rec.writing = false
+    this.notify(docPath)
+    return rec.visible
+  }
+}
+
+export function mountPageInkOverlay(container, overlayCtx, deps) {
+  const { ctx, overlayStore, toolStore, controller } = deps
+  const { docPath, scrollEl, contentEl, anchors } = overlayCtx
+  const rec = overlayStore.retain(docPath)
+
+  let disposed = false
+  let rafId = null
+  let activeStroke = null // live stroke in fixed content-box coordinates during pointer capture
+  let activeStrokeOrigin = null // { left, top } of contentBox at pointerdown
+  let activeStrokeId = null
+  let erasingPointerId = null
+  let erasedAny = false
+  let preEraseGroups = null
+  let suppressClickUntil = 0
+  let panX = 0
+  let lastOverflow = { hasOverflow: false, rightOverflowPx: 0, leftOverflowPx: 0 }
+  let lastAnchorAlertSig = ''
+  const activePenIds = new Set()
+  const activeTouchMap = new Map()
+
+  // Flush any pending inline SVG edits when entering Preview mode so rendered `<img>` sees latest strokes.
+  if (overlayCtx.mode === 'preview') {
+    void controller.flushInlineBlocksForDoc(docPath).then(flushed => {
+      if (!flushed || disposed) return
+      const imgs = contentEl.querySelectorAll('img[src*="/api/workspace-file"]')
+      for (const img of imgs) {
+        const src = img.getAttribute('src')
+        if (!src) continue
+        try {
+          const parsed = new URL(src, window.location.origin)
+          const targetPath = parsed.searchParams.get('path') ?? ''
+          if (!/\.svg$/i.test(targetPath)) continue
+          parsed.searchParams.set('_inkrev', String(Date.now()))
+          img.setAttribute('src', `${parsed.pathname}${parsed.search}`)
+        } catch (error) {
+          logPluginWarn('preview.refreshSvg', error)
+        }
+      }
+    })
+  }
+
+  const canvas = document.createElement('canvas')
+  canvas.className = 'folio-hw-overlay-canvas'
+  canvas.dataset['testid'] = `folio-hw-overlay-canvas-${overlayCtx.mode}`
+  canvas.dataset['writing'] = String(rec.writing)
+  container.append(canvas)
+
+  // Non-blocking status / error / conflict banner inside the overlay layer
+  const banner = document.createElement('div')
+  banner.className = 'folio-hw-banner'
+  banner.setAttribute('role', 'status')
+  banner.dataset['testid'] = 'folio-hw-overlay-banner'
+  banner.hidden = true
+  const bannerText = document.createElement('span')
+  bannerText.className = 'folio-hw-banner-text'
+  const bannerActions = document.createElement('div')
+  bannerActions.className = 'folio-hw-banner-actions'
+  banner.append(bannerText, bannerActions)
+  container.append(banner)
+
+  // Discoverable orphaned / ambiguous anchor recovery bar
+  const anchorAlert = document.createElement('div')
+  anchorAlert.className = 'folio-hw-anchor-bar'
+  anchorAlert.setAttribute('role', 'status')
+  anchorAlert.dataset['testid'] = 'folio-hw-anchor-alert'
+  anchorAlert.hidden = true
+  const anchorAlertText = document.createElement('span')
+  anchorAlertText.className = 'folio-hw-banner-text'
+  const anchorAlertActions = document.createElement('div')
+  anchorAlertActions.className = 'folio-hw-banner-actions'
+  anchorAlert.append(anchorAlertText, anchorAlertActions)
+  container.append(anchorAlert)
+
+  // Narrow-screen margin ink horizontal peek button
+  const marginPeekBtn = document.createElement('button')
+  marginPeekBtn.type = 'button'
+  marginPeekBtn.className = 'folio-hw-margin-peek'
+  marginPeekBtn.dataset['testid'] = 'folio-hw-margin-peek'
+  marginPeekBtn.hidden = true
+  marginPeekBtn.addEventListener('pointerdown', e => e.stopPropagation())
+  marginPeekBtn.addEventListener('mousedown', e => {
+    e.preventDefault()
+    e.stopPropagation()
+  })
+  marginPeekBtn.addEventListener('click', e => {
+    e.stopPropagation()
+    if (panX !== 0) {
+      panX = 0
+    } else if (lastOverflow.rightOverflowPx > 0) {
+      panX = -lastOverflow.rightOverflowPx
+    } else if (lastOverflow.leftOverflowPx > 0) {
+      panX = lastOverflow.leftOverflowPx
+    }
+    syncMarginPeekUi()
+    scheduleRender()
+  })
+  container.append(marginPeekBtn)
+
+  function makeBannerBtn(label, onClick, testId) {
+    const btn = document.createElement('button')
+    btn.type = 'button'
+    btn.className = 'folio-hw-banner-btn'
+    btn.textContent = label
+    if (testId) btn.dataset['testid'] = testId
+    btn.addEventListener('pointerdown', e => e.stopPropagation())
+    btn.addEventListener('mousedown', e => {
+      e.preventDefault()
+      e.stopPropagation()
+    })
+    btn.addEventListener('click', e => {
+      e.stopPropagation()
+      onClick()
+    })
+    return btn
+  }
+
+  function syncBanner() {
+    if (rec.status === 'loading' && rec.writing) {
+      banner.hidden = false
+      banner.dataset['tone'] = 'info'
+      bannerText.textContent = '正在加载整页手写墨迹，加载完成后可书写…'
+      bannerActions.replaceChildren()
+      return
+    }
+    if (rec.status === 'error' && (rec.writing || rec.errorMessage)) {
+      banner.hidden = false
+      banner.dataset['tone'] = 'error'
+      bannerText.textContent = rec.errorMessage ?? '读取整页手写失败，已保护原文件'
+      bannerActions.replaceChildren(
+        makeBannerBtn('重试读取', () => void overlayStore.retryLoad(docPath), 'folio-hw-overlay-retry-load'),
+      )
+      return
+    }
+    if (rec.status === 'conflict') {
+      banner.hidden = false
+      banner.dataset['tone'] = 'warning'
+      bannerText.textContent = rec.errorMessage ?? '检测到外部修改冲突，已保留双方数据'
+      bannerActions.replaceChildren(
+        makeBannerBtn('加载磁盘版本', () => void overlayStore.reloadFromDisk(docPath), 'folio-hw-overlay-reload'),
+      )
+      return
+    }
+    if (rec.saveError !== null) {
+      banner.hidden = false
+      banner.dataset['tone'] = 'error'
+      bannerText.textContent = rec.saveError
+      bannerActions.replaceChildren(
+        makeBannerBtn('重试保存', () => void overlayStore.flush(docPath), 'folio-hw-overlay-retry-save'),
+      )
+      return
+    }
+    banner.hidden = true
+  }
+
+  function syncMarginPeekUi() {
+    if (!rec.visible && !rec.writing) {
+      marginPeekBtn.hidden = true
+      return
+    }
+    if (panX !== 0) {
+      marginPeekBtn.hidden = false
+      marginPeekBtn.dataset['panned'] = 'true'
+      marginPeekBtn.textContent = '复位页边视图'
+      return
+    }
+    if (!lastOverflow.hasOverflow) {
+      marginPeekBtn.hidden = true
+      return
+    }
+    marginPeekBtn.hidden = false
+    marginPeekBtn.dataset['panned'] = 'false'
+    marginPeekBtn.textContent = lastOverflow.rightOverflowPx > 0 ? '查看右侧页边墨迹 →' : '← 查看左侧页边墨迹'
+  }
+
+  function resolveGroupInFrame(group, contentBox, hostRect, customPanX) {
+    const anchor = group.anchor
+    if (!anchor || anchor.kind === 'legacy-page' || anchor.kind === 'page') {
+      return computeGroupProjection(group, null, contentBox, hostRect, customPanX)
+    }
+    if (!anchors) {
+      return computeGroupProjection(group, { status: 'deleted' }, contentBox, hostRect, customPanX)
+    }
+    const live = rec.liveAnchors.get(group.id) ?? null
+    const wasDeletedOrOrphaned = live ? live.deletedInSession === true : anchor.orphaned === true
+    const resolved = anchors.resolve(
+      buildAnchorResolveInput(anchor),
+      buildResolveOptionsFromLive(live),
+    )
+    if (resolved.status === 'resolved') {
+      // If previously marked deleted/orphaned and now restored (e.g. Undo or external restore), re-attach!
+      if (wasDeletedOrOrphaned) rec.anchorDirty = true
+      rec.liveAnchors.set(group.id, makeActiveLiveState(resolved.block))
+    } else if (resolved.status === 'not_rendered' && resolved.block && wasDeletedOrOrphaned) {
+      rec.anchorDirty = true
+      rec.liveAnchors.set(group.id, makeActiveLiveState(resolved.block))
+    }
+    const proj = computeGroupProjection(group, resolved, contentBox, hostRect, customPanX)
+    if (
+      proj.status === 'resolved'
+      && resolved.sourceMode !== true
+      && proj.originViewportX !== null
+      && proj.originViewportY !== null
+    ) {
+      group.fallbackOrigin = {
+        x: round2(proj.originViewportX - contentBox.left),
+        y: round2(proj.originViewportY - contentBox.top),
+      }
+    }
+    return proj
+  }
+
+  function convertGroupToFreePage(groupId) {
+    if (!overlayStore.canEdit(docPath)) return
+    const next = cloneGroups(rec.history.groups)
+    const idx = next.findIndex(g => g.id === groupId)
+    if (idx < 0) return
+    const g = next[idx]
+    const fb = g.fallbackOrigin ?? { x: g.referenceBounds?.x ?? 0, y: g.referenceBounds?.y ?? 0 }
+    g.anchor = { kind: 'page' }
+    g.transform = 'translate'
+    g.strokes = g.strokes.map(st => {
+      const pts = st.points.map(pt => ({ ...pt, x: round2(pt.x + fb.x), y: round2(pt.y + fb.y) }))
+      return { ...st, points: pts, bbox: computeStrokeBBox(pts, st.size) }
+    })
+    g.fallbackOrigin = { x: 0, y: 0 }
+    rec.liveAnchors.delete(groupId)
+    rec.history.commitGroups(next)
+    rec.lastEditDomain = 'ink'
+    overlayStore.markDirty(docPath, getContentBox(contentEl).width)
+    syncDock()
+    scheduleRender()
+  }
+
+  function reattachAmbiguousGroup(groupId, candidateBlock) {
+    if (!overlayStore.canEdit(docPath) || !anchors) return
+    const next = cloneGroups(rec.history.groups)
+    const g = next.find(item => item.id === groupId)
+    if (!g || !g.anchor || (g.anchor.kind !== 'block' && g.anchor.kind !== 'margin')) return
+    const { orphaned: _cleared, orphanMeta: _clearedMeta, ...baseAnchor } = g.anchor
+    g.anchor = {
+      ...baseAnchor,
+      blockType: candidateBlock.blockType,
+      source: sourceFromBlock(candidateBlock),
+    }
+    rec.liveAnchors.set(groupId, makeActiveLiveState(candidateBlock))
+    rec.history.commitGroups(next)
+    rec.lastEditDomain = 'ink'
+    overlayStore.markDirty(docPath, getContentBox(contentEl).width)
+    syncDock()
+    scheduleRender()
+  }
+
+  function syncAnchorAlert(ambiguousList, deletedList) {
+    if (!rec.visible && !rec.writing) {
+      if (lastAnchorAlertSig !== 'hidden') {
+        lastAnchorAlertSig = 'hidden'
+        anchorAlert.hidden = true
+      }
+      return
+    }
+    if (ambiguousList.length === 0 && deletedList.length === 0) {
+      if (lastAnchorAlertSig !== 'none') {
+        lastAnchorAlertSig = 'none'
+        anchorAlert.hidden = true
+      }
+      return
+    }
+    const sig = `${ambiguousList.map(x => `${x.group.id}:${x.candidates.length}`).join(',')}|${deletedList.map(g => g.id).join(',')}`
+    if (sig === lastAnchorAlertSig) return
+    lastAnchorAlertSig = sig
+    anchorAlert.hidden = false
+    anchorAlertActions.replaceChildren()
+
+    if (ambiguousList.length > 0) {
+      const first = ambiguousList[0]
+      anchorAlert.dataset['tone'] = 'warning'
+      anchorAlertText.textContent = `${ambiguousList.length} 组批注存在多个候选目标，已保留原笔迹`
+      first.candidates.slice(0, 3).forEach((cand, idx) => {
+        anchorAlertActions.append(
+          makeBannerBtn(
+            `关联第 ${idx + 1} 处`,
+            () => reattachAmbiguousGroup(first.group.id, cand),
+            `folio-hw-reattach-candidate-${idx + 1}`,
+          ),
+        )
+      })
+      anchorAlertActions.append(
+        makeBannerBtn('改为自由笔迹', () => convertGroupToFreePage(first.group.id), 'folio-hw-keep-free'),
+      )
+      return
+    }
+
+    const firstDeleted = deletedList[0]
+    anchorAlert.dataset['tone'] = 'info'
+    anchorAlertText.textContent = `${deletedList.length} 组批注原目标已删除（笔迹已保留，撤销正文可恢复关联）`
+    anchorAlertActions.append(
+      makeBannerBtn('改为自由笔迹', () => convertGroupToFreePage(firstDeleted.id), 'folio-hw-keep-free'),
+    )
+  }
+
+  const dock = createHandwritingDock(container, toolStore)
+
+  const overlayTargetHandle = {
+    kind: 'overlay',
+    docPath,
+    undo() {
+      if (!overlayStore.canEdit(docPath)) return
+      if (!rec.history.undo()) return
+      rec.lastEditDomain = 'ink'
+      overlayStore.markDirty(docPath, getContentBox(contentEl).width)
+      scheduleRender()
+      syncDock()
+    },
+    redo() {
+      if (!overlayStore.canEdit(docPath)) return
+      if (!rec.history.redo()) return
+      rec.lastEditDomain = 'ink'
+      overlayStore.markDirty(docPath, getContentBox(contentEl).width)
+      scheduleRender()
+      syncDock()
+    },
+    clear() {
+      if (!overlayStore.canEdit(docPath)) return
+      if (countGroupStrokes(rec.history.groups) === 0) return
+      rec.history.commitGroups([])
+      rec.liveAnchors.clear()
+      rec.lastEditDomain = 'ink'
+      panX = 0
+      overlayStore.markDirty(docPath, getContentBox(contentEl).width)
+      scheduleRender()
+      syncDock()
+    },
+    toggleVisibility() {
+      overlayStore.toggleVisibility(docPath)
+      controller.syncActionState(docPath)
+    },
+    isVisible: () => rec.visible,
+    exit() {
+      overlayStore.setWriting(docPath, false)
+      controller.syncActionState(docPath)
+    },
+    canUndo: () => overlayStore.canEdit(docPath) && rec.history.canUndo,
+    canRedo: () => overlayStore.canEdit(docPath) && rec.history.canRedo,
+    hasStrokes: () => overlayStore.canEdit(docPath) && countGroupStrokes(rec.history.groups) > 0,
+  }
+
+  function syncDock() {
+    const editableWriting = rec.writing && rec.status === 'ready'
+    const mouseDraw = editableWriting && toolStore.getState().inputMode === 'all'
+    canvas.dataset['writing'] = String(editableWriting)
+    canvas.dataset['status'] = rec.status
+    canvas.hidden = !rec.visible && !rec.writing
+    if (mouseDraw) scrollEl.dataset['folioHwMouseDraw'] = 'true'
+    else delete scrollEl.dataset['folioHwMouseDraw']
+    syncBanner()
+    syncMarginPeekUi()
+    if (rec.writing) {
+      dock.setTarget(overlayTargetHandle)
+    } else {
+      const inlineTarget = controller.getInlineTargetForDoc(docPath)
+      dock.setTarget(inlineTarget)
+    }
+  }
+
+  const unregisterHost = controller.registerOverlayHost(docPath, {
+    mode: overlayCtx.mode,
+    syncDock,
+    showPenOnlyHint: () => dock.showPenOnlyHint(),
+  })
+
+  function renderNow() {
+    rafId = null
+    if (disposed) return
+    const hostRect = container.getBoundingClientRect()
+    if (hostRect.width <= 0 || hostRect.height <= 0) return
+    const box = getContentBox(contentEl)
+    const dpr = Math.min(window.devicePixelRatio || 1, 3)
+    const targetW = Math.round(hostRect.width * dpr)
+    const targetH = Math.round(hostRect.height * dpr)
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW
+      canvas.height = targetH
+    }
+    const g = canvas.getContext('2d')
+    if (!g) return
+    g.setTransform(1, 0, 0, 1, 0, 0)
+    g.clearRect(0, 0, targetW, targetH)
+    if (!rec.visible && !rec.writing) {
+      syncAnchorAlert([], [])
+      return
+    }
+
+    const dark = isDarkTheme()
+    const ambiguousList = []
+    const deletedList = []
+    const unpannedMap = new Map()
+
+    for (const group of rec.history.groups) {
+      const unpanned = resolveGroupInFrame(group, box, hostRect, 0)
+      unpannedMap.set(group.id, unpanned)
+      if (unpanned.status === 'ambiguous') {
+        ambiguousList.push({ group, candidates: unpanned.candidates })
+      } else if (unpanned.status === 'deleted') {
+        deletedList.push(group)
+      }
+      if (!unpanned.visible) continue
+
+      const tx = unpanned.tx + panX
+      const ty = unpanned.ty
+      const sx = unpanned.sx
+      const sy = unpanned.sy
+      const cullBounds = [
+        (-tx - 48) / sx,
+        (-ty - 48) / sy,
+        (hostRect.width - tx + 48) / sx,
+        (hostRect.height - ty + 48) / sy,
+      ]
+      g.save()
+      if (unpanned.alpha < 0.999) g.globalAlpha = unpanned.alpha
+      g.setTransform(dpr * sx, 0, 0, dpr * sy, tx * dpr, ty * dpr)
+      renderStrokes(g, group.strokes, { dark, cullBounds })
+      g.restore()
+    }
+
+    // Check narrow-screen horizontal margin overflow (without altering stored points!)
+    const nextOverflow = computeHorizontalOverflow(
+      rec.history.groups,
+      grp => unpannedMap.get(grp.id) ?? { visible: false, status: 'not_rendered' },
+      hostRect.width,
+    )
+    if (!nextOverflow.hasOverflow && panX !== 0) {
+      panX = 0
+      scheduleRender()
+    }
+    if (
+      nextOverflow.hasOverflow !== lastOverflow.hasOverflow
+      || nextOverflow.rightOverflowPx !== lastOverflow.rightOverflowPx
+      || nextOverflow.leftOverflowPx !== lastOverflow.leftOverflowPx
+    ) {
+      lastOverflow = nextOverflow
+      syncMarginPeekUi()
+    }
+    syncAnchorAlert(ambiguousList, deletedList)
+
+    // Render in-progress live stroke in fixed content-box coordinates (zero mid-stroke tearing!)
+    if (activeStroke && activeStrokeOrigin) {
+      const originX = (box.left - hostRect.left) + panX
+      const originY = box.top - hostRect.top
+      g.save()
+      g.setTransform(dpr, 0, 0, dpr, originX * dpr, originY * dpr)
+      renderStroke(g, activeStroke, dark)
+      g.restore()
+    }
+  }
+
+  function scheduleRender() {
+    if (rafId !== null || disposed) return
+    rafId = window.requestAnimationFrame(renderNow)
+  }
+
+  function appendEventPoints(ev) {
+    if (!activeStroke || !activeStrokeOrigin) return
+    const events = typeof ev.getCoalescedEvents === 'function' ? ev.getCoalescedEvents() : []
+    const list = events && events.length > 0 ? events : [ev]
+    for (const sample of list) {
+      const lx = round2(sample.clientX - activeStrokeOrigin.left - panX)
+      const ly = round2(sample.clientY - activeStrokeOrigin.top)
+      const prev = activeStroke.points[activeStroke.points.length - 1] ?? null
+      const p = computeSamplePressure(
+        {
+          pointerType: sample.pointerType || ev.pointerType,
+          pressure: sample.pressure,
+          timeStamp: sample.timeStamp,
+          _localX: lx,
+          _localY: ly,
+        },
+        prev,
+      )
+      const pt = { x: lx, y: ly, p, t: sample.timeStamp ?? Date.now() }
+      if (typeof sample.tiltX === 'number' && sample.tiltX !== 0) pt.tx = Math.round(sample.tiltX)
+      if (typeof sample.tiltY === 'number' && sample.tiltY !== 0) pt.ty = Math.round(sample.tiltY)
+      activeStroke.points.push(pt)
+    }
+  }
+
+  function eraseAtEvent(ev) {
+    const events = typeof ev.getCoalescedEvents === 'function' ? ev.getCoalescedEvents() : []
+    const list = events && events.length > 0 ? events : [ev]
+    const hostRect = container.getBoundingClientRect()
+    const box = getContentBox(contentEl)
+    let removed = false
+
+    for (const sample of list) {
+      const canvasX = sample.clientX - hostRect.left
+      const canvasY = sample.clientY - hostRect.top
+      const nextGroups = []
+      for (const group of rec.history.groups) {
+        const proj = resolveGroupInFrame(group, box, hostRect, panX)
+        if (!proj.visible) {
+          nextGroups.push(group)
+          continue
+        }
+        const loc = unprojectPoint(proj, canvasX, canvasY)
+        const radius = 14 / Math.max(0.35, Math.min(Math.abs(proj.sx || 1), Math.abs(proj.sy || 1)))
+        const kept = group.strokes.filter(st => !hitTestStroke(st, loc.x, loc.y, radius))
+        if (kept.length !== group.strokes.length) {
+          removed = true
+          erasedAny = true
+          if (kept.length > 0) nextGroups.push({ ...group, strokes: kept })
+        } else {
+          nextGroups.push(group)
+        }
+      }
+      if (removed) rec.history.groups = nextGroups
+    }
+    if (removed) scheduleRender()
+  }
+
+  // ─────────── Hybrid capture-phase pointer routing on scrollEl ───────────
+  // Canvas stays `pointer-events: none`; stylus writes anywhere while mouse & keyboard edit natively.
+  const onPointerDownCapture = e => {
+    if (disposed || isElementHidden(container)) return
+    const target = e.target
+    if (target instanceof Element && !target.closest('.folio-hw-block') && !target.closest('.folio-hw-dock')) {
+      controller.clearInlineTargetForDoc(docPath)
+    }
+
+    if (!rec.writing || !overlayStore.canEdit(docPath)) return
+    if (isExcludedOverlayTarget(target, e.pointerType)) return
+    if (isOnNativeScrollbar(scrollEl, e.clientX, e.clientY)) return
+
+    const isIgnoredPen = e.pointerType === 'pen' && e.button === 2
+    if (e.pointerType === 'pen' && !isIgnoredPen) activePenIds.add(e.pointerId)
+    if (e.pointerType === 'touch') activeTouchMap.set(e.pointerId, { x: e.clientX, y: e.clientY })
+
+    const inputMode = toolStore.getState().inputMode
+    const action = classifyPointerInput(e, inputMode, {
+      activePenCount: activePenIds.size,
+      activeTouchCount: activeTouchMap.size,
+    })
+
+    // Palm rejection during active pen or oversized touch contact
+    if (action === 'ignore-palm') {
+      e.preventDefault()
+      e.stopPropagation()
+      return
+    }
+
+    // Mouse in default `pen-only` mode: pass straight through to CodeMirror / Preview!
+    if (action === 'reject-mouse') {
+      suppressClickUntil = 0
+      if (overlayCtx.mode === 'edit' && target instanceof Element && target.closest('.cm-content') !== null) {
+        rec.lastEditDomain = 'text'
+      }
+      return
+    }
+
+    // Native touch scrolling: cancel any single-finger touch stroke if 2nd finger arrives, let browser scroll
+    if (action === 'scroll') {
+      if (activeStroke !== null && activeTouchMap.has(activeStrokeId)) {
+        activeStroke = null
+        activeStrokeOrigin = null
+        activeStrokeId = null
+        scheduleRender()
+      }
+      return
+    }
+
+    if (action === 'ignore') return
+
+    // Intercept pen (always) or mouse/single-touch (when explicit `all` mode enabled)
+    e.preventDefault()
+    e.stopPropagation()
+    suppressClickUntil = Date.now() + 450
+    try {
+      scrollEl.setPointerCapture(e.pointerId)
+    } catch {
+      // synthetic events in tests may not support capture
+    }
+
+    const toolState = toolStore.getState()
+    if (action === 'erase' || toolState.tool === 'eraser') {
+      erasingPointerId = e.pointerId
+      erasedAny = false
+      preEraseGroups = cloneGroups(rec.history.groups)
+      eraseAtEvent(e)
+      return
+    }
+
+    const box = getContentBox(contentEl)
+    if (!rec.refWidthLocked && countGroupStrokes(rec.history.groups) === 0 && box.width > 200) {
+      rec.refWidth = Math.round(box.width)
+    }
+
+    const tool = toolState.tool === 'highlighter' ? 'highlighter' : 'pen'
+    activeStrokeId = e.pointerId
+    activeStrokeOrigin = { left: box.left, top: box.top }
+    activeStroke = {
+      id: makeStrokeId(),
+      tool,
+      colorId: toolState.colorId,
+      size: sizeForTool(toolState.sizeId, tool),
+      points: [],
+      _live: true,
+    }
+    appendEventPoints(e)
+    scheduleRender()
+  }
+
+  const onPointerMoveCapture = e => {
+    if (erasingPointerId === e.pointerId) {
+      e.preventDefault()
+      e.stopPropagation()
+      eraseAtEvent(e)
+      return
+    }
+    if (activeStroke && activeStrokeId === e.pointerId) {
+      e.preventDefault()
+      e.stopPropagation()
+      appendEventPoints(e)
+      scheduleRender()
+    }
+  }
+
+  function releaseCaptureSafe(pointerId) {
+    try {
+      if (scrollEl.hasPointerCapture?.(pointerId)) scrollEl.releasePointerCapture(pointerId)
+    } catch {
+      // ignore
+    }
+  }
+
+  function finishPointer(e) {
+    activePenIds.delete(e.pointerId)
+    activeTouchMap.delete(e.pointerId)
+
+    if (erasingPointerId === e.pointerId) {
+      e.preventDefault()
+      e.stopPropagation()
+      suppressClickUntil = Date.now() + 260
+      releaseCaptureSafe(e.pointerId)
+      erasingPointerId = null
+      if (erasedAny && preEraseGroups && overlayStore.canEdit(docPath)) {
+        const after = rec.history.groups
+        rec.history.groups = preEraseGroups
+        rec.history.commitGroups(after)
+        rec.lastEditDomain = 'ink'
+        overlayStore.markDirty(docPath, getContentBox(contentEl).width)
+        syncDock()
+      } else if (preEraseGroups && !overlayStore.canEdit(docPath)) {
+        rec.history.groups = preEraseGroups
+      }
+      preEraseGroups = null
+      erasedAny = false
+      scheduleRender()
+      return
+    }
+
+    if (activeStroke && activeStrokeId === e.pointerId) {
+      e.preventDefault()
+      e.stopPropagation()
+      suppressClickUntil = Date.now() + 260
+      releaseCaptureSafe(e.pointerId)
+
+      const finishedRaw = activeStroke
+      const origin = activeStrokeOrigin
+      activeStroke = null
+      activeStrokeOrigin = null
+      activeStrokeId = null
+
+      if (finishedRaw.points.length > 0 && origin && overlayStore.canEdit(docPath)) {
+        const hostRect = container.getBoundingClientRect()
+        const box = getContentBox(contentEl)
+        const viewportStroke = {
+          id: finishedRaw.id,
+          tool: finishedRaw.tool,
+          colorId: finishedRaw.colorId,
+          size: finishedRaw.size,
+          points: finishedRaw.points.map(({ t: _t, ...pt }) => ({
+            ...pt,
+            x: origin.left + panX + pt.x,
+            y: origin.top + pt.y,
+          })),
+        }
+
+        const visibleBlocks = anchors ? anchors.getVisibleBlocks() : []
+        const selected = selectTargetGroupForStroke({
+          viewportPoints: viewportStroke.points,
+          strokeSize: viewportStroke.size,
+          visibleBlocks,
+          existingGroups: rec.history.groups,
+          getProjection: grp => resolveGroupInFrame(grp, box, hostRect, panX),
+          contentBox: box,
+          hostRect,
+          panX,
+        })
+
+        const localStroke = convertViewportStrokeToGroupLocal(viewportStroke, selected.proj, hostRect)
+        const nextGroups = cloneGroups(rec.history.groups)
+        if (selected.kind === 'existing') {
+          const target = nextGroups.find(g => g.id === selected.group.id)
+          if (target) target.strokes.push(localStroke)
+          else nextGroups.push({ ...selected.group, strokes: [...selected.group.strokes, localStroke] })
+        } else {
+          selected.group.strokes.push(localStroke)
+          if (selected.proj.resolvedBlock) {
+            rec.liveAnchors.set(selected.group.id, makeActiveLiveState(selected.proj.resolvedBlock))
+          }
+          nextGroups.push(selected.group)
+        }
+
+        rec.history.commitGroups(nextGroups)
+        rec.lastEditDomain = 'ink'
+        overlayStore.markDirty(docPath, box.width)
+        syncDock()
+      }
+      scheduleRender()
+    }
+  }
+
+  function cancelPointer(e) {
+    activePenIds.delete(e.pointerId)
+    activeTouchMap.delete(e.pointerId)
+    if (erasingPointerId === e.pointerId) {
+      releaseCaptureSafe(e.pointerId)
+      erasingPointerId = null
+      if (preEraseGroups) {
+        rec.history.groups = preEraseGroups
+        scheduleRender()
+      }
+      preEraseGroups = null
+      erasedAny = false
+      return
+    }
+    if (activeStroke && activeStrokeId === e.pointerId) {
+      releaseCaptureSafe(e.pointerId)
+      activeStroke = null
+      activeStrokeOrigin = null
+      activeStrokeId = null
+      scheduleRender()
+    }
+  }
+
+  // Suppress stray compatibility mouse/click events right after an intercepted pen/draw gesture
+  const onCompatMouseOrClickCapture = e => {
+    if (disposed || !rec.writing) return
+    if (isExcludedOverlayTarget(e.target, 'pen')) return
+    if (activeStroke !== null || erasingPointerId !== null || Date.now() < suppressClickUntil) {
+      e.preventDefault()
+      e.stopPropagation()
+    }
+  }
+
+  // Only suppress native touchstart when an active stylus is down (palm rejection) or single-touch draw in `all` mode
+  const onTouchStartCapture = e => {
+    if (disposed || !rec.writing || !overlayStore.canEdit(docPath)) return
+    if (isExcludedOverlayTarget(e.target, 'touch')) return
+    if (activePenIds.size > 0) {
+      e.preventDefault()
+      e.stopPropagation()
+      return
+    }
+    if (toolStore.getState().inputMode === 'all' && e.touches.length === 1) {
+      e.preventDefault()
+    }
+  }
+
+  const onWindowPointerEnd = e => {
+    if (activeStrokeId === e.pointerId || erasingPointerId === e.pointerId) {
+      finishPointer(e)
+      return
+    }
+    activePenIds.delete(e.pointerId)
+    activeTouchMap.delete(e.pointerId)
+  }
+
+  const onWindowPointerCancel = e => {
+    if (activeStrokeId === e.pointerId || erasingPointerId === e.pointerId) {
+      cancelPointer(e)
+      return
+    }
+    activePenIds.delete(e.pointerId)
+    activeTouchMap.delete(e.pointerId)
+  }
+
+  scrollEl.addEventListener('pointerdown', onPointerDownCapture, true)
+  scrollEl.addEventListener('lostpointercapture', cancelPointer)
+  scrollEl.addEventListener('mousedown', onCompatMouseOrClickCapture, true)
+  scrollEl.addEventListener('click', onCompatMouseOrClickCapture, true)
+  scrollEl.addEventListener('touchstart', onTouchStartCapture, { capture: true, passive: false })
+  window.addEventListener('pointermove', onPointerMoveCapture, true)
+  window.addEventListener('pointerup', onWindowPointerEnd, true)
+  window.addEventListener('pointercancel', onWindowPointerCancel, true)
+
+  // Keyboard undo/redo routing:
+  // - Just edited text -> CodeMirror handles Ctrl+Z / Ctrl+Y natively (never stolen by overlay)
+  // - Just finished ink stroke/erase -> overlay consumes Ctrl+Z / Ctrl+Y once (falls through when ink stack empty)
+  // - Preview mode -> overlay handles Ctrl+Z / Ctrl+Y while writing
+  const onKeyDown = e => {
+    if (disposed || isElementHidden(container) || e.isComposing) return
+    if (ctx && ctx.activeFile() !== docPath) return
+    const activeInline = !rec.writing ? controller.getInlineTargetForDoc(docPath) : null
+    const target = rec.writing ? overlayTargetHandle : activeInline
+    if (!target) return
+    const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    if (activeEl) {
+      if (activeEl.closest('[role="dialog"], [aria-modal="true"], input, textarea, select')) return
+      const cm = activeEl.closest('.cm-content')
+      if (cm && (!rec.writing || !scrollEl.contains(cm))) return
+    }
+    const mod = e.ctrlKey || e.metaKey
+    if (e.key === 'Escape') {
+      if (document.querySelector('.cm-tooltip') !== null) return
+      e.preventDefault()
+      e.stopPropagation()
+      e.stopImmediatePropagation()
+      target.exit()
+      return
+    }
+    if (!mod || e.altKey) return
+    const lower = e.key.toLowerCase()
+    const isUndo = lower === 'z' && !e.shiftKey
+    const isRedo = (lower === 'z' && e.shiftKey) || lower === 'y'
+    if (!isUndo && !isRedo) return
+
+    if (target === overlayTargetHandle && overlayCtx.mode === 'edit') {
+      if (rec.lastEditDomain === 'text') return
+      if (isUndo && !target.canUndo()) return
+      if (isRedo && !target.canRedo()) return
+    }
+
+    e.preventDefault()
+    e.stopPropagation()
+    e.stopImmediatePropagation()
+    if (isUndo) target.undo()
+    else target.redo()
+  }
+  window.addEventListener('keydown', onKeyDown, true)
+
+  // Live CodeMirror document transaction mapping (keeps anchors locked through typing, deletes, and Undo!)
+  const unsubDocChange = anchors?.onDocumentChange(change => {
+    if (disposed || change.docPath !== docPath) return
+    if (change.isExternal) {
+      rec.liveAnchors.clear()
+      rec.anchorDirty = false
+      scheduleRender()
+      return
+    }
+    const currentBlocks = anchors ? anchors.getBlocks() : []
+    const anchorChanged = applyDocumentChangeToLiveAnchors(
+      rec.history.groups,
+      rec.liveAnchors,
+      change,
+      currentBlocks,
+    )
+    if (anchorChanged) rec.anchorDirty = true
+    if (!change.isUndo && !change.isRedo) {
+      rec.lastEditDomain = 'text'
+    }
+    scheduleRender()
+  })
+
+  const onScroll = () => scheduleRender()
+  scrollEl.addEventListener('scroll', onScroll, { passive: true })
+  const unsubLayout = overlayCtx.onLayoutChange(() => scheduleRender())
+  const unsubDoc = overlayStore.subscribe(docPath, () => {
+    syncDock()
+    scheduleRender()
+  })
+
+  let mo
+  if (typeof MutationObserver !== 'undefined') {
+    mo = new MutationObserver(() => scheduleRender())
+    mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
+  }
+
+  if (typeof document !== 'undefined' && document.fonts?.ready) {
+    void document.fonts.ready.then(() => {
+      if (!disposed) scheduleRender()
+    })
+  }
+
+  void overlayStore.ensureLoaded(docPath).then(() => {
+    if (!disposed) {
+      syncDock()
+      scheduleRender()
+    }
+  })
+
+  syncDock()
+  scheduleRender()
+
+  return () => {
+    disposed = true
+    delete scrollEl.dataset['folioHwMouseDraw']
+    if (rafId !== null) window.cancelAnimationFrame(rafId)
+    scrollEl.removeEventListener('pointerdown', onPointerDownCapture, true)
+    scrollEl.removeEventListener('lostpointercapture', cancelPointer)
+    scrollEl.removeEventListener('mousedown', onCompatMouseOrClickCapture, true)
+    scrollEl.removeEventListener('click', onCompatMouseOrClickCapture, true)
+    scrollEl.removeEventListener('touchstart', onTouchStartCapture, true)
+    window.removeEventListener('pointermove', onPointerMoveCapture, true)
+    window.removeEventListener('pointerup', onWindowPointerEnd, true)
+    window.removeEventListener('pointercancel', onWindowPointerCancel, true)
+    window.removeEventListener('keydown', onKeyDown, true)
+    scrollEl.removeEventListener('scroll', onScroll)
+    unsubDocChange?.()
+    unsubLayout()
+    unsubDoc()
+    unregisterHost()
+    mo?.disconnect()
+    dock.dispose()
+    marginPeekBtn.remove()
+    anchorAlert.remove()
+    banner.remove()
+    canvas.remove()
+    overlayStore.release(docPath)
+  }
+}
