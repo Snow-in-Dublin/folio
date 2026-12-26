@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import type { Anchor } from '@folio/shared'
 import { Icon } from '../ui/Icon.tsx'
 import { t, useLocale } from '../i18n/index.ts'
-import { collectFolioThemeVars } from './widgetBlock.ts'
+import { collectFolioThemeVars, getCachedWidgetHeight, setCachedWidgetHeight } from './widgetBlock.ts'
 import styles from './FolioWidgetFrame.module.css'
 
 export interface FolioWidgetFrameProps {
@@ -11,6 +11,8 @@ export interface FolioWidgetFrameProps {
   initialHeight?: number
   streaming?: boolean
   materialId?: string
+  srcFrom?: string
+  srcTo?: string
   onOpenAnchor?: (anchor: Anchor, label: string) => void
   onEditSource?: () => void
 }
@@ -24,17 +26,23 @@ export function FolioWidgetFrame({
   initialHeight,
   streaming = false,
   materialId,
+  srcFrom,
+  srcTo,
   onOpenAnchor,
   onEditSource,
 }: FolioWidgetFrameProps) {
   useLocale()
   const widgetId = useId()
   const iframeRef = useRef<HTMLIFrameElement>(null)
+  const htmlRef = useRef(html)
+  htmlRef.current = html
+  const onOpenAnchorRef = useRef(onOpenAnchor)
+  onOpenAnchorRef.current = onOpenAnchor
   const [ready, setReady] = useState(false)
   const [showSource, setShowSource] = useState(false)
   const [expanded, setExpanded] = useState(false)
   const [reloadNonce, setReloadNonce] = useState(0)
-  const [height, setHeight] = useState<number>(initialHeight ?? 240)
+  const [height, setHeight] = useState<number>(() => initialHeight ?? getCachedWidgetHeight(html) ?? 240)
 
   const postRender = useCallback(() => {
     const win = iframeRef.current?.contentWindow
@@ -55,7 +63,8 @@ export function FolioWidgetFrame({
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
-      const win = iframeRef.current?.contentWindow
+      const iframe = iframeRef.current
+      const win = iframe?.contentWindow
       if (!win || event.source !== win) return
       const data = event.data as Record<string, unknown> | null
       if (!data || data['channel'] !== 'folio-widget') return
@@ -65,24 +74,28 @@ export function FolioWidgetFrame({
       }
       if (data['widgetId'] !== widgetId) return
       if (data['type'] === 'resize' && typeof data['height'] === 'number' && Number.isFinite(data['height'])) {
-        setHeight(Math.max(MIN_HEIGHT, Math.min(MAX_INLINE_HEIGHT, Math.ceil(data['height']))))
+        if (iframe.offsetWidth === 0) return
+        const nextHeight = Math.max(MIN_HEIGHT, Math.min(MAX_INLINE_HEIGHT, Math.ceil(data['height'])))
+        setCachedWidgetHeight(htmlRef.current, nextHeight)
+        setHeight(nextHeight)
         return
       }
-      if (data['type'] === 'jump' && onOpenAnchor !== undefined) {
+      const openAnchor = onOpenAnchorRef.current
+      if (data['type'] === 'jump' && openAnchor !== undefined) {
         const target = data['target'] as Record<string, unknown> | undefined
         if (!target) return
         const mat = typeof target['materialId'] === 'string' && target['materialId'] !== '' ? target['materialId'] : materialId
         if (!mat) return
         if (typeof target['t'] === 'number' && Number.isFinite(target['t']) && target['t'] >= 0) {
-          onOpenAnchor({ kind: 'time', materialId: mat, t: target['t'] }, `${Math.floor(target['t'])}s`)
+          openAnchor({ kind: 'time', materialId: mat, t: target['t'] }, `${Math.floor(target['t'])}s`)
         } else if (typeof target['page'] === 'number' && Number.isFinite(target['page']) && target['page'] >= 1) {
-          onOpenAnchor({ kind: 'page', materialId: mat, page: Math.floor(target['page']) }, `p.${Math.floor(target['page'])}`)
+          openAnchor({ kind: 'page', materialId: mat, page: Math.floor(target['page']) }, `p.${Math.floor(target['page'])}`)
         }
       }
     }
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)
-  }, [materialId, onOpenAnchor, widgetId])
+  }, [materialId, widgetId])
 
   useEffect(() => {
     if (ready && !showSource && !streaming) postRender()
@@ -114,6 +127,8 @@ export function FolioWidgetFrame({
       className={styles['card']}
       data-expanded={expanded || undefined}
       data-testid="folio-widget-frame"
+      {...(srcFrom === undefined ? {} : { 'data-folio-src-from': srcFrom })}
+      {...(srcTo === undefined ? {} : { 'data-folio-src-to': srcTo })}
     >
       <div className={styles['header']}>
         <div className={styles['titleGroup']}>

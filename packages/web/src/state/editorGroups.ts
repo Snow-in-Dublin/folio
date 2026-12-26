@@ -145,6 +145,7 @@ export function editorGroupsReducer(state: EditorGroupsState, action: EditorActi
     case 'open': {
       const existing = findTab(state, action.tab)
       if (existing !== undefined) {
+        if (state.activeGroup === existing.id && existing.active === action.tab) return state
         return {
           ...state,
           activeGroup: existing.id,
@@ -161,9 +162,11 @@ export function editorGroupsReducer(state: EditorGroupsState, action: EditorActi
     case 'activate': {
       const group = findTab(state, action.tab)
       if (group === undefined) return state
+      if (state.activeGroup === group.id && group.active === action.tab) return state
       return { ...state, activeGroup: group.id, groups: state.groups.map(g => (g.id === group.id ? { ...g, active: action.tab } : g)) }
     }
     case 'focusGroup':
+      if (state.activeGroup === action.group) return state
       return state.groups.some(g => g.id === action.group) ? { ...state, activeGroup: action.group } : state
     case 'close': {
       const group = findTab(state, action.tab)

@@ -16,6 +16,13 @@ describe('editor groups', () => {
     expect(allTabs(state)).toEqual(['a.md', 'b.md'])
   })
 
+  it('returns the exact same state reference on no-op focusGroup, activate, and open actions', () => {
+    const state = run(open('a.md', 'b.md'))
+    expect(editorGroupsReducer(state, { type: 'focusGroup', group: state.activeGroup })).toBe(state)
+    expect(editorGroupsReducer(state, { type: 'activate', tab: 'b.md' })).toBe(state)
+    expect(editorGroupsReducer(state, { type: 'open', tab: 'b.md' })).toBe(state)
+  })
+
   it('closing the active tab activates its right neighbour, else the left one', () => {
     const base = run([...open('a', 'b', 'c'), { type: 'activate', tab: 'b' }])
     expect(activeTabOf(run([{ type: 'close', tab: 'b' }], base))).toBe('c')

@@ -1,12 +1,13 @@
 import { Icon } from '../ui/Icon.tsx'
-import { Children, isValidElement, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { ReactNode } from 'react'
+import { Children, createContext, isValidElement, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { ComponentPropsWithoutRef, ReactNode } from 'react'
 import ReactMarkdown from 'react-markdown'
+import type { Components, ExtraProps } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { Anchor } from '@folio/shared'
 import { AppContext } from '../app/AppContext.tsx'
 import { PluginEditorOverlaySlot } from '../plugins/PluginSlots.tsx'
-import { t } from '../i18n/index.ts'
+import { t, useLocale } from '../i18n/index.ts'
 import { parseAnchorHref, parseFileAnchorHref } from '../lib/anchors.ts'
 import { AnchorChip } from '../agent/AnchorChip.tsx'
 import { nodeText, remarkBareAnchors, urlTransform } from '../agent/MarkdownText.tsx'
@@ -16,6 +17,7 @@ import { normalizeDocText } from './documentBlocks.ts'
 import { remarkMath } from './math.ts'
 import { MathView } from './MathView.tsx'
 import { FolioWidgetFrame } from '../widget/FolioWidgetFrame.tsx'
+import { parseWidgetFenceInfo } from '../widget/widgetBlock.ts'
 import styles from './MarkdownPreview.module.css'
 
 interface FrontmatterProp {
@@ -209,6 +211,214 @@ function CodeCard({
   )
 }
 
+interface PreviewRenderCtx {
+  readonly getDocPath: () => string | undefined
+  readonly onOpenAnchor: (anchor: Anchor, label: string) => void
+  readonly openFile: (path: string, opts?: { focus?: boolean }) => void
+  readonly jumpBook: (path: string, target: { page?: number; section?: string }) => void
+  readonly hasApp: () => boolean
+}
+
+const PreviewRenderContext = createContext<PreviewRenderCtx | null>(null)
+
+function PreviewSpan({ children, node: _node, ...rest }: ComponentPropsWithoutRef<'span'> & ExtraProps) {
+  const record = rest as Record<string, unknown>
+  const latex = record['data-math']
+  if (typeof latex === 'string') {
+    const srcFrom = typeof record['data-folio-src-from'] === 'string' ? record['data-folio-src-from'] : undefined
+    const srcTo = typeof record['data-folio-src-to'] === 'string' ? record['data-folio-src-to'] : undefined
+    return <MathView latex={latex} display={record['data-display'] === '1'} srcFrom={srcFrom} srcTo={srcTo} />
+  }
+  return <span {...rest}>{children}</span>
+}
+
+function PreviewLink({ href, children }: ComponentPropsWithoutRef<'a'> & ExtraProps) {
+  const ctx = useContext(PreviewRenderContext)
+  if (!href) return <span>{children}</span>
+  const fileAnchor = parseFileAnchorHref(href)
+  if (fileAnchor !== undefined && ctx !== null && ctx.hasApp()) {
+    return (
+      <button
+        type="button"
+        className={styles['bookChip']}
+        onClick={() => {
+          ctx.jumpBook(fileAnchor.path, fileAnchor.kind === 'page' ? { page: fileAnchor.page } : { section: fileAnchor.section })
+          ctx.openFile(fileAnchor.path, { focus: true })
+        }}
+      >
+        {children}
+      </button>
+    )
+  }
+  if (href.startsWith('folio://')) {
+    const anchor = parseAnchorHref(href)
+    return anchor === undefined || ctx === null
+      ? <span>{children}</span>
+      : <AnchorChip anchor={anchor} label={nodeText(children)} onOpen={ctx.onOpenAnchor} />
+  }
+  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(href) && !href.startsWith('#') && /\.(?:md|markdown)(?:#.*)?$/i.test(href) && ctx !== null && ctx.hasApp()) {
+    const [rawTarget] = href.split('#')
+    if (rawTarget) {
+      let decodedTarget: string
+      try {
+        decodedTarget = decodeURIComponent(rawTarget)
+      } catch {
+        decodedTarget = rawTarget
+      }
+      const docPath = ctx.getDocPath()
+      const baseDir = docPath ? docPath.split('/').slice(0, -1) : []
+      const resolvedParts = [...baseDir]
+      for (const seg of decodedTarget.split('/')) {
+        if (seg === '' || seg === '.') continue
+        if (seg === '..') resolvedParts.pop()
+        else resolvedParts.push(seg)
+      }
+      const targetPath = resolvedParts.join('/')
+      if (targetPath !== '') {
+        return (
+          <a
+            href={href}
+            onClick={event => {
+              event.preventDefault()
+              ctx.openFile(targetPath, { focus: true })
+            }}
+          >
+            {children}
+          </a>
+        )
+      }
+    }
+  }
+  return <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>
+}
+
+function PreviewImg({ src, alt, node: _node, ...rest }: ComponentPropsWithoutRef<'img'> & ExtraProps) {
+  const ctx = useContext(PreviewRenderContext)
+  const record = rest as Record<string, unknown>
+  const srcFrom = typeof record['data-folio-src-from'] === 'string' ? record['data-folio-src-from'] : undefined
+  const srcTo = typeof record['data-folio-src-to'] === 'string' ? record['data-folio-src-to'] : undefined
+  const safe = typeof src === 'string' ? resolveSafeImageUrl(src, ctx?.getDocPath()) : null
+  return safe
+    ? (
+        <img
+          src={safe}
+          alt={alt ?? ''}
+          loading="lazy"
+          {...(srcFrom === undefined ? {} : { 'data-folio-src-from': srcFrom })}
+          {...(srcTo === undefined ? {} : { 'data-folio-src-to': srcTo })}
+        />
+      )
+    : <span>{alt ? t('preview.imageAlt', { alt }) : t('preview.image')}</span>
+}
+
+function PreviewPre({ children }: ComponentPropsWithoutRef<'pre'> & ExtraProps) {
+  const ctx = useContext(PreviewRenderContext)
+  if (isValidElement<{ className?: string; children?: ReactNode; node?: { data?: { meta?: string } }; 'data-folio-src-from'?: string; 'data-folio-src-to'?: string }>(children)) {
+    const match = /language-([^\s]+)/.exec(children.props.className ?? '')
+    const lang = match?.[1] ?? 'text'
+    const raw = nodeText(children.props.children).replace(/\n$/, '')
+    const srcFrom = typeof children.props['data-folio-src-from'] === 'string' ? children.props['data-folio-src-from'] : undefined
+    const srcTo = typeof children.props['data-folio-src-to'] === 'string' ? children.props['data-folio-src-to'] : undefined
+    if (lang === 'folio-widget') {
+      const meta = typeof children.props.node?.data?.meta === 'string' ? children.props.node.data.meta : ''
+      const parsed = parseWidgetFenceInfo(`folio-widget ${meta}`)
+      return (
+        <FolioWidgetFrame
+          html={raw}
+          {...(parsed.title === undefined ? {} : { title: parsed.title })}
+          {...(parsed.height === undefined ? {} : { initialHeight: parsed.height })}
+          {...(srcFrom === undefined ? {} : { srcFrom })}
+          {...(srcTo === undefined ? {} : { srcTo })}
+          {...(ctx === null ? {} : { onOpenAnchor: ctx.onOpenAnchor })}
+        />
+      )
+    }
+    return <CodeCard lang={lang} code={raw} srcFrom={srcFrom} srcTo={srcTo}>{children}</CodeCard>
+  }
+  return <pre>{children}</pre>
+}
+
+function PreviewTable({ children, node: _node, ...rest }: ComponentPropsWithoutRef<'table'> & ExtraProps) {
+  const record = rest as Record<string, unknown>
+  const srcFrom = typeof record['data-folio-src-from'] === 'string' ? record['data-folio-src-from'] : undefined
+  const srcTo = typeof record['data-folio-src-to'] === 'string' ? record['data-folio-src-to'] : undefined
+  return (
+    <div
+      className={styles['tableWrap']}
+      {...(srcFrom === undefined ? {} : { 'data-folio-src-from': srcFrom })}
+      {...(srcTo === undefined ? {} : { 'data-folio-src-to': srcTo })}
+    >
+      <table>{children}</table>
+    </div>
+  )
+}
+
+function PreviewBlockquote({ children, node: _node, ...rest }: ComponentPropsWithoutRef<'blockquote'> & ExtraProps) {
+  const record = rest as Record<string, unknown>
+  const srcFrom = typeof record['data-folio-src-from'] === 'string' ? record['data-folio-src-from'] : undefined
+  const srcTo = typeof record['data-folio-src-to'] === 'string' ? record['data-folio-src-to'] : undefined
+  const srcProps = {
+    ...(srcFrom === undefined ? {} : { 'data-folio-src-from': srcFrom }),
+    ...(srcTo === undefined ? {} : { 'data-folio-src-to': srcTo }),
+  }
+  const items = Children.toArray(children).filter(n => !(typeof n === 'string' && n.trim() === ''))
+  const firstText = nodeText(items[0] ?? children).trim()
+  const marker = parseCalloutMarker(firstText)
+  if (!marker) return <blockquote {...srcProps}>{children}</blockquote>
+  const firstLines = firstText.split('\n')
+  const restOfFirst = firstLines.slice(1).join('\n').trim()
+  const tailItems = items.slice(1)
+  return (
+    <div className={styles['callout']} data-kind={marker.kind} {...srcProps}>
+      <div className={styles['calloutHead']}>
+        <CalloutIcon kind={marker.kind} />
+        <span>{marker.title}</span>
+      </div>
+      {(restOfFirst !== '' || tailItems.length > 0) && (
+        <div className={styles['calloutBody']}>
+          {restOfFirst !== '' && <p>{restOfFirst}</p>}
+          {tailItems}
+        </div>
+      )}
+    </div>
+  )
+}
+
+const PREVIEW_COMPONENTS: Components = {
+  span: PreviewSpan,
+  a: PreviewLink,
+  img: PreviewImg,
+  pre: PreviewPre,
+  table: PreviewTable,
+  blockquote: PreviewBlockquote,
+}
+
+const MarkdownPreviewBody = memo(function MarkdownPreviewBody({
+  body,
+  bodyOffset,
+  docPath: _docPath,
+  locale: _locale,
+}: {
+  body: string
+  bodyOffset: number
+  docPath: string | undefined
+  locale: string
+}) {
+  const remarkPlugins = useMemo(
+    () => [remarkGfm, remarkBareAnchors, remarkHighlight, remarkMath, createRemarkSourceAnchors(bodyOffset)],
+    [bodyOffset],
+  )
+  return (
+    <ReactMarkdown
+      remarkPlugins={remarkPlugins}
+      urlTransform={urlTransform}
+      components={PREVIEW_COMPONENTS}
+    >
+      {body}
+    </ReactMarkdown>
+  )
+})
+
 export interface MarkdownPreviewProps {
   text: string
   docPath?: string
@@ -219,6 +429,7 @@ export interface MarkdownPreviewProps {
 
 /** Calm read-only Notion × Obsidian preview view (zero raw HTML, safe images & folio:// links). */
 export function MarkdownPreview({ text, docPath, wideMode = false, visible = true, onOpenAnchor }: MarkdownPreviewProps) {
+  const locale = useLocale()
   const appCtx = useContext(AppContext)
   const [propsOpen, setPropsOpen] = useState(true)
   const wrapRef = useRef<HTMLDivElement>(null)
@@ -229,9 +440,17 @@ export function MarkdownPreview({ text, docPath, wideMode = false, visible = tru
   const normalizedRef = useRef(normalized)
   normalizedRef.current = normalized
   const previewLayoutListenersRef = useRef<Set<() => void>>(new Set())
-  const remarkPlugins = useMemo(
-    () => [remarkGfm, remarkBareAnchors, remarkHighlight, remarkMath, createRemarkSourceAnchors(bodyOffset)],
-    [bodyOffset],
+  const latestRenderRef = useRef({ docPath, onOpenAnchor, appCtx })
+  latestRenderRef.current = { docPath, onOpenAnchor, appCtx }
+  const renderCtx = useMemo<PreviewRenderCtx>(
+    () => ({
+      getDocPath: () => latestRenderRef.current.docPath,
+      onOpenAnchor: (anchor, label) => latestRenderRef.current.onOpenAnchor(anchor, label),
+      openFile: (path, opts) => latestRenderRef.current.appCtx?.openFile(path, opts),
+      jumpBook: (path, target) => latestRenderRef.current.appCtx?.app.media.jumpBook(path, target),
+      hasApp: () => latestRenderRef.current.appCtx !== null,
+    }),
+    [],
   )
   const anchorService = useMemo(
     () =>
@@ -249,8 +468,10 @@ export function MarkdownPreview({ text, docPath, wideMode = false, visible = tru
   )
 
   useLayoutEffect(() => {
-    if (wrapRef.current !== null && paperRef.current !== null) {
-      setOverlayEls({ scrollEl: wrapRef.current, contentEl: paperRef.current })
+    const scrollEl = wrapRef.current
+    const contentEl = paperRef.current
+    if (scrollEl !== null && contentEl !== null) {
+      setOverlayEls(prev => (prev !== null && prev.scrollEl === scrollEl && prev.contentEl === contentEl ? prev : { scrollEl, contentEl }))
     }
     return () => setOverlayEls(null)
   }, [docPath])
@@ -297,163 +518,9 @@ export function MarkdownPreview({ text, docPath, wideMode = false, visible = tru
         {body.trim() === '' ? (
           <p className={styles['empty']}>{t('preview.empty')}</p>
         ) : (
-          <ReactMarkdown
-            remarkPlugins={remarkPlugins}
-            urlTransform={urlTransform}
-            components={{
-              span: ({ children, ...rest }) => {
-                const record = rest as Record<string, unknown>
-                const latex = record['data-math']
-                if (typeof latex === 'string') {
-                  const srcFrom = typeof record['data-folio-src-from'] === 'string' ? record['data-folio-src-from'] : undefined
-                  const srcTo = typeof record['data-folio-src-to'] === 'string' ? record['data-folio-src-to'] : undefined
-                  return <MathView latex={latex} display={record['data-display'] === '1'} srcFrom={srcFrom} srcTo={srcTo} />
-                }
-                return <span {...rest}>{children}</span>
-              },
-              a: ({ href, children }) => {
-                if (!href) return <span>{children}</span>
-                const fileAnchor = parseFileAnchorHref(href)
-                if (fileAnchor !== undefined && appCtx !== null) {
-                  return (
-                    <button
-                      type="button"
-                      className={styles['bookChip']}
-                      onClick={() => {
-                        appCtx.app.media.jumpBook(fileAnchor.path, fileAnchor.kind === 'page' ? { page: fileAnchor.page } : { section: fileAnchor.section })
-                        appCtx.openFile(fileAnchor.path, { focus: true })
-                      }}
-                    >
-                      {children}
-                    </button>
-                  )
-                }
-                if (href.startsWith('folio://')) {
-                  const anchor = parseAnchorHref(href)
-                  return anchor === undefined ? <span>{children}</span> : <AnchorChip anchor={anchor} label={nodeText(children)} onOpen={onOpenAnchor} />
-                }
-                if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(href) && !href.startsWith('#') && /\.(?:md|markdown)(?:#.*)?$/i.test(href) && appCtx !== null) {
-                  const [rawTarget] = href.split('#')
-                  if (rawTarget) {
-                    let decodedTarget: string
-                    try {
-                      decodedTarget = decodeURIComponent(rawTarget)
-                    } catch {
-                      decodedTarget = rawTarget
-                    }
-                    const baseDir = docPath ? docPath.split('/').slice(0, -1) : []
-                    const resolvedParts = [...baseDir]
-                    for (const seg of decodedTarget.split('/')) {
-                      if (seg === '' || seg === '.') continue
-                      if (seg === '..') resolvedParts.pop()
-                      else resolvedParts.push(seg)
-                    }
-                    const targetPath = resolvedParts.join('/')
-                    if (targetPath !== '') {
-                      return (
-                        <a
-                          href={href}
-                          onClick={event => {
-                            event.preventDefault()
-                            appCtx.openFile(targetPath, { focus: true })
-                          }}
-                        >
-                          {children}
-                        </a>
-                      )
-                    }
-                  }
-                }
-                return <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>
-              },
-              img: ({ src, alt, ...rest }) => {
-                const record = rest as Record<string, unknown>
-                const srcFrom = typeof record['data-folio-src-from'] === 'string' ? record['data-folio-src-from'] : undefined
-                const srcTo = typeof record['data-folio-src-to'] === 'string' ? record['data-folio-src-to'] : undefined
-                const safe = typeof src === 'string' ? resolveSafeImageUrl(src, docPath) : null
-                return safe
-                  ? (
-                      <img
-                        src={safe}
-                        alt={alt ?? ''}
-                        loading="lazy"
-                        {...(srcFrom === undefined ? {} : { 'data-folio-src-from': srcFrom })}
-                        {...(srcTo === undefined ? {} : { 'data-folio-src-to': srcTo })}
-                      />
-                    )
-                  : <span>{alt ? t('preview.imageAlt', { alt }) : t('preview.image')}</span>
-              },
-              pre: ({ children }) => {
-                if (isValidElement<{ className?: string; children?: ReactNode; node?: { data?: { meta?: string } }; 'data-folio-src-from'?: string; 'data-folio-src-to'?: string }>(children)) {
-                  const match = /language-([^\s]+)/.exec(children.props.className ?? '')
-                  const lang = match?.[1] ?? 'text'
-                  const raw = nodeText(children.props.children).replace(/\n$/, '')
-                  const srcFrom = typeof children.props['data-folio-src-from'] === 'string' ? children.props['data-folio-src-from'] : undefined
-                  const srcTo = typeof children.props['data-folio-src-to'] === 'string' ? children.props['data-folio-src-to'] : undefined
-                  if (lang === 'folio-widget') {
-                    const meta = typeof children.props.node?.data?.meta === 'string' ? children.props.node.data.meta : ''
-                    const titleMatch = /title\s*=\s*(?:"([^"]+)"|'([^']+)'|(\S+))/i.exec(meta)
-                    const title = (titleMatch?.[1] ?? titleMatch?.[2] ?? titleMatch?.[3] ?? '').trim() || undefined
-                    return (
-                      <FolioWidgetFrame
-                        html={raw}
-                        {...(title === undefined ? {} : { title })}
-                        onOpenAnchor={onOpenAnchor}
-                      />
-                    )
-                  }
-                  return <CodeCard lang={lang} code={raw} srcFrom={srcFrom} srcTo={srcTo}>{children}</CodeCard>
-                }
-                return <pre>{children}</pre>
-              },
-              table: ({ children, ...rest }) => {
-                const record = rest as Record<string, unknown>
-                const srcFrom = typeof record['data-folio-src-from'] === 'string' ? record['data-folio-src-from'] : undefined
-                const srcTo = typeof record['data-folio-src-to'] === 'string' ? record['data-folio-src-to'] : undefined
-                return (
-                  <div
-                    className={styles['tableWrap']}
-                    {...(srcFrom === undefined ? {} : { 'data-folio-src-from': srcFrom })}
-                    {...(srcTo === undefined ? {} : { 'data-folio-src-to': srcTo })}
-                  >
-                    <table>{children}</table>
-                  </div>
-                )
-              },
-              blockquote: ({ children, ...rest }) => {
-                const record = rest as Record<string, unknown>
-                const srcFrom = typeof record['data-folio-src-from'] === 'string' ? record['data-folio-src-from'] : undefined
-                const srcTo = typeof record['data-folio-src-to'] === 'string' ? record['data-folio-src-to'] : undefined
-                const srcProps = {
-                  ...(srcFrom === undefined ? {} : { 'data-folio-src-from': srcFrom }),
-                  ...(srcTo === undefined ? {} : { 'data-folio-src-to': srcTo }),
-                }
-                const items = Children.toArray(children).filter(n => !(typeof n === 'string' && n.trim() === ''))
-                const firstText = nodeText(items[0] ?? children).trim()
-                const marker = parseCalloutMarker(firstText)
-                if (!marker) return <blockquote {...srcProps}>{children}</blockquote>
-                const firstLines = firstText.split('\n')
-                const restOfFirst = firstLines.slice(1).join('\n').trim()
-                const tailItems = items.slice(1)
-                return (
-                  <div className={styles['callout']} data-kind={marker.kind} {...srcProps}>
-                    <div className={styles['calloutHead']}>
-                      <CalloutIcon kind={marker.kind} />
-                      <span>{marker.title}</span>
-                    </div>
-                    {(restOfFirst !== '' || tailItems.length > 0) && (
-                      <div className={styles['calloutBody']}>
-                        {restOfFirst !== '' && <p>{restOfFirst}</p>}
-                        {tailItems}
-                      </div>
-                    )}
-                  </div>
-                )
-              },
-            }}
-          >
-            {body}
-          </ReactMarkdown>
+          <PreviewRenderContext.Provider value={renderCtx}>
+            <MarkdownPreviewBody body={body} bodyOffset={bodyOffset} docPath={docPath} locale={locale} />
+          </PreviewRenderContext.Provider>
         )}
         </article>
       </div>

@@ -23,7 +23,7 @@ import { t } from '../i18n/index.ts'
 import { anchorChipLabel, anchorChipTitle, anchorIcon } from '../lib/anchors.ts'
 import type { AnchorIconName } from '../lib/anchors.ts'
 import { dirname } from '../lib/files.ts'
-import { collectFolioThemeVars, findWidgetBlocksInDoc } from '../widget/widgetBlock.ts'
+import { collectFolioThemeVars, findWidgetBlocksInDoc, getCachedWidgetHeight, setCachedWidgetHeight } from '../widget/widgetBlock.ts'
 import { findInlineMathInRange, findMultilineMathBlocks, renderMathToDOM } from './math.ts'
 import type { TextRange } from './math.ts'
 
@@ -1203,8 +1203,16 @@ class WidgetBlockWidget extends WidgetType {
       ev.preventDefault()
       ev.stopPropagation()
       if (view !== undefined) {
-        const pos = Math.min(this.openFrom, view.state.doc.length)
-        view.dispatch({ selection: { anchor: pos } })
+        let pos: number
+        try {
+          pos = view.posAtDOM(card)
+        } catch {
+          pos = Math.min(this.openFrom, view.state.doc.length)
+        }
+        view.dispatch({
+          selection: { anchor: Math.min(pos, view.state.doc.length) },
+          effects: setEditorFocused.of(true),
+        })
         view.focus()
       }
     })
@@ -1215,7 +1223,7 @@ class WidgetBlockWidget extends WidgetType {
     iframe.title = this.title ?? 'Folio interactive widget'
     iframe.src = '/sandbox/widget'
     iframe.setAttribute('sandbox', 'allow-scripts')
-    iframe.style.height = `${this.height ?? 240}px`
+    iframe.style.height = `${this.height ?? getCachedWidgetHeight(this.html) ?? 240}px`
 
     const widgetId = `cm-${Math.random().toString(36).slice(2, 10)}`
     const html = this.html
@@ -1231,8 +1239,11 @@ class WidgetBlockWidget extends WidgetType {
         )
         return
       }
-      if (data['widgetId'] === widgetId && data['type'] === 'resize' && typeof data['height'] === 'number') {
-        iframe.style.height = `${Math.max(96, Math.min(680, Math.ceil(data['height'])))}px`
+      if (data['widgetId'] === widgetId && data['type'] === 'resize' && typeof data['height'] === 'number' && Number.isFinite(data['height'])) {
+        if (iframe.offsetWidth === 0) return
+        const clamped = Math.max(96, Math.min(680, Math.ceil(data['height'])))
+        setCachedWidgetHeight(html, clamped)
+        iframe.style.height = `${clamped}px`
       }
     }
     window.addEventListener('message', onMessage)
@@ -1252,19 +1263,38 @@ class WidgetBlockWidget extends WidgetType {
   }
 }
 
-export function buildWidgetBlocks(state: EditorState, focused = true): DecorationSet {
-  const active = focused ? activeLineNumbers(state) : new Set<number>()
+interface WidgetBlockFieldState {
+  readonly decorations: DecorationSet
+  readonly revealed: readonly PreviewRange[]
+}
+
+function selectionTouchesBlock(state: EditorState, fromLine: number, toLine: number, collapsedOnly: boolean): boolean {
+  for (const range of state.selection.ranges) {
+    if (collapsedOnly && !range.empty) continue
+    const first = state.doc.lineAt(range.from).number
+    const last = state.doc.lineAt(range.to).number
+    if (first <= toLine && last >= fromLine) return true
+  }
+  return false
+}
+
+function computeWidgetBlockState(
+  state: EditorState,
+  focused: boolean,
+  prevRevealed: readonly PreviewRange[],
+): WidgetBlockFieldState {
   const blocks = findWidgetBlocksInDoc(state.doc)
   const out: Range<Decoration>[] = []
+  const revealed: PreviewRange[] = []
   for (const block of blocks) {
-    let touchesActive = false
-    for (let n = block.fromLine; n <= block.toLine; n++) {
-      if (active.has(n)) {
-        touchesActive = true
-        break
-      }
+    const wasRevealed = prevRevealed.some(r => r.from < block.closeTo && r.to > block.openFrom)
+    const shouldReveal = wasRevealed
+      ? selectionTouchesBlock(state, block.fromLine, block.toLine, false)
+      : focused && selectionTouchesBlock(state, block.fromLine, block.toLine, true)
+    if (shouldReveal) {
+      revealed.push({ from: block.openFrom, to: block.closeTo })
+      continue
     }
-    if (touchesActive) continue
     out.push(
       Decoration.replace({
         widget: new WidgetBlockWidget(block.html, block.title, block.height, block.openFrom),
@@ -1272,7 +1302,15 @@ export function buildWidgetBlocks(state: EditorState, focused = true): Decoratio
       }).range(block.openFrom, block.closeTo),
     )
   }
-  return Decoration.set(out, true)
+  return { decorations: Decoration.set(out, true), revealed }
+}
+
+export function buildWidgetBlocks(
+  state: EditorState,
+  focused = true,
+  prevRevealed: readonly PreviewRange[] = [],
+): DecorationSet {
+  return computeWidgetBlockState(state, focused, prevRevealed).decorations
 }
 
 export type DecorationKind = 'hide' | 'chip' | 'bullet' | 'checkbox' | 'table' | 'image' | 'math' | 'widget' | 'mark' | 'line'
@@ -1330,18 +1368,27 @@ const tableBlockField = StateField.define<DecorationSet>({
   provide: field => EditorView.decorations.from(field),
 })
 
-const widgetBlockField = StateField.define<DecorationSet>({
+const widgetBlockField = StateField.define<WidgetBlockFieldState>({
   create(state) {
-    return buildWidgetBlocks(state, state.field(editorFocusedField, false) ?? false)
+    return computeWidgetBlockState(state, state.field(editorFocusedField, false) ?? false, [])
   },
   update(value, tr) {
     const focusChanged = tr.effects.some(e => e.is(setEditorFocused))
     if (tr.docChanged || tr.selection !== undefined || focusChanged) {
-      return buildWidgetBlocks(tr.state, tr.state.field(editorFocusedField, false) ?? false)
+      if (!tr.docChanged && value.decorations.size === 0 && value.revealed.length === 0) return value
+      const mappedRevealed = tr.docChanged
+        ? value.revealed
+            .map(r => ({
+              from: tr.changes.mapPos(r.from, 1),
+              to: tr.changes.mapPos(r.to, -1),
+            }))
+            .filter(r => r.from < r.to)
+        : value.revealed
+      return computeWidgetBlockState(tr.state, tr.state.field(editorFocusedField, false) ?? false, mappedRevealed)
     }
     return value
   },
-  provide: field => EditorView.decorations.from(field),
+  provide: field => EditorView.decorations.from(field, value => value.decorations),
 })
 
 const livePreviewPlugin = ViewPlugin.fromClass(

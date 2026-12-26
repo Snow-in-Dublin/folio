@@ -1,6 +1,7 @@
-import { Children, isValidElement } from 'react'
-import type { ReactNode } from 'react'
+import { Children, createContext, isValidElement, useContext } from 'react'
+import type { ComponentPropsWithoutRef, ReactNode } from 'react'
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown'
+import type { Components, ExtraProps } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { Anchor } from '@folio/shared'
 import { formatTimestamp, parseTimestamp } from '@folio/shared'
@@ -9,6 +10,7 @@ import { t } from '../i18n/index.ts'
 import { remarkMath } from '../editor/math.ts'
 import { MathView } from '../editor/MathView.tsx'
 import { FolioWidgetFrame } from '../widget/FolioWidgetFrame.tsx'
+import { parseWidgetFenceInfo } from '../widget/widgetBlock.ts'
 import { AnchorChip } from './AnchorChip.tsx'
 import styles from './MarkdownText.module.css'
 
@@ -123,6 +125,75 @@ export function nodeText(node: ReactNode): string {
   return Children.toArray(node).map(nodeText).join('')
 }
 
+interface MarkdownTextRenderCtx {
+  readonly onOpenAnchor: (anchor: Anchor, label: string) => void
+  readonly streaming: boolean
+  readonly materialId: string | undefined
+}
+
+const MarkdownTextRenderContext = createContext<MarkdownTextRenderCtx>({
+  onOpenAnchor: () => undefined,
+  streaming: false,
+  materialId: undefined,
+})
+
+function MarkdownTextSpan({ children, node: _node, ...rest }: ComponentPropsWithoutRef<'span'> & ExtraProps) {
+  const latex = (rest as Record<string, unknown>)['data-math']
+  if (typeof latex === 'string') {
+    const display = (rest as Record<string, unknown>)['data-display'] === '1'
+    return <MathView latex={latex} display={display} />
+  }
+  return <span {...rest}>{children}</span>
+}
+
+function MarkdownTextLink({ href, children }: ComponentPropsWithoutRef<'a'> & ExtraProps) {
+  const { onOpenAnchor } = useContext(MarkdownTextRenderContext)
+  if (href === undefined || href === '') return <span>{children}</span>
+  if (href.startsWith('folio://')) {
+    const anchor = parseAnchorHref(href)
+    return anchor === undefined ? <span>{children}</span> : <AnchorChip anchor={anchor} label={nodeText(children)} onOpen={onOpenAnchor} />
+  }
+  return (
+    <a href={href} target="_blank" rel="noopener noreferrer">
+      {children}
+    </a>
+  )
+}
+
+function MarkdownTextPre({ children }: ComponentPropsWithoutRef<'pre'> & ExtraProps) {
+  const { onOpenAnchor, streaming, materialId } = useContext(MarkdownTextRenderContext)
+  if (isValidElement<{ className?: string; children?: ReactNode; node?: { data?: { meta?: string } } }>(children)) {
+    const cls = children.props.className ?? ''
+    if (cls.includes('language-folio-widget')) {
+      const raw = nodeText(children.props.children)
+      const meta = typeof children.props.node?.data?.meta === 'string' ? children.props.node.data.meta : ''
+      const parsed = parseWidgetFenceInfo(`folio-widget ${meta}`)
+      return (
+        <FolioWidgetFrame
+          html={raw}
+          {...(parsed.title === undefined ? {} : { title: parsed.title })}
+          {...(parsed.height === undefined ? {} : { initialHeight: parsed.height })}
+          streaming={streaming}
+          materialId={materialId}
+          onOpenAnchor={onOpenAnchor}
+        />
+      )
+    }
+  }
+  return <pre>{children}</pre>
+}
+
+function MarkdownTextImg({ alt }: ComponentPropsWithoutRef<'img'> & ExtraProps) {
+  return <span className={styles['image']}>{t('agent.image', { alt: alt ?? '' })}</span>
+}
+
+const MARKDOWN_TEXT_COMPONENTS: Components = {
+  span: MarkdownTextSpan,
+  a: MarkdownTextLink,
+  pre: MarkdownTextPre,
+  img: MarkdownTextImg,
+}
+
 export interface MarkdownTextProps {
   text: string
   onOpenAnchor(anchor: Anchor, label: string): void
@@ -141,56 +212,15 @@ export function MarkdownText({ text, onOpenAnchor, citationMaterial, streaming =
   const matId = materialOf(citationMaterial)
   return (
     <div className={styles['markdown']}>
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm, remarkMath, () => remarkBareAnchors(citationMaterial)]}
-        urlTransform={urlTransform}
-        components={{
-          span: ({ children, ...rest }) => {
-            const latex = (rest as Record<string, unknown>)['data-math']
-            if (typeof latex === 'string') {
-              const display = (rest as Record<string, unknown>)['data-display'] === '1'
-              return <MathView latex={latex} display={display} />
-            }
-            return <span {...rest}>{children}</span>
-          },
-          a: ({ href, children }) => {
-            if (href === undefined || href === '') return <span>{children}</span>
-            if (href.startsWith('folio://')) {
-              const anchor = parseAnchorHref(href)
-              return anchor === undefined ? <span>{children}</span> : <AnchorChip anchor={anchor} label={nodeText(children)} onOpen={onOpenAnchor} />
-            }
-            return (
-              <a href={href} target="_blank" rel="noopener noreferrer">
-                {children}
-              </a>
-            )
-          },
-          pre: ({ children }) => {
-            if (isValidElement<{ className?: string; children?: ReactNode; node?: { data?: { meta?: string } } }>(children)) {
-              const cls = children.props.className ?? ''
-              if (cls.includes('language-folio-widget')) {
-                const raw = nodeText(children.props.children)
-                const meta = typeof children.props.node?.data?.meta === 'string' ? children.props.node.data.meta : ''
-                const titleMatch = /title\s*=\s*(?:"([^"]+)"|'([^']+)'|(\S+))/i.exec(meta)
-                const title = (titleMatch?.[1] ?? titleMatch?.[2] ?? titleMatch?.[3] ?? '').trim() || undefined
-                return (
-                  <FolioWidgetFrame
-                    html={raw}
-                    {...(title === undefined ? {} : { title })}
-                    streaming={streaming}
-                    materialId={matId}
-                    onOpenAnchor={onOpenAnchor}
-                  />
-                )
-              }
-            }
-            return <pre>{children}</pre>
-          },
-          img: ({ alt }) => <span className={styles['image']}>{t('agent.image', { alt: alt ?? '' })}</span>,
-        }}
-      >
-        {text}
-      </ReactMarkdown>
+      <MarkdownTextRenderContext.Provider value={{ onOpenAnchor, streaming, materialId: matId }}>
+        <ReactMarkdown
+          remarkPlugins={[remarkGfm, remarkMath, () => remarkBareAnchors(citationMaterial)]}
+          urlTransform={urlTransform}
+          components={MARKDOWN_TEXT_COMPONENTS}
+        >
+          {text}
+        </ReactMarkdown>
+      </MarkdownTextRenderContext.Provider>
     </div>
   )
 }

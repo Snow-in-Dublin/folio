@@ -146,3 +146,22 @@ export function collectFolioThemeVars(): { theme: string; vars: Record<string, s
   }
   return { theme, vars }
 }
+
+const MAX_CACHED_WIDGET_HEIGHTS = 64
+const widgetHeightCache = new Map<string, number>()
+
+/** Returns the last measured rendered height for identical widget HTML, avoiding 240px flashes on remount. */
+export function getCachedWidgetHeight(html: string): number | undefined {
+  return widgetHeightCache.get(html)
+}
+
+/** Records a measured rendered height for identical widget HTML in a bounded LRU map. */
+export function setCachedWidgetHeight(html: string, height: number): void {
+  if (!Number.isFinite(height) || height <= 0) return
+  if (widgetHeightCache.has(html)) widgetHeightCache.delete(html)
+  widgetHeightCache.set(html, height)
+  if (widgetHeightCache.size > MAX_CACHED_WIDGET_HEIGHTS) {
+    const oldest = widgetHeightCache.keys().next().value
+    if (oldest !== undefined) widgetHeightCache.delete(oldest)
+  }
+}

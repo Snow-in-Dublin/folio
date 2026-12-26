@@ -1,10 +1,11 @@
 import { EditorSelection, EditorState } from '@codemirror/state'
+import { EditorView } from '@codemirror/view'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { MarkdownText } from '../src/agent/MarkdownText.tsx'
-import { buildWidgetBlocks, describeDecorations } from '../src/editor/livePreview.ts'
+import { buildWidgetBlocks, describeDecorations, livePreview, setEditorFocused } from '../src/editor/livePreview.ts'
 import { pluginTabId, pluginTabKeyOf } from '../src/state/editorGroups.ts'
-import { findWidgetBlocksInDoc, parseWidgetFenceInfo } from '../src/widget/widgetBlock.ts'
+import { findWidgetBlocksInDoc, getCachedWidgetHeight, parseWidgetFenceInfo, setCachedWidgetHeight } from '../src/widget/widgetBlock.ts'
 
 describe('folio-widget parsing, Live Preview, and chat rendering', () => {
   it('parses folio-widget fence metadata and ignores ordinary code fences', () => {
@@ -30,6 +31,47 @@ describe('folio-widget parsing, Live Preview, and chat rendering', () => {
 
     const insideState = EditorState.create({ doc: docText, selection: EditorSelection.cursor(docText.indexOf('data-latex')) })
     expect(describeDecorations(buildWidgetBlocks(insideState, true))).toHaveLength(0)
+
+    // Cross-block drag selection or Ctrl+A must NOT explode a rendered widget into raw HTML.
+    const selectAllState = EditorState.create({ doc: docText, selection: EditorSelection.range(0, docText.length) })
+    expect(describeDecorations(buildWidgetBlocks(selectAllState, true))).toHaveLength(1)
+  })
+
+  it('keeps an actively edited widget source open across focus loss and collapses once selection leaves', () => {
+    const docText = '# 笔记\n\n```folio-widget title="实验"\n<div>ok</div>\n```\n\n结尾'
+    const widgetDecos = (state: EditorState) => {
+      const sets = state.facet(EditorView.decorations).filter(d => typeof d !== 'function')
+      return sets.flatMap(set => describeDecorations(set)).filter(info => info.kind === 'widget')
+    }
+
+    let state = EditorState.create({ doc: docText, selection: EditorSelection.cursor(0), extensions: [livePreview()] })
+    // Initially unfocused: widget is rendered.
+    expect(widgetDecos(state)).toHaveLength(1)
+
+    // Focus and place collapsed cursor inside the widget (e.g. clicking 源码): source is revealed.
+    const insidePos = docText.indexOf('<div>ok</div>')
+    state = state.update({ selection: EditorSelection.cursor(insidePos), effects: setEditorFocused.of(true) }).state
+    expect(widgetDecos(state)).toHaveLength(0)
+
+    // Losing focus (e.g. Ctrl+F search input or context menu) keeps the source open.
+    state = state.update({ effects: setEditorFocused.of(false) }).state
+    expect(widgetDecos(state)).toHaveLength(0)
+
+    // Selecting text inside the revealed source keeps it open even when unfocused.
+    state = state.update({ selection: EditorSelection.range(insidePos, insidePos + 5) }).state
+    expect(widgetDecos(state)).toHaveLength(0)
+
+    // Moving cursor outside the block collapses it cleanly back into a rendered widget.
+    state = state.update({ selection: EditorSelection.cursor(docText.length), effects: setEditorFocused.of(true) }).state
+    expect(widgetDecos(state)).toHaveLength(1)
+  })
+
+  it('caches measured widget heights in a bounded map', () => {
+    const html = '<div>height-cache-test</div>'
+    setCachedWidgetHeight(html, 412)
+    expect(getCachedWidgetHeight(html)).toBe(412)
+    setCachedWidgetHeight(html, Number.NaN)
+    expect(getCachedWidgetHeight(html)).toBe(412)
   })
 
   it('renders folio-widget in Agent chat inside an isolated sandbox iframe without allow-same-origin', () => {

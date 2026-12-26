@@ -674,7 +674,7 @@ export function DocumentView({ path, visible = true }: { path: string; visible?:
             docPath={path}
             wideMode={wideMode}
             visible={visible}
-            onOpenAnchor={anchor => openAnchor(anchor)}
+            onOpenAnchor={openAnchor}
           />
         )}
         <div style={{ display: isPreview ? 'none' : 'contents' }} aria-hidden={isPreview || undefined}>
@@ -699,7 +699,7 @@ export function DocumentView({ path, visible = true }: { path: string; visible?:
               // Only the focused group's editor drives the status bar.
               if (activeTab === path && docs.get(path)?.entryId === entry.entryId) app.setCursor(position)
             }}
-            onOpenAnchor={anchor => openAnchor(anchor)}
+            onOpenAnchor={openAnchor}
             onAskAgent={askAgentAboutQuote}
             onRunAiPrompt={prompt => {
               if (workspaceId === null) return

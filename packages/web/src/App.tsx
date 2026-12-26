@@ -121,8 +121,8 @@ function Shell() {
   useEffect(() => {
     if (paletteMode === null || workspaceStamp === null) {
       if (paletteMode === null) {
-        setQuickFiles([])
-        setPaletteQuery('')
+        setQuickFiles(prev => (prev.length === 0 ? prev : []))
+        setPaletteQuery(prev => (prev === '' ? prev : ''))
       }
       return
     }
