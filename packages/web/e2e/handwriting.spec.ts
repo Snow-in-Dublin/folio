@@ -245,6 +245,7 @@ test.describe('folio.handwriting plugin end-to-end regressions', () => {
       'template-save.md': SAME_TEMPLATE_NOTE,
       'long-anchor.md': LONG_ANCHOR_NOTE,
       'dup.md': '# 双引用测试\n\n![手写块](assets/ink-dup.svg)\n\n中间正文\n\n![手写块](assets/ink-dup.svg)\n\n结尾。\n',
+      'short-free.md': '# 自由手写测试\n\n只有两行正文。\n',
       'assets/ink-dup.svg': DUP_SVG,
     },
   })
@@ -1370,6 +1371,122 @@ test.describe('folio.handwriting plugin end-to-end regressions', () => {
     await touchDrag(px, py, py - 260, { radius: 22, fingers: 2 })
     expect(await preview.evaluate(el => el.scrollTop)).toBeGreaterThan(180)
     await expect(page.getByTestId('folio-hw-undo')).toBeDisabled()
+
+    await cdp.detach()
+    expect(problems).toEqual([])
+  })
+
+  test('OneNote-style vertical freeform handwriting extends seamlessly past short body text on pull/scroll and preserves deep ink across exit, reload, and Preview', async ({
+    app: page,
+    server,
+    problems,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 720 })
+    await enableHandwritingPlugin(page)
+
+    await page.getByRole('treeitem', { name: 'short-free.md', exact: true }).click()
+    const scroller = page.locator('.cm-scroller')
+    await expect(scroller).toBeVisible()
+
+    // 1. Before entering handwriting mode, the 2-line note does not scroll past the viewport
+    const naturalDims = await scroller.evaluate(el => ({ sh: el.scrollHeight, ch: el.clientHeight }))
+    expect(naturalDims.sh).toBeLessThanOrEqual(naturalDims.ch + 4)
+
+    // 2. Enable handwriting mode -> immediately expands below the 2-line body so user can pull down seamlessly
+    await page.getByTestId('plugin-action-folio.handwriting-toggle-overlay').click()
+    await expect(page.getByTestId('folio-hw-overlay-canvas-edit')).toHaveAttribute('data-writing', 'true')
+    await expect
+      .poll(() => scroller.evaluate(el => el.scrollHeight - el.clientHeight))
+      .toBeGreaterThan(400)
+
+    // 3. Pull downward repeatedly with realistic finger touch (3 drags) -> canvas keeps extending infinitely past body text!
+    const cdp = await page.context().newCDPSession(page)
+    const box = await scroller.boundingBox()
+    expect(box).not.toBeNull()
+    const cx = Math.round(box!.x + box!.width * 0.5)
+    const startY = Math.round(box!.y + box!.height * 0.78)
+    const endY = Math.round(box!.y + box!.height * 0.14)
+
+    for (let drag = 0; drag < 4; drag++) {
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [{ x: cx, y: startY, radiusX: 22, radiusY: 22, id: 1 }],
+      })
+      for (let step = 1; step <= 8; step++) {
+        const y = Math.round(startY + ((endY - startY) * step) / 8)
+        await cdp.send('Input.dispatchTouchEvent', {
+          type: 'touchMove',
+          touchPoints: [{ x: cx, y, radiusX: 22, radiusY: 22, id: 1 }],
+        })
+      }
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+      await page.waitForTimeout(80)
+    }
+
+    const deepScroll = await scroller.evaluate(el => ({ top: el.scrollTop, sh: el.scrollHeight, ch: el.clientHeight }))
+    expect(deepScroll.top).toBeGreaterThan(1200)
+    // Still has fresh runway below the deep viewport so user can keep pulling even further
+    expect(deepScroll.sh - (deepScroll.top + deepScroll.ch)).toBeGreaterThan(250)
+
+    // 4. Write a freeform stroke deep below the 2-line body text
+    await dispatchPenStroke(
+      page,
+      [
+        { x: box!.x + 180, y: box!.y + 260 },
+        { x: box!.x + 320, y: box!.y + 290 },
+        { x: box!.x + 460, y: box!.y + 265 },
+      ],
+      401,
+    )
+    await expect
+      .poll(async () => {
+        try {
+          return countOverlayStrokes(await server.read('assets/short-free.md.overlay.ink.json'))
+        } catch {
+          return 0
+        }
+      })
+      .toBe(1)
+
+    const savedDoc = JSON.parse(await server.read('assets/short-free.md.overlay.ink.json')) as {
+      groups: Array<{ anchor: { kind: string }; strokes: Array<{ points: Array<{ y: number }> }> }>
+    }
+    expect(savedDoc.groups[0]?.anchor.kind).toBe('page')
+    expect(savedDoc.groups[0]?.strokes[0]?.points[0]?.y).toBeGreaterThan(1200)
+
+    // 5. Exit writing mode -> excess empty tail pages collapse, yet deep freeform ink stays fully scrollable (never clipped!)
+    const heightWhileWriting = await scroller.evaluate(el => el.scrollHeight)
+    await page.getByTestId('plugin-action-folio.handwriting-toggle-overlay').click()
+    await expect(page.getByTestId('folio-hw-overlay-canvas-edit')).toHaveAttribute('data-writing', 'false')
+    await expect
+      .poll(() => scroller.evaluate(el => el.scrollHeight))
+      .toBeLessThan(heightWhileWriting - 200)
+    const heightAfterExit = await scroller.evaluate(el => el.scrollHeight)
+    expect(heightAfterExit).toBeGreaterThan(deepScroll.top + 280)
+
+    // 6. Switch to Preview mode -> deep freeform ink is ALSO scrollable, and enabling writing mode extends Preview too!
+    await page.getByTestId('doc-more-btn').click()
+    await page.getByRole('menuitem', { name: '阅读预览' }).click()
+    const preview = page.getByTestId('markdown-preview')
+    await expect(preview).toBeVisible()
+    await expect
+      .poll(() => preview.evaluate(el => el.scrollHeight))
+      .toBeGreaterThan(deepScroll.top + 280)
+
+    const previewHeightViewOnly = await preview.evaluate(el => el.scrollHeight)
+    await page.getByTestId('plugin-action-folio.handwriting-toggle-overlay').click()
+    await expect(page.getByTestId('folio-hw-overlay-canvas-preview')).toHaveAttribute('data-writing', 'true')
+    await expect
+      .poll(() => preview.evaluate(el => el.scrollHeight))
+      .toBeGreaterThan(previewHeightViewOnly + 300)
+
+    // 7. Reload app -> reopened short note still retains scrollable height for its deep freeform ink
+    await page.reload()
+    await page.getByRole('treeitem', { name: 'short-free.md', exact: true }).click()
+    await expect(preview).toBeVisible()
+    await expect
+      .poll(() => preview.evaluate(el => el.scrollHeight))
+      .toBeGreaterThan(deepScroll.top + 280)
 
     await cdp.detach()
     expect(problems).toEqual([])

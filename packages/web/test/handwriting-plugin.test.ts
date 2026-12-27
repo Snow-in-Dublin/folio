@@ -38,6 +38,7 @@ import {
   resolveNoteRelativePath,
 } from '../../../plugins/folio-handwriting/svg-codec.mjs'
 import { OverlayDocStore } from '../../../plugins/folio-handwriting/overlay-layer.mjs'
+import { computeFreeformExtraBottom, computeMaxInkBottomDocY } from '../../../plugins/folio-handwriting/overlay-anchors.mjs'
 import { InlineDocStore } from '../../../plugins/folio-handwriting/inline-block.mjs'
 
 describe('folio.handwriting ink engine (pressure, palm rejection, eraser, history)', () => {
@@ -759,6 +760,68 @@ describe('folio.handwriting CSS visibility contract and WebPluginHost stability'
     const css = readFileSync(new URL('../../../plugins/folio-handwriting/style.css', import.meta.url), 'utf8')
     expect(css).toMatch(/\.folio-hw-dock-btn\[hidden\]\s*\{[^}]*display:\s*none/)
     expect(css).toMatch(/\.folio-hw-overlay-canvas\[hidden\]\s*\{[^}]*display:\s*none/)
+  })
+
+  it('computes OneNote-style vertical freeform padding idempotently while writing and preserves lowest ink after exiting', () => {
+    const baseArgs = {
+      viewportHeight: 720,
+      docTopOffset: 38,
+      naturalContentBottom: 90,
+      baseBottomPadding: 96,
+      maxInkBottomDocY: 0,
+      desiredScrollTop: 0,
+      currentExtraBottom: 0,
+    }
+
+    // Untouched short note outside writing mode -> zero extra padding
+    expect(computeFreeformExtraBottom({ ...baseArgs, writing: false, visible: true })).toBe(0)
+
+    // Turning on writing mode reserves ~1 viewport of blank canvas immediately, and stays idempotent on re-run
+    const initialExtra = computeFreeformExtraBottom({ ...baseArgs, writing: true, visible: true })
+    expect(initialExtra).toBeGreaterThan(1000)
+    expect(
+      computeFreeformExtraBottom({ ...baseArgs, writing: true, visible: true, currentExtraBottom: initialExtra }),
+    ).toBe(initialExtra)
+
+    // Scrolling/pulling downward continuously extends the canvas in viewport chunks
+    const afterPull = computeFreeformExtraBottom({
+      ...baseArgs,
+      writing: true,
+      visible: true,
+      desiredScrollTop: 900,
+      currentExtraBottom: initialExtra,
+    })
+    expect(afterPull).toBeGreaterThan(initialExtra + 400)
+
+    // Deep page-anchored freeform stroke below a 2-line note
+    const maxBottom = computeMaxInkBottomDocY(
+      [
+        {
+          id: 'g-free',
+          anchor: { kind: 'page' },
+          strokes: [{ id: 's1', tool: 'pen', size: 4, points: [{ x: 40, y: 2400, p: 0.5 }], bbox: [30, 2390, 120, 2460] }],
+        },
+      ],
+      () => null,
+      { left: 100, top: 38, width: 720, height: 90 },
+      { left: 0, top: 0, width: 1200, height: 720 },
+    )
+    expect(maxBottom).toBe(2460)
+
+    // Exiting writing mode collapses empty tail pages while keeping enough height to view the lowest stroke
+    const viewOnlyExtra = computeFreeformExtraBottom({
+      ...baseArgs,
+      writing: false,
+      visible: true,
+      maxInkBottomDocY: maxBottom,
+      currentExtraBottom: afterPull + 1000,
+    })
+    expect(viewOnlyExtra).toBe(Math.ceil(38 + 2460 + 120 - (90 + 96)))
+
+    // Hiding ink restores untouched note height
+    expect(
+      computeFreeformExtraBottom({ ...baseArgs, writing: false, visible: false, maxInkBottomDocY: maxBottom }),
+    ).toBe(0)
   })
 
   it('keeps editorExtensions/editorImageWidgets/editorOverlays references stable across unrelated host emissions and notifies workspace changes', () => {

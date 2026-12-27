@@ -42,6 +42,15 @@
   touch-action: none;
 }
 
+/* OneNote-style seamless vertical freeform handwriting space below body text */
+[data-folio-hw-extend='true'] .cm-content {
+  padding-bottom: calc(96px + var(--folio-hw-extra-bottom, 0px)) !important;
+}
+
+[data-folio-hw-extend='true'][data-testid='markdown-preview'] {
+  padding-bottom: calc(84px + var(--folio-hw-extra-bottom, 0px)) !important;
+}
+
 /* While pen is in proximity or in explicit all-input draw mode, suppress text I-beam cursor & selection on body text.
    Note: during pen proximity `<canvas data-shield="true">` already intercepts pointer hit-testing over body text,
    so avoid a universal `[data-folio-hw-pen-active='true'] *` selector that would trigger full-document style recalc on every stroke. */

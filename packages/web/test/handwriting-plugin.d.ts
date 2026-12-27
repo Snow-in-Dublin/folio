@@ -481,4 +481,21 @@ declare module '*plugins/folio-handwriting/overlay-anchors.mjs' {
     getUnpannedProjection: (group: AnchorGroup) => GroupProjection,
     hostWidth: number,
   ): { hasOverflow: boolean; rightOverflowPx: number; leftOverflowPx: number }
+  export function computeMaxInkBottomDocY(
+    groups: readonly AnchorGroup[],
+    getUnpannedProjection: ((group: AnchorGroup) => GroupProjection | null) | null,
+    contentBox: { left: number; top: number; width: number; height: number },
+    hostRect: { left: number; top: number; width: number; height: number },
+  ): number
+  export function computeFreeformExtraBottom(args: {
+    writing: boolean
+    visible: boolean
+    viewportHeight: number
+    docTopOffset: number
+    naturalContentBottom: number
+    baseBottomPadding: number
+    maxInkBottomDocY: number
+    desiredScrollTop: number
+    currentExtraBottom: number
+  }): number
 }

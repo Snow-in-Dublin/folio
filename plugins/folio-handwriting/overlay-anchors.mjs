@@ -1002,3 +1002,85 @@ export function computeHorizontalOverflow(groups, getUnpannedProjection, hostWid
     leftOverflowPx: minLeft < 8 ? Math.ceil(28 - minLeft) : 0,
   }
 }
+
+/**
+ * Computes the lowest stroke bottom Y coordinate relative to `contentBox.top` (document coordinates)
+ * across all groups (`page`, `legacy-page`, `block`, `margin`), falling back cleanly to `fallbackOrigin`
+ * for virtualized off-screen block groups so freeform ink below body text is never clipped on reopen.
+ */
+export function computeMaxInkBottomDocY(groups, getUnpannedProjection, contentBox, hostRect) {
+  let maxBottom = 0
+  const originContentY = contentBox.top - hostRect.top
+  for (const g of groups) {
+    if (!g || !Array.isArray(g.strokes) || g.strokes.length === 0) continue
+    const proj = getUnpannedProjection ? getUnpannedProjection(g) : null
+    if (proj && proj.visible) {
+      const box = computeProjectedGroupCanvasBBox(g, proj)
+      if (box) {
+        const docBottom = box.bottom - originContentY
+        if (docBottom > maxBottom) maxBottom = docBottom
+      }
+      continue
+    }
+    const baseY = g.anchor?.kind === 'page' || g.anchor?.kind === 'legacy-page'
+      ? 0
+      : (g.fallbackOrigin?.y ?? g.referenceBounds?.y ?? 0)
+    const scaleY = g.anchor?.kind === 'legacy-page'
+      ? clamp(contentBox.width / Math.max(200, Number(g.anchor.refWidth) || 720), 0.35, 3)
+      : 1
+    for (const s of g.strokes) {
+      const b = s.bbox ?? computeStrokeBBox(s.points, s.size)
+      const docBottom = baseY + b[3] * scaleY
+      if (docBottom > maxBottom) maxBottom = docBottom
+    }
+  }
+  return maxBottom > 0 ? Math.ceil(maxBottom) : 0
+}
+
+/**
+ * Computes the extra bottom padding (in px) needed for OneNote-style infinite vertical freeform handwriting.
+ *
+ * - While writing (`writing === true`): always preserves at least ~1 viewport of blank scrollable canvas
+ *   below the natural note body, the lowest stroke, and the current scroll bottom (growing smoothly in
+ *   viewport chunks as the user pulls/scrolls/writes downward, never shrinking mid-session).
+ * - When not writing but ink is visible (`visible === true`): keeps just enough scrollable height to display
+ *   strokes drawn below the body text plus a comfortable margin (collapsing excess empty tail pages).
+ * - When neither writing nor visible: returns 0 (restores untouched note height).
+ */
+export function computeFreeformExtraBottom({
+  writing,
+  visible,
+  viewportHeight,
+  docTopOffset,
+  naturalContentBottom,
+  baseBottomPadding,
+  maxInkBottomDocY,
+  desiredScrollTop,
+  currentExtraBottom,
+}) {
+  if (!writing && !visible) return 0
+  const vh = Math.max(240, Math.round(viewportHeight || 0))
+  const naturalTotal = Math.max(0, naturalContentBottom + baseBottomPadding)
+  const inkBottomPad = 120
+  const inkTotal = maxInkBottomDocY > 0 ? docTopOffset + maxInkBottomDocY + inkBottomPad : 0
+
+  if (!writing) {
+    if (inkTotal <= Math.max(vh, naturalTotal)) return 0
+    return Math.ceil(inkTotal - naturalTotal)
+  }
+
+  const baseFloor = Math.max(vh, naturalTotal, inkTotal)
+  const scrollBottom = Math.max(0, desiredScrollTop) + vh
+  const currentTotal = Math.max(vh, naturalTotal + Math.max(0, currentExtraBottom))
+
+  const minBelowScroll = Math.round(vh * 0.55)
+  const expandChunk = Math.round(vh * 0.9)
+  let targetTotal = Math.max(currentTotal, baseFloor + expandChunk)
+  if (scrollBottom + minBelowScroll > targetTotal) {
+    targetTotal = scrollBottom + expandChunk
+  }
+  if (inkTotal > 0 && inkTotal + Math.round(vh * 0.5) > targetTotal) {
+    targetTotal = inkTotal + expandChunk
+  }
+  return Math.max(0, Math.ceil(targetTotal - naturalTotal))
+}
