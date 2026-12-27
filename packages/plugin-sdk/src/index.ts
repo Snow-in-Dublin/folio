@@ -1,7 +1,7 @@
 import { z } from 'zod'
 
 export const PLUGIN_SCHEMA_VERSION = 1
-export const FOLIO_HOST_VERSION = '0.1.0'
+export const FOLIO_HOST_VERSION = '0.1.1'
 
 export const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/
 

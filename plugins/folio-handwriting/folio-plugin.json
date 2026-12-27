@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "folio.handwriting",
   "name": "笔记手写 (Handwriting)",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "为 Markdown 笔记增加压感手写能力：支持标准 SVG 内嵌手写块与整页覆盖手写层，支持手写笔压感、倾斜、防误触及右侧悬浮工具条。",
   "author": "Folio",
   "kind": "code",

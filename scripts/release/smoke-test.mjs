@@ -21,7 +21,7 @@ const args = process.argv.slice(2)
 const requireZip = args.includes('--require-zip') || process.env.CI === 'true' || process.env.FOLIO_RELEASE_REQUIRE_ZIP === '1'
 
 const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'))
-const version = typeof pkg.version === 'string' && pkg.version !== '' && pkg.version !== '0.0.0' ? pkg.version : '0.1.0'
+const version = typeof pkg.version === 'string' && pkg.version !== '' && pkg.version !== '0.0.0' ? pkg.version : '0.1.1'
 const archiveBase = `folio-${version}`
 
 const tgzPath = path.join(releaseDir, `${archiveBase}.tar.gz`)

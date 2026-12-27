@@ -58,9 +58,9 @@ pnpm release      # Package distributable archives into release/
 - [User guide](docs/user-guide.md)
 - [Architecture](docs/architecture.md)
 - [Plugin development](docs/plugin-development.md)
+- [Changelog](CHANGELOG.md)
 - [Roadmap](ROADMAP.md)
 - [Contributing](CONTRIBUTING.md)
-- [Security policy](SECURITY.md)
 - [Third-party notices](THIRD_PARTY_NOTICES.md)
 
 ## License

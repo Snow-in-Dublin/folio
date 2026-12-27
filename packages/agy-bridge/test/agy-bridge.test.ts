@@ -156,7 +156,7 @@ describe('agy-bridge', () => {
     expect(res.info).toEqual({
       name: 'folio-agy-bridge',
       title: 'Folio Antigravity Bridge',
-      version: '0.1.0',
+      version: '0.1.1',
     })
     expect(res.authMethods).toBeUndefined()
     expect(res.capabilities?._meta?.folioBridge).toEqual({

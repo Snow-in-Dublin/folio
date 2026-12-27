@@ -21,7 +21,7 @@ const releaseDir = path.join(root, 'release')
 const stage = path.join(releaseDir, 'folio')
 
 const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'))
-const version = typeof pkg.version === 'string' && pkg.version !== '' && pkg.version !== '0.0.0' ? pkg.version : '0.1.0'
+const version = typeof pkg.version === 'string' && pkg.version !== '' && pkg.version !== '0.0.0' ? pkg.version : '0.1.1'
 
 const archiveBase = `folio-${version}`
 

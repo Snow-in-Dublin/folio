@@ -62,7 +62,7 @@ export const DEFAULT_AGY_ARGS = ['acp', '--process-per-session', '--disable-tele
 const BRIDGE_INFO = {
   name: 'folio-agy-bridge',
   title: 'Folio Antigravity Bridge',
-  version: '0.1.0',
+  version: '0.1.1',
 } as const
 
 const KNOWN_PERMISSION_KINDS = new Set(['allow_once', 'allow_always', 'reject_once', 'reject_always'])

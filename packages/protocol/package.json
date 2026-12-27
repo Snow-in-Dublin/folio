@@ -1,6 +1,6 @@
 {
   "name": "@folio/protocol",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Folio AI and gateway protocol schemas, capability negotiation, and reader-context contracts",
   "type": "module",

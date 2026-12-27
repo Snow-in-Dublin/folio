@@ -1,6 +1,6 @@
 {
   "name": "@folio/shared",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Folio shared domain helpers: anchors, presets, subtitles, markdown links, and .folio/ paths",
   "type": "module",

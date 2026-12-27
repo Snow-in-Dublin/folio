@@ -252,7 +252,7 @@ export class IsolatedAcpV2LearningRunner implements LearningSessionRunner {
         },
       })
 
-      await client.initialize(this.#options.clientInfo ?? { name: 'folio-learning', version: '0.1.0' }, { allowDowngrade: false })
+      await client.initialize(this.#options.clientInfo ?? { name: 'folio-learning', version: '0.1.1' }, { allowDowngrade: false })
 
       const created = await client.newSession({
         cwd: tempDir,

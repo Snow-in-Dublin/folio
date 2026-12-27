@@ -58,9 +58,9 @@ pnpm release      # 打包跨平台分发产物到 release/
 - [使用指南](docs/user-guide.zh-CN.md)
 - [架构说明](docs/architecture.zh-CN.md)
 - [插件开发](docs/plugin-development.zh-CN.md)
+- [更新日志](CHANGELOG.zh-CN.md)
 - [路线图](ROADMAP.zh-CN.md)
 - [贡献指南（English）](CONTRIBUTING.md)
-- [安全策略（English）](SECURITY.md)
 - [第三方开源声明（English）](THIRD_PARTY_NOTICES.md)
 
 ## 开源协议

@@ -1,6 +1,6 @@
 {
   "name": "@folio/agy-bridge",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Standalone ACP v2 (upstream) to official agy acp ACP v1 (downstream) stdio bridge",
   "type": "module",

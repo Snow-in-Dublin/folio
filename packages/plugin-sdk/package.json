@@ -1,6 +1,6 @@
 {
   "name": "@folio/plugin-sdk",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Folio plugin SDK: manifest schema, permission capabilities, and server/web plugin contracts",
   "type": "module",
