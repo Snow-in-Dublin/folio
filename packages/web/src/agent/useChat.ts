@@ -8,6 +8,7 @@ import { selectionInside } from '../editor/cache.ts'
 import { basename, fileKind } from '../lib/files.ts'
 import { readJson, writeJson } from '../lib/storage.ts'
 import type { MediaState } from '../state/media.ts'
+import type { UserImage } from './reducer.ts'
 import { EFFORT_CONFIG_ID, MODEL_CONFIG_ID, effortSelect, modelSelect, presetSelect } from './config.ts'
 
 export { finishedWrite } from './store.ts'
@@ -128,7 +129,7 @@ export interface SendOptions {
   timeNodes?: readonly ChatTimeNode[]
   scopedPaths?: readonly string[]
   readerContextOverride?: ReaderContext | null
-  regenerate?: boolean
+  images?: readonly UserImage[]
 }
 
 export function useChat(options: { deferAutoCreate?: boolean } = {}) {
@@ -159,7 +160,7 @@ export function useChat(options: { deferAutoCreate?: boolean } = {}) {
     options.timeNodes,
     {
       ...(options.scopedPaths === undefined ? {} : { scopedPaths: options.scopedPaths }),
-      ...(options.regenerate === undefined ? {} : { regenerate: options.regenerate }),
+      ...(options.images === undefined ? {} : { images: options.images }),
     },
   )
   const setPreset = async (value: string) => {

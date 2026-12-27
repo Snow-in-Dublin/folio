@@ -1,6 +1,6 @@
 import { Icon } from '../ui/Icon.tsx'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { FormEvent, KeyboardEvent, RefObject } from 'react'
+import type { ClipboardEvent, DragEvent, FormEvent, KeyboardEvent, RefObject } from 'react'
 import type { FileCandidate, MentionSpan } from '@folio/protocol'
 import { formatTimestamp } from '@folio/shared'
 import type { ChatTimeNode } from '../state/appStore.ts'
@@ -8,6 +8,20 @@ import { basename, dirname } from '../lib/files.ts'
 import { t } from '../i18n/index.ts'
 import { isImeComposing } from '../lib/keyboard.ts'
 import { AgentPopover } from './AgentPopover.tsx'
+import {
+  IMAGE_FILE_ACCEPT,
+  MAX_IMAGES_PER_MESSAGE,
+  MAX_IMAGE_BYTES,
+  MAX_IMAGE_MB,
+  MAX_TOTAL_IMAGE_BYTES,
+  MAX_TOTAL_IMAGE_MB,
+  extractClipboardImageFiles,
+  hasDraggedFiles,
+  imageDataUrl,
+  readImageFile,
+  resolveImageFileMimeType,
+} from './imageAttachments.ts'
+import type { PendingImage, UserImage } from './imageAttachments.ts'
 import { detectMentionTrigger, detectSlashTrigger, insertMention, reconcileMentions } from './mentions.ts'
 import type { MentionTrigger } from './mentions.ts'
 import styles from './Composer.module.css'
@@ -54,7 +68,15 @@ export interface ComposerProps {
   currentVideoClock?: string
   onPinCurrentTime?(): void
   slashCommands?: readonly SlashCommandItem[]
-  onSend(text: string, accepted: () => void, mentions?: readonly MentionSpan[]): void | boolean | Promise<boolean>
+  imageSupported?: boolean
+  imageUnsupportedReason?: string
+  onImageError?(message: string): void
+  onSend(
+    text: string,
+    accepted: () => void,
+    mentions?: readonly MentionSpan[],
+    images?: readonly UserImage[],
+  ): void | boolean | Promise<boolean>
   onCancel(): void
   draftKey?: string
   initialDraft?: string
@@ -64,6 +86,13 @@ export interface ComposerProps {
 }
 
 const MAX_HEIGHT = 152
+
+interface InFlightImageBatch {
+  readonly id: number
+  readonly count: number
+  readonly bytes: number
+  readonly done: Promise<{ failed: boolean }>
+}
 
 export function Composer({
   ready,
@@ -84,6 +113,9 @@ export function Composer({
   currentVideoClock,
   onPinCurrentTime,
   slashCommands = [],
+  imageSupported = true,
+  imageUnsupportedReason,
+  onImageError,
   onSend,
   onCancel,
   draftKey,
@@ -93,6 +125,9 @@ export function Composer({
   boundaryRef,
 }: ComposerProps) {
   const [text, setText] = useState(initialDraft ?? '')
+  const [images, setImages] = useState<PendingImage[]>([])
+  const [readingImages, setReadingImages] = useState(0)
+  const [dragging, setDragging] = useState(false)
   const [mentions, setMentions] = useState<MentionSpan[]>([])
   const [mentionTrigger, setMentionTrigger] = useState<MentionTrigger | null>(null)
   const [mentionItems, setMentionItems] = useState<readonly FileCandidate[]>([])
@@ -108,11 +143,39 @@ export function Composer({
   const modelBtnRef = useRef<HTMLButtonElement>(null)
   const presetBtnRef = useRef<HTMLButtonElement>(null)
   const area = useRef<HTMLTextAreaElement>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
   const mentionSeqRef = useRef(0)
   const prevDraftKeyRef = useRef(draftKey)
+  const textRef = useRef(text)
+  textRef.current = text
+  const mentionsRef = useRef(mentions)
+  mentionsRef.current = mentions
+  const readyRef = useRef(ready)
+  readyRef.current = ready
+  const runningRef = useRef(running)
+  runningRef.current = running
+  const onSendRef = useRef(onSend)
+  onSendRef.current = onSend
+  const onDraftChangeRef = useRef(onDraftChange)
+  onDraftChangeRef.current = onDraftChange
+  const imagesRef = useRef<PendingImage[]>(images)
+  const inFlightBatchesRef = useRef<InFlightImageBatch[]>([])
+  const batchSeqRef = useRef(0)
+  const dragDepthRef = useRef(0)
   const generation = useRef(0)
   const busy = useRef(false)
   const effectiveBoundary = boundaryRef ?? formRef
+
+  const updateImages = (updater: (prev: PendingImage[]) => PendingImage[]): PendingImage[] => {
+    const next = updater(imagesRef.current)
+    imagesRef.current = next
+    setImages(next)
+    return next
+  }
+
+  const syncReadingCount = (): void => {
+    setReadingImages(inFlightBatchesRef.current.reduce((sum, batch) => sum + batch.count, 0))
+  }
 
   const filteredSlash = useMemo(() => {
     if (slashTrigger === null) return []
@@ -128,12 +191,149 @@ export function Composer({
   useEffect(() => {
     if (draftKey !== undefined && draftKey !== prevDraftKeyRef.current) {
       prevDraftKeyRef.current = draftKey
-      setText(initialDraft ?? '')
+      const nextDraft = initialDraft ?? ''
+      textRef.current = nextDraft
+      setText(nextDraft)
+      imagesRef.current = []
+      setImages([])
+      inFlightBatchesRef.current = []
+      setReadingImages(0)
+      setDragging(false)
+      dragDepthRef.current = 0
+      mentionsRef.current = []
       setMentions([])
       setMentionTrigger(null)
       setMentionItems([])
     }
   }, [draftKey, initialDraft])
+
+  const unsupportedMessage = imageUnsupportedReason ?? t('agent.composer.imageUnsupported')
+
+  const attachFiles = (rawFiles: readonly File[]): void => {
+    if (rawFiles.length === 0) return
+    if (!imageSupported) {
+      onImageError?.(unsupportedMessage)
+      return
+    }
+    if (!ready && !canDraft) return
+
+    const accepted: File[] = []
+    let nextCount =
+      imagesRef.current.length +
+      inFlightBatchesRef.current.reduce((sum, batch) => sum + batch.count, 0)
+    let nextBytes =
+      imagesRef.current.reduce((sum, item) => sum + item.sizeBytes, 0) +
+      inFlightBatchesRef.current.reduce((sum, batch) => sum + batch.bytes, 0)
+    let firstError: string | null = null
+    const recordError = (msg: string): void => {
+      if (firstError === null) firstError = msg
+    }
+
+    for (const file of rawFiles) {
+      if (resolveImageFileMimeType(file) === null) {
+        recordError(t('agent.composer.imageTypeUnsupported'))
+        continue
+      }
+      if (nextCount >= MAX_IMAGES_PER_MESSAGE) {
+        recordError(t('agent.composer.imageLimitReached', { max: MAX_IMAGES_PER_MESSAGE }))
+        continue
+      }
+      if (file.size > MAX_IMAGE_BYTES || nextBytes + file.size > MAX_TOTAL_IMAGE_BYTES) {
+        recordError(t('agent.composer.imageTooLarge', { maxMb: MAX_IMAGE_MB, totalMb: MAX_TOTAL_IMAGE_MB }))
+        continue
+      }
+      accepted.push(file)
+      nextCount += 1
+      nextBytes += file.size
+    }
+
+    if (firstError !== null) onImageError?.(firstError)
+    if (accepted.length === 0) return
+
+    const targetDraftKey = prevDraftKeyRef.current
+    const batchId = ++batchSeqRef.current
+    const batchBytes = accepted.reduce((sum, file) => sum + file.size, 0)
+    generation.current++
+    const done = Promise.allSettled(accepted.map(readImageFile)).then(results => {
+      inFlightBatchesRef.current = inFlightBatchesRef.current.filter(entry => entry.id !== batchId)
+      if (prevDraftKeyRef.current !== targetDraftKey) return { failed: false }
+      syncReadingCount()
+      const loaded: PendingImage[] = []
+      let failed = false
+      for (const result of results) {
+        if (result.status === 'fulfilled') loaded.push(result.value)
+        else failed = true
+      }
+      if (failed) onImageError?.(t('agent.composer.imageReadFailed'))
+      if (loaded.length > 0) {
+        generation.current++
+        updateImages(prev => {
+          const merged = [...prev]
+          let totalBytes = prev.reduce((sum, item) => sum + item.sizeBytes, 0)
+          for (const img of loaded) {
+            if (merged.length >= MAX_IMAGES_PER_MESSAGE) break
+            if (totalBytes + img.sizeBytes > MAX_TOTAL_IMAGE_BYTES) break
+            merged.push(img)
+            totalBytes += img.sizeBytes
+          }
+          return merged
+        })
+      }
+      return { failed }
+    })
+    inFlightBatchesRef.current = [
+      ...inFlightBatchesRef.current,
+      { id: batchId, count: accepted.length, bytes: batchBytes, done },
+    ]
+    syncReadingCount()
+  }
+
+  const removeImage = (id: string): void => {
+    generation.current++
+    updateImages(prev => prev.filter(item => item.id !== id))
+  }
+
+  const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>): void => {
+    const pastedImages = extractClipboardImageFiles(event.clipboardData)
+    if (pastedImages.length === 0) return
+    if (event.clipboardData.getData('text/plain') === '') {
+      event.preventDefault()
+    }
+    attachFiles(pastedImages)
+  }
+
+  const onDragEnter = (event: DragEvent<HTMLDivElement>): void => {
+    if (!hasDraggedFiles(event.dataTransfer)) return
+    event.preventDefault()
+    dragDepthRef.current += 1
+    setDragging(true)
+  }
+
+  const onDragOver = (event: DragEvent<HTMLDivElement>): void => {
+    if (!hasDraggedFiles(event.dataTransfer)) return
+    event.preventDefault()
+    event.dataTransfer.dropEffect = imageSupported && (ready || canDraft) ? 'copy' : 'none'
+  }
+
+  const onDragLeave = (event: DragEvent<HTMLDivElement>): void => {
+    if (!dragging) return
+    event.preventDefault()
+    dragDepthRef.current -= 1
+    if (dragDepthRef.current <= 0) {
+      dragDepthRef.current = 0
+      setDragging(false)
+    }
+  }
+
+  const onDrop = (event: DragEvent<HTMLDivElement>): void => {
+    if (!hasDraggedFiles(event.dataTransfer)) return
+    event.preventDefault()
+    dragDepthRef.current = 0
+    setDragging(false)
+    const dropped = Array.from(event.dataTransfer.files)
+    if (dropped.length === 0) return
+    attachFiles(dropped)
+  }
 
   const closeMentions = () => {
     mentionSeqRef.current += 1
@@ -152,6 +352,7 @@ export function Composer({
     if (slashTrigger === null) return
     const nextText = `${text.slice(0, slashTrigger.from)}${text.slice(slashTrigger.to)}`.trimStart()
     generation.current++
+    textRef.current = nextText
     setText(nextText)
     onDraftChange?.(nextText)
     closeSlash()
@@ -199,6 +400,8 @@ export function Composer({
     if (mentionTrigger === null) return
     const next = insertMention(text, mentions, mentionTrigger, candidate)
     generation.current++
+    textRef.current = next.text
+    mentionsRef.current = next.mentions
     setText(next.text)
     setMentions(next.mentions)
     onDraftChange?.(next.text)
@@ -230,40 +433,69 @@ export function Composer({
   }
 
   const submit = (): void => {
-    if (!ready || busy.current || running || text.trim() === '') return
+    if (
+      !readyRef.current
+      || busy.current
+      || runningRef.current
+      || (textRef.current.trim() === '' && imagesRef.current.length === 0 && inFlightBatchesRef.current.length === 0)
+    ) {
+      return
+    }
     busy.current = true
     setSaving(true)
-    const sent = text
-    const sentMentions = mentions
-    const version = generation.current
-    let cleared = false
-    void Promise.resolve(
-      onSend(
-        sent,
-        () => {
-          setSaving(false)
-          if (version !== generation.current) return
-          cleared = true
-          setText('')
-          setMentions([])
-          closeMentions()
-          closeSlash()
-          onDraftChange?.('')
-        },
-        sentMentions,
-      ),
-    )
-      .then(ok => {
-        if (ok === false && cleared && version === generation.current) {
-          setText(sent)
-          setMentions(sentMentions)
-          onDraftChange?.(sent)
+    const targetDraftKey = prevDraftKeyRef.current
+    void (async () => {
+      try {
+        let readFailed = false
+        while (inFlightBatchesRef.current.length > 0) {
+          const snapshot = [...inFlightBatchesRef.current]
+          const outcomes = await Promise.all(snapshot.map(batch => batch.done))
+          if (outcomes.some(outcome => outcome.failed)) readFailed = true
+          if (prevDraftKeyRef.current !== targetDraftKey) return
         }
-      })
-      .finally(() => {
+        if (readFailed) return
+        if (!readyRef.current || runningRef.current || prevDraftKeyRef.current !== targetDraftKey) return
+
+        const sent = textRef.current
+        const sentMentions = mentionsRef.current
+        const sentPendingImages = [...imagesRef.current]
+        if (sent.trim() === '' && sentPendingImages.length === 0) return
+        const sentImages: UserImage[] = sentPendingImages.map(({ data, mimeType, name }) => ({ data, mimeType, name }))
+        const version = generation.current
+        let cleared = false
+        const ok = await Promise.resolve(
+          onSendRef.current(
+            sent,
+            () => {
+              setSaving(false)
+              if (version !== generation.current) return
+              cleared = true
+              textRef.current = ''
+              setText('')
+              updateImages(() => [])
+              mentionsRef.current = []
+              setMentions([])
+              closeMentions()
+              closeSlash()
+              onDraftChangeRef.current?.('')
+            },
+            sentMentions,
+            sentImages.length > 0 ? sentImages : undefined,
+          ),
+        )
+        if (ok === false && cleared && version === generation.current) {
+          textRef.current = sent
+          setText(sent)
+          updateImages(() => sentPendingImages)
+          mentionsRef.current = sentMentions
+          setMentions(sentMentions)
+          onDraftChangeRef.current?.(sent)
+        }
+      } finally {
         busy.current = false
         setSaving(false)
-      })
+      }
+    })()
   }
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
@@ -432,7 +664,34 @@ export function Composer({
         </div>
       )}
 
-      <div className={styles['box']}>
+      <div
+        className={styles['box']}
+        data-dragging={dragging || undefined}
+        onDragEnter={onDragEnter}
+        onDragOver={onDragOver}
+        onDragLeave={onDragLeave}
+        onDrop={onDrop}
+      >
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept={IMAGE_FILE_ACCEPT}
+          multiple
+          tabIndex={-1}
+          className={styles['fileInput']}
+          data-testid="composer-image-input"
+          onChange={event => {
+            const picked = event.currentTarget.files ? Array.from(event.currentTarget.files) : []
+            event.currentTarget.value = ''
+            attachFiles(picked)
+          }}
+        />
+        {dragging && (
+          <div className={styles['dropHint']} data-unsupported={!imageSupported || undefined}>
+            <Icon name="image" size="xs" />
+            <span>{imageSupported ? t('agent.composer.imageDropHint') : unsupportedMessage}</span>
+          </div>
+        )}
         {(canAttach || timeNodes.length > 0) && (
           <div className={styles['contextRow']}>
             {timeNodes.map(node => {
@@ -507,6 +766,30 @@ export function Composer({
           </div>
         )}
 
+        {images.length > 0 && (
+          <div className={styles['imageStrip']} role="list" aria-label={t('agent.composer.imageListLabel')} data-testid="composer-image-list">
+            {images.map(img => {
+              const src = imageDataUrl(img)
+              if (src === null) return null
+              return (
+                <div key={img.id} className={styles['imageItem']} role="listitem" data-testid="composer-image-thumb">
+                  <img src={src} alt={img.name} className={styles['imageThumb']} />
+                  <button
+                    type="button"
+                    className={styles['imageRemove']}
+                    aria-label={t('agent.composer.removeImage', { name: img.name })}
+                    title={t('agent.composer.removeImage', { name: img.name })}
+                    disabled={saving}
+                    onClick={() => removeImage(img.id)}
+                  >
+                    <Icon name="close" size="xs" />
+                  </button>
+                </div>
+              )
+            })}
+          </div>
+        )}
+
         <textarea
           ref={area}
           className={styles['input']}
@@ -515,11 +798,15 @@ export function Composer({
           disabled={!ready && !canDraft}
           placeholder={t('agent.composer.placeholder')}
           aria-label={t('agent.composer.label')}
+          onPaste={onPaste}
           onChange={event => {
             const nextText = event.target.value
             const caret = event.target.selectionStart ?? nextText.length
             generation.current++
-            setMentions(prev => reconcileMentions(text, nextText, prev))
+            const nextMentions = reconcileMentions(textRef.current, nextText, mentionsRef.current)
+            mentionsRef.current = nextMentions
+            textRef.current = nextText
+            setMentions(nextMentions)
             setText(nextText)
             onDraftChange?.(nextText)
             if (!(event.nativeEvent as InputEvent).isComposing) {
@@ -549,6 +836,17 @@ export function Composer({
 
         <div className={styles['toolbar']}>
           <div className={styles['leftTools']}>
+            <button
+              type="button"
+              className={styles['toolBtn']}
+              data-testid="composer-image-btn"
+              aria-label={imageSupported ? t('agent.composer.addImage') : unsupportedMessage}
+              title={imageSupported ? t('agent.composer.addImage') : unsupportedMessage}
+              disabled={!imageSupported || (!ready && !canDraft) || saving}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <Icon name="image" size="xs" />
+            </button>
             {(model !== undefined || effort !== undefined) && (
               <button
                 ref={modelBtnRef}
@@ -607,7 +905,7 @@ export function Composer({
                 className={styles['send']}
                 aria-label={t('agent.send')}
                 title={t('agent.send')}
-                disabled={!ready || saving || text.trim() === ''}
+                disabled={!ready || saving || (text.trim() === '' && images.length === 0 && readingImages === 0)}
               >
                 <Icon name="arrow-up" size="xs" />
               </button>

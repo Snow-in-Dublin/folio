@@ -115,6 +115,80 @@
   box-shadow: 0 4px 18px var(--media-outline), 0 0 0 1.5px var(--accent-default);
 }
 
+.box[data-dragging='true'] {
+  box-shadow: var(--shadow-composer-focus);
+}
+
+.fileInput {
+  display: none;
+}
+
+.dropHint {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-1-5);
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  color: var(--accent-link);
+  font-size: var(--fs-label);
+  font-weight: var(--fw-medium);
+}
+
+.dropHint[data-unsupported='true'] {
+  background: var(--surface-attention);
+  color: var(--status-warning);
+}
+
+.imageStrip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1-5);
+  padding-top: 2px;
+}
+
+.imageItem {
+  position: relative;
+  width: 56px;
+  height: 56px;
+  flex: none;
+}
+
+.imageThumb {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  box-shadow: 0 0 0 1px var(--border-subtle);
+}
+
+.imageRemove {
+  position: absolute;
+  top: calc(var(--space-1) * -1);
+  right: calc(var(--space-1) * -1);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: var(--radius-pill);
+  background: var(--text-primary);
+  color: var(--bg-app);
+  box-shadow: var(--shadow-xs);
+}
+
+.imageRemove:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.imageRemove:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 .contextRow {
   display: flex;
   align-items: center;
@@ -253,6 +327,29 @@
   gap: var(--space-1);
   min-width: 0;
   flex: 1;
+}
+
+.toolBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
+.toolBtn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.toolBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .selPill {

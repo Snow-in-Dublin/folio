@@ -930,6 +930,18 @@ export const zhCN = {
   'agent.composer.timePoint': '{clock}',
   'agent.composer.saving': '保存中…',
   'agent.composer.stopping': '正在停止…',
+  'agent.composer.addImage': '添加图片',
+  'agent.composer.imageUnsupported': '当前 AI 后端不支持图片输入',
+  'agent.composer.imageListLabel': '待发送图片',
+  'agent.composer.removeImage': '移除图片 {name}',
+  'agent.composer.imageDropHint': '松开鼠标以添加图片',
+  'agent.composer.imageTypeUnsupported': '仅支持 PNG、JPEG、WebP、GIF 格式图片',
+  'agent.composer.imageTooLarge': '图片过大，单张不超过 {maxMb} MB 且总大小不超过 {totalMb} MB',
+  'agent.composer.imageLimitReached': '单条消息最多添加 {max} 张图片',
+  'agent.composer.imageReadFailed': '读取图片失败，请重试',
+  'agent.image.preview': '查看大图',
+  'agent.image.lightboxLabel': '图片预览',
+  'agent.image.closePreview': '关闭图片预览',
 
   // Markdown preview
   'preview.copied': '已复制',

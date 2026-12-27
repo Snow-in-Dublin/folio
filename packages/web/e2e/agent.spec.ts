@@ -301,3 +301,227 @@ test('streaming does not poll backend info', async ({ app: page }) => {
   await expect(agent.locator('button[data-anchor-kind="time"]')).toBeVisible()
   expect(await page.locator('body').getAttribute('data-extra-info')).toBeNull()
 })
+
+const TINY_PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII='
+
+test.describe('agent image input', () => {
+  test('supports file pick, paste, drag-and-drop, image-only send, lightbox zoom, and reload replay', async ({ app: page, problems }) => {
+    const agent = page.getByRole('complementary', { name: 'Agent' })
+    const composer = agent.getByRole('textbox', { name: '给 Agent 的消息' })
+    await expect(composer).toBeEnabled()
+
+    const imageBtn = agent.getByTestId('composer-image-btn')
+    await expect(imageBtn).toBeVisible()
+    await expect(imageBtn).toBeEnabled()
+
+    // 1. Attach first image via file input
+    await agent.getByTestId('composer-image-input').setInputFiles({
+      name: 'diagram.png',
+      mimeType: 'image/png',
+      buffer: Buffer.from(TINY_PNG_BASE64, 'base64'),
+    })
+    await expect(agent.getByTestId('composer-image-thumb')).toHaveCount(1)
+
+    // 2. Attach second image via clipboard paste
+    await composer.evaluate((el, b64) => {
+      const bin = atob(b64)
+      const bytes = new Uint8Array(bin.length)
+      for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i)
+      const file = new File([bytes], 'pasted.png', { type: 'image/png' })
+      const dt = new DataTransfer()
+      dt.items.add(file)
+      const event = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })
+      el.dispatchEvent(event)
+    }, TINY_PNG_BASE64)
+    await expect(agent.getByTestId('composer-image-thumb')).toHaveCount(2)
+
+    // Remove the pasted thumbnail before sending
+    await agent.getByRole('button', { name: '移除图片 pasted.png' }).click()
+    await expect(agent.getByTestId('composer-image-thumb')).toHaveCount(1)
+
+    // 3. Send image + text
+    await composer.fill('请看这张图')
+    await agent.getByRole('button', { name: '发送' }).click()
+    await expect(agent.getByTestId('composer-image-thumb')).toHaveCount(0)
+    await expect(agent.getByRole('log')).toContainText('请看这张图')
+    await expect(agent.getByRole('log')).toContainText('Received 1 image(s): image/png.')
+    await expect(agent.getByTestId('user-message-image')).toHaveCount(1)
+
+    // 4. Open lightbox preview and close with Escape, then close with button
+    await agent.getByTestId('user-message-image').first().click()
+    const lightbox = page.getByTestId('image-lightbox')
+    await expect(lightbox).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(lightbox).toHaveCount(0)
+
+    await agent.getByTestId('user-message-image').first().click()
+    await expect(lightbox).toBeVisible()
+    await page.getByTestId('image-lightbox-close').click()
+    await expect(lightbox).toHaveCount(0)
+
+    // 5. Drag-and-drop image and send image-only (no text)
+    const composerBox = agent.locator('form').locator('> div').first()
+    await composerBox.evaluate((el, b64) => {
+      const bin = atob(b64)
+      const bytes = new Uint8Array(bin.length)
+      for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i)
+      const file = new File([bytes], 'dropped.png', { type: 'image/png' })
+      const dt = new DataTransfer()
+      dt.items.add(file)
+      el.dispatchEvent(new DragEvent('dragenter', { dataTransfer: dt, bubbles: true, cancelable: true }))
+      el.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }))
+    }, TINY_PNG_BASE64)
+    await expect(agent.getByTestId('composer-image-thumb')).toHaveCount(1)
+    const sendBtn = agent.getByRole('button', { name: '发送' })
+    await expect(sendBtn).toBeEnabled()
+    await sendBtn.click()
+    await expect(agent.getByTestId('user-message-image')).toHaveCount(2)
+    await expect(agent.getByRole('log').getByText('Received 1 image(s): image/png.')).toHaveCount(2)
+
+    // 6. Verify sent images replay after reload
+    await page.reload()
+    const reloadedAgent = page.getByRole('complementary', { name: 'Agent' })
+    await expect(reloadedAgent.getByRole('textbox', { name: '给 Agent 的消息' })).toBeEnabled()
+    await expect(reloadedAgent.getByTestId('user-message-image')).toHaveCount(2)
+    expect(problems).toEqual([])
+  })
+
+  test('waits for in-flight image reads before sending and preserves draft on read failure', async ({ app: page, problems }) => {
+    const agent = page.getByRole('complementary', { name: 'Agent' })
+    const composer = agent.getByRole('textbox', { name: '给 Agent 的消息' })
+    const log = agent.getByRole('log')
+    await expect(composer).toBeEnabled()
+
+    // Install a controllable FileReader queue in the page so we can deterministically trigger Enter/click mid-read.
+    await page.evaluate(() => {
+      const NativeFileReader = window.FileReader
+      const pending: Array<{ finish(): void; fail(): void }> = []
+      class ControlledFileReader extends NativeFileReader {
+        override readAsDataURL(blob: Blob): void {
+          pending.push({
+            finish: () => super.readAsDataURL(blob),
+            fail: () => {
+              this.onerror?.(new ProgressEvent('error') as ProgressEvent<FileReader>)
+            },
+          })
+        }
+      }
+      ;(window as unknown as { __pendingReads: typeof pending }).__pendingReads = pending
+      window.FileReader = ControlledFileReader as unknown as typeof FileReader
+    })
+
+    // 1. Type text, paste image, and immediately press Enter while FileReader is still pending
+    await composer.fill('fast paste question')
+    await composer.evaluate((el, b64) => {
+      const bin = atob(b64)
+      const bytes = new Uint8Array(bin.length)
+      for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i)
+      const dt = new DataTransfer()
+      dt.items.add(new File([bytes], 'fast.png', { type: 'image/png' }))
+      el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }))
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    }, TINY_PNG_BASE64)
+
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __pendingReads: unknown[] }).__pendingReads.length)).toBe(1)
+    await expect(log.getByText('fast paste question')).toHaveCount(0)
+
+    // Release the pending FileReader -> Turn 1 must carry the pasted image and leave 0 images in draft
+    await page.evaluate(() => {
+      const reads = (window as unknown as { __pendingReads: Array<{ finish(): void }> }).__pendingReads
+      reads.shift()?.finish()
+    })
+    await expect(log).toContainText('fast paste question')
+    await expect(log).toContainText('Received 1 image(s): image/png.')
+    await expect(agent.getByTestId('user-message-image')).toHaveCount(1)
+    await expect(agent.getByTestId('composer-image-thumb')).toHaveCount(0)
+
+    // 2. Follow-up unrelated question must carry 0 images
+    await composer.fill('unrelated follow-up')
+    await agent.getByRole('button', { name: '发送' }).click()
+    await expect(log).toContainText('unrelated follow-up')
+    await expect(log.getByText('Mock answer')).toHaveCount(2)
+    await expect(log.getByText('Received 1 image(s): image/png.')).toHaveCount(1)
+    await expect(agent.getByTestId('user-message-image')).toHaveCount(1)
+
+    // 3. Button click while an image read is pending must wait and abort cleanly if reading fails, preserving draft text
+    await composer.fill('keep my draft on failure')
+    await composer.evaluate((el, b64) => {
+      const bin = atob(b64)
+      const bytes = new Uint8Array(bin.length)
+      for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i)
+      const dt = new DataTransfer()
+      dt.items.add(new File([bytes], 'broken.png', { type: 'image/png' }))
+      el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }))
+    }, TINY_PNG_BASE64)
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __pendingReads: unknown[] }).__pendingReads.length)).toBe(1)
+    await agent.getByRole('button', { name: '发送' }).click()
+    await page.evaluate(() => {
+      const reads = (window as unknown as { __pendingReads: Array<{ fail(): void }> }).__pendingReads
+      reads.shift()?.fail()
+    })
+    await expect(page.getByText('读取图片失败，请重试')).toBeVisible()
+    await expect(composer).toHaveValue('keep my draft on failure')
+    await expect(log.getByText('keep my draft on failure')).toHaveCount(0)
+    expect(problems).toEqual([])
+  })
+
+  test('keeps regenerate turn and image counts identical before and after reload', async ({ app: page, problems }) => {
+    const agent = page.getByRole('complementary', { name: 'Agent' })
+    const composer = agent.getByRole('textbox', { name: '给 Agent 的消息' })
+    const log = agent.getByRole('log')
+    await expect(composer).toBeEnabled()
+
+    await agent.getByTestId('composer-image-input').setInputFiles({
+      name: 'diagram.png',
+      mimeType: 'image/png',
+      buffer: Buffer.from(TINY_PNG_BASE64, 'base64'),
+    })
+    await expect(agent.getByTestId('composer-image-thumb')).toHaveCount(1)
+    await composer.fill('diagram')
+    await agent.getByRole('button', { name: '发送' }).click()
+    await expect(log.getByText('Received 1 image(s): image/png.')).toHaveCount(1)
+
+    await agent.getByTestId('agent-regenerate').last().click()
+    await expect(log.getByText('Received 1 image(s): image/png.')).toHaveCount(2)
+    await expect(log.locator('[data-role="user"]')).toHaveCount(2)
+    await expect(agent.getByTestId('user-message-image')).toHaveCount(2)
+
+    await page.reload()
+    const reloadedAgent = page.getByRole('complementary', { name: 'Agent' })
+    const reloadedLog = reloadedAgent.getByRole('log')
+    await expect(reloadedAgent.getByRole('textbox', { name: '给 Agent 的消息' })).toBeEnabled()
+    await expect(reloadedLog.locator('[data-role="user"]')).toHaveCount(2)
+    await expect(reloadedAgent.getByTestId('user-message-image')).toHaveCount(2)
+    await expect(reloadedLog.getByText('Received 1 image(s): image/png.')).toHaveCount(2)
+    expect(problems).toEqual([])
+  })
+})
+
+test.describe('agent image input without backend capability', () => {
+  test.use({ noImage: true })
+
+  test('disables the image button with tooltip and warns on paste when unsupported', async ({ app: page, problems }) => {
+    const agent = page.getByRole('complementary', { name: 'Agent' })
+    const composer = agent.getByRole('textbox', { name: '给 Agent 的消息' })
+    await expect(composer).toBeEnabled()
+
+    const imageBtn = agent.getByTestId('composer-image-btn')
+    await expect(imageBtn).toBeVisible()
+    await expect(imageBtn).toBeDisabled()
+    await expect(imageBtn).toHaveAttribute('title', '当前 AI 后端不支持图片输入')
+
+    await composer.evaluate((el, b64) => {
+      const bin = atob(b64)
+      const bytes = new Uint8Array(bin.length)
+      for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i)
+      const file = new File([bytes], 'blocked.png', { type: 'image/png' })
+      const dt = new DataTransfer()
+      dt.items.add(file)
+      el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }))
+    }, TINY_PNG_BASE64)
+
+    await expect(agent.getByTestId('composer-image-thumb')).toHaveCount(0)
+    await expect(page.getByText('当前 AI 后端不支持图片输入')).toBeVisible()
+    expect(problems).toEqual([])
+  })
+})

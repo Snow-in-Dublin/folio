@@ -8,6 +8,10 @@ import type { MentionSpan, ReaderContext } from '@folio/protocol'
 import { t } from '../i18n/index.ts'
 import type { ChatTimeNode } from '../state/appStore.ts'
 import { currentModelName, currentPresetName } from './config.ts'
+import { parseImageBlocks } from './imageAttachments.ts'
+import type { UserImage } from './imageAttachments.ts'
+
+export type { UserImage } from './imageAttachments.ts'
 import type {
   ConfigOption,
   PermissionOption,
@@ -41,6 +45,7 @@ export interface UserTimeNode {
 
 export interface UserSubmissionSnapshot {
   readonly text: string
+  readonly images?: readonly UserImage[]
   readonly mentions?: readonly MentionSpan[]
   readonly timeNodes?: readonly ChatTimeNode[]
   readonly readerContext?: ReaderContext
@@ -55,6 +60,8 @@ export interface UserItem extends ItemBase {
   /** Canonical agent-assigned user message id (used for echo deduplication, never text!). */
   messageId?: string
   text: string
+  /** Images attached to this user turn (from local send or replayed ACP `image` content blocks). */
+  images?: readonly UserImage[]
   /** What the agent was told the user is looking at (shown as a small chip). */
   context: string | null
   /** Explicit video time nodes pinned to this message. */
@@ -183,7 +190,7 @@ export type ChatAction =
   | { type: 'config/updated'; configOptions: ConfigOption[] }
   /** Empty transcript and no session (a new one is created next). The preset list stays visible meanwhile. */
   | { type: 'reset' }
-  | { type: 'prompt/sent'; submissionId?: string; materialId?: string; text: string; context: string | null; file?: string; timeNodes?: readonly UserTimeNode[]; snapshot?: UserSubmissionSnapshot; regenerate?: boolean }
+  | { type: 'prompt/sent'; submissionId?: string; materialId?: string; text: string; images?: readonly UserImage[]; context: string | null; file?: string; timeNodes?: readonly UserTimeNode[]; snapshot?: UserSubmissionSnapshot }
   | { type: 'prompt/accepted'; submissionId: string; messageId: string }
   | { type: 'prompt/done'; stopReason: StopReason | 'error' }
   | { type: 'prompt/failed'; message: string }
@@ -264,9 +271,29 @@ function stripFlattenedReaderContext(text: string): string {
   return text.replace(FLATTENED_READER_CONTEXT_RE, '').trim()
 }
 
-function applyUserChunk(state: ChatState, text: string, messageId?: string | null): ChatState {
+function mergeUserImages(
+  incoming: readonly UserImage[],
+  existing: readonly UserImage[] | undefined,
+): readonly UserImage[] | undefined {
+  if (incoming.length === 0) return existing
+  if (existing === undefined || existing.length === 0) return incoming
+  return incoming.map((img, idx) => {
+    const match = existing[idx]
+    if (
+      match !== undefined
+      && match.name !== undefined
+      && match.mimeType === img.mimeType
+      && match.data === img.data
+    ) {
+      return { ...img, name: match.name }
+    }
+    return img
+  })
+}
+
+function applyUserChunk(state: ChatState, text: string, images: readonly UserImage[], messageId?: string | null): ChatState {
   const cleaned = stripFlattenedReaderContext(text)
-  if (cleaned === '') return state
+  if (cleaned === '' && images.length === 0) return state
   const id = typeof messageId === 'string' && messageId !== '' ? messageId : undefined
   if (id !== undefined) {
     const byId = state.items.findIndex(item => item.type === 'user' && item.messageId === id)
@@ -274,16 +301,45 @@ function applyUserChunk(state: ChatState, text: string, messageId?: string | nul
       const existing = state.items[byId] as UserItem
       // Append only when extending a live chunked message (not duplicating a local echo).
       if (existing.submissionId !== undefined) return state
-      return { ...state, items: replaceAt(state.items, byId, { ...existing, text: existing.text + cleaned }) }
+      const nextImages = images.length > 0 ? [...(existing.images ?? []), ...images] : existing.images
+      return {
+        ...state,
+        items: replaceAt(state.items, byId, {
+          ...existing,
+          text: existing.text + cleaned,
+          ...(nextImages !== undefined && nextImages.length > 0 ? { images: nextImages } : {}),
+        }),
+      }
     }
-    return push(state, key => ({ type: 'user', key, messageId: id, text: cleaned, context: null }))
+    return push(state, key => ({
+      type: 'user',
+      key,
+      messageId: id,
+      text: cleaned,
+      ...(images.length > 0 ? { images } : {}),
+      context: null,
+    }))
   }
   const last = state.items[state.items.length - 1]
   // Replayed history arrives as chunks of one user message; a local echo is never extended.
   if (last !== undefined && last.type === 'user' && last.context === null && last.submissionId === undefined && state.sessionId !== null && !state.running) {
-    return { ...state, items: replaceAt(state.items, state.items.length - 1, { ...last, text: last.text + cleaned }) }
+    const nextImages = images.length > 0 ? [...(last.images ?? []), ...images] : last.images
+    return {
+      ...state,
+      items: replaceAt(state.items, state.items.length - 1, {
+        ...last,
+        text: last.text + cleaned,
+        ...(nextImages !== undefined && nextImages.length > 0 ? { images: nextImages } : {}),
+      }),
+    }
   }
-  return push(state, key => ({ type: 'user', key, text: cleaned, context: null }))
+  return push(state, key => ({
+    type: 'user',
+    key,
+    text: cleaned,
+    ...(images.length > 0 ? { images } : {}),
+    context: null,
+  }))
 }
 
 function applyFullMessage(
@@ -299,15 +355,32 @@ function applyFullMessage(
   const text = kind === 'user' ? stripFlattenedReaderContext(rawText) : rawText
 
   if (kind === 'user') {
+    const images = parseImageBlocks(content)
     const idx = state.items.findIndex(item => item.type === 'user' && item.messageId === messageId)
     if (idx >= 0) {
       const existing = state.items[idx] as UserItem
-      // Preserve local echo text/context if omitted or keep explicit replacement when non-empty.
+      // Preserve local echo text/images if omitted or keep explicit replacement when non-empty.
       if (!hasContent) return state
       const nextText = existing.submissionId !== undefined && text === '' ? existing.text : text
-      return { ...state, items: replaceAt(state.items, idx, { ...existing, text: nextText }) }
+      const nextImages = mergeUserImages(images, existing.images)
+      return {
+        ...state,
+        items: replaceAt(state.items, idx, {
+          ...existing,
+          text: nextText,
+          ...(nextImages !== undefined && nextImages.length > 0 ? { images: nextImages } : {}),
+        }),
+      }
     }
-    return push(state, key => ({ type: 'user', key, messageId, text, context: null }))
+    if (text === '' && images.length === 0) return state
+    return push(state, key => ({
+      type: 'user',
+      key,
+      messageId,
+      text,
+      ...(images.length > 0 ? { images } : {}),
+      context: null,
+    }))
   }
 
   const idx = state.items.findLastIndex(item => item.type === kind && item.messageId === messageId)
@@ -426,7 +499,9 @@ function applyUpdate(state: ChatState, update: SessionUpdate): ChatState {
     case 'agent_thought_chunk':
       return applyChunk(state, 'thought', update.messageId, blockText(update.content))
     case 'user_message_chunk':
-      return isHiddenBlock(update.content) ? state : applyUserChunk(state, blockText(update.content), update.messageId)
+      return isHiddenBlock(update.content)
+        ? state
+        : applyUserChunk(state, blockText(update.content), parseImageBlocks([update.content]), update.messageId)
     case 'tool_call':
     case 'tool_call_update':
       return applyToolUpdate(state, update)
@@ -488,30 +563,14 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     case 'reset':
       // Detached from the old session on the spot: its late updates and its answer no longer match `sessionId`.
       return { ...initialChatState, counter: state.counter, configOptions: state.configOptions }
-    case 'prompt/sent': {
-      if (action.regenerate === true) {
-        const lastUserIdx = state.items.findLastIndex(item => item.type === 'user')
-        if (lastUserIdx >= 0) {
-          const existing = state.items[lastUserIdx] as UserItem
-          const updated: UserItem = {
-            ...existing,
-            ...(action.submissionId === undefined ? {} : { submissionId: action.submissionId }),
-            messageId: undefined,
-            ...(action.snapshot === undefined ? {} : { snapshot: action.snapshot }),
-          }
-          return {
-            ...state,
-            items: [...state.items.slice(0, lastUserIdx), updated],
-            running: true,
-          }
-        }
-      }
+    case 'prompt/sent':
       return {
         ...push(state, key => ({
           type: 'user',
           key,
           ...(action.submissionId === undefined ? {} : { submissionId: action.submissionId }),
           text: action.text,
+          ...(action.images !== undefined && action.images.length > 0 ? { images: action.images } : {}),
           context: action.context,
           file: action.file,
           materialId: action.materialId,
@@ -520,14 +579,19 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         })),
         running: true,
       }
-    }
     case 'prompt/accepted': {
       // Correlate `submissionId` with canonical `messageId`. If echo arrived first, merge into one item!
       const pendingIdx = state.items.findIndex(item => item.type === 'user' && item.submissionId === action.submissionId)
       const echoIdx = state.items.findIndex(item => item.type === 'user' && item.messageId === action.messageId)
       if (pendingIdx >= 0 && echoIdx >= 0 && pendingIdx !== echoIdx) {
         const pending = state.items[pendingIdx] as UserItem
-        const merged: UserItem = { ...pending, messageId: action.messageId }
+        const echo = state.items[echoIdx] as UserItem
+        const nextImages = pending.images !== undefined && pending.images.length > 0 ? pending.images : echo.images
+        const merged: UserItem = {
+          ...pending,
+          ...(nextImages !== undefined && nextImages.length > 0 ? { images: nextImages } : {}),
+          messageId: action.messageId,
+        }
         const items = state.items
           .map((item, idx) => (idx === pendingIdx ? merged : item))
           .filter((_, idx) => idx !== echoIdx)

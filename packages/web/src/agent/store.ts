@@ -4,7 +4,7 @@ import { formatTimestamp } from '@folio/shared'
 import { buildMentionNotice } from './mentions.ts'
 import { presetSelect, selectOption } from './config.ts'
 import type { AppRuntime } from '../app/appRuntime.ts'
-import type { ChatAction, ChatState, UserSubmissionSnapshot, UserTimeNode } from './reducer.ts'
+import type { ChatAction, ChatState, UserImage, UserSubmissionSnapshot, UserTimeNode } from './reducer.ts'
 import type { ChatTimeNode } from '../state/appStore.ts'
 import type { ServerMessage } from '../gateway/types.ts'
 import { t } from '../i18n/index.ts'
@@ -154,13 +154,14 @@ export function createChatActions(
     timeNodes?: readonly ChatTimeNode[],
     options?: {
       scopedPaths?: readonly string[]
-      regenerate?: boolean
+      images?: readonly UserImage[]
     },
   ): Promise<boolean> {
     const { sessionId } = read()
     const trimmed = text.trim()
+    const activeImages = options?.images?.filter(img => img.data !== '' && img.mimeType !== '') ?? []
     const valid = () => isCurrent() && !deferredId && read().phase === 'ready' && !read().running && read().sessionId === sessionId
-    if (sessionId === null || !trimmed || !valid()) return false
+    if (sessionId === null || (!trimmed && activeImages.length === 0) || !valid()) return false
     if (!(await saveBeforeAction(report, valid)) || !valid() || docs.hasDirty()) return false
     const activeMentions = mentions?.filter(m => m.token.length > 0) ?? []
     let resolvedMentions = activeMentions
@@ -210,8 +211,14 @@ export function createChatActions(
           }).join('\n'),
         })
     const headerParts = [scopeNotice, nodeNotice, mentionNotice].filter(part => part !== '')
-    const promptText = headerParts.length > 0 ? `${headerParts.join('\n\n')}\n\n${trimmed}` : trimmed
-    const prompt: { [key: string]: unknown; type: string }[] = [{ type: 'text', text: promptText }]
+    const promptText = headerParts.length > 0
+      ? (trimmed !== '' ? `${headerParts.join('\n\n')}\n\n${trimmed}` : headerParts.join('\n\n'))
+      : trimmed
+    const prompt: { [key: string]: unknown; type: string }[] = []
+    if (promptText !== '') prompt.push({ type: 'text', text: promptText })
+    for (const img of activeImages) {
+      prompt.push({ type: 'image', data: img.data, mimeType: img.mimeType })
+    }
     if (__WB_E2E__ && typeof window !== 'undefined') (window as unknown as { __wbLastPrompt?: unknown }).__wbLastPrompt = reader
     if (reader !== undefined) prompt.push(buildReaderContextBlock(reader))
     const submissionId = nextSubmissionId()
@@ -223,6 +230,7 @@ export function createChatActions(
     }))
     const snapshot: UserSubmissionSnapshot = {
       text: trimmed,
+      ...(activeImages.length > 0 ? { images: activeImages } : {}),
       ...(resolvedMentions.length > 0 ? { mentions: resolvedMentions } : {}),
       ...(activeNodes.length > 0 ? { timeNodes: activeNodes } : {}),
       ...(reader !== undefined ? { readerContext: reader } : {}),
@@ -232,12 +240,12 @@ export function createChatActions(
       type: 'prompt/sent',
       submissionId,
       text: trimmed,
+      ...(activeImages.length > 0 ? { images: activeImages } : {}),
       context: reader?.title ?? null,
       file: reader?.file,
       materialId: reader?.materialId ?? reader?.lastVideo?.materialId,
       ...(userTimeNodes.length > 0 ? { timeNodes: userTimeNodes } : {}),
       snapshot,
-      ...(options?.regenerate === true ? { regenerate: true } : {}),
     })
     accepted?.()
     try {

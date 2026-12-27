@@ -604,12 +604,16 @@ export function AgentPanel() {
     (text: string, options: Parameters<typeof send>[1] = {}) => {
       const prefix =
         scopedPaths.length > 0
-          ? `${t('agent2.store.scopeNotice', { sources: scopedPaths.map(p => `@${p}`).join(', ') })}\n\n`
+          ? t('agent2.store.scopeNotice', { sources: scopedPaths.map(p => `@${p}`).join(', ') })
           : ''
-      return send(`${prefix}${text}`, options)
+      const nextText = prefix !== '' ? (text.trim() !== '' ? `${prefix}\n\n${text}` : prefix) : text
+      return send(nextText, options)
     },
     [scopedPaths, send],
   )
+
+  const imageSupported = backend?.status === 'running' ? backend.capabilities?.promptCapabilities?.image === true : true
+  const imageUnsupportedReason = t('agent.composer.imageUnsupported')
 
   const displayTitle = convTitle ?? t('agent.title')
   const isBoundVideo = convTitle !== null && activeIsVideo
@@ -745,7 +749,22 @@ export function AgentPanel() {
               onReview={path => void send(t('permission.reviewPrompt', { path }), { attachReader: false })}
               onCopy={copy}
               onSaveToNote={saveReplyToNote}
-              onRegenerate={prompt => void sendWithScope(prompt, { attachReader })}
+              onRegenerate={item => {
+                if (item.snapshot !== undefined) {
+                  void send(item.snapshot.text, {
+                    ...(item.snapshot.images !== undefined ? { images: item.snapshot.images } : {}),
+                    ...(item.snapshot.mentions !== undefined ? { mentions: item.snapshot.mentions } : {}),
+                    ...(item.snapshot.timeNodes !== undefined ? { timeNodes: item.snapshot.timeNodes } : {}),
+                    ...(item.snapshot.scopedPaths !== undefined ? { scopedPaths: item.snapshot.scopedPaths } : {}),
+                    readerContextOverride: item.snapshot.readerContext ?? null,
+                  })
+                  return
+                }
+                void sendWithScope(item.text, {
+                  attachReader,
+                  ...(item.images !== undefined && item.images.length > 0 ? { images: item.images } : {}),
+                })
+              }}
               setupLink={needsSetup}
               onOpenSettings={openSettings}
             />
@@ -792,7 +811,10 @@ export function AgentPanel() {
                 : undefined
             }
             slashCommands={slashCommands}
-            onSend={(text, accepted, mentions) =>
+            imageSupported={imageSupported}
+            imageUnsupportedReason={imageUnsupportedReason}
+            onImageError={message => toast(message, 'warning')}
+            onSend={(text, accepted, mentions, images) =>
               sendWithScope(text, {
                 attachReader,
                 accepted: () => {
@@ -801,6 +823,7 @@ export function AgentPanel() {
                 },
                 mentions,
                 timeNodes,
+                ...(images !== undefined && images.length > 0 ? { images } : {}),
               })
             }
             onCancel={cancel}

@@ -42,6 +42,8 @@ export interface StartOptions {
   emptyModels?: boolean
   /** Start mock without `_folio/*` extension to simulate external agents without model listing. */
   noWorkbench?: boolean
+  /** Start mock without advertising `session.prompt.image` capability. */
+  noImage?: boolean
   /** Extra environment variables passed to the server and mock backend process. */
   env?: Record<string, string>
   /** Reuse existing directories on disk (e.g. restart after stop or SIGKILL). */
@@ -70,6 +72,7 @@ export async function startServer(files: Record<string, string> = {}, options: S
     ...(options.applyEdits === true ? ['--apply-edits'] : []),
     ...(options.emptyModels === true ? ['--empty-models'] : []),
     ...(options.noWorkbench === true ? ['--no-workbench'] : []),
+    ...(options.noImage === true ? ['--no-image'] : []),
   ]
   const backendCommand = explicitBackend ?? fakeArgs.map(quoteCommandArg).join(' ')
   const backend = ['--backend-command', backendCommand]

@@ -28,6 +28,8 @@ export interface Fixtures {
   /** Launcher report handed to the server. `ready` is what shows the model form. */
   /** The mock backend lists no models. */
   emptyModels: boolean
+  /** The mock backend does not advertise image prompt capability. */
+  noImage: boolean
   /** The app, opened at the local root and connected. */
   app: Page
   /** Console errors and uncaught exceptions of the page, including CSP violations. */
@@ -38,9 +40,10 @@ export const test = base.extend<Fixtures>({
   workspaceFiles: [{ 'welcome.md': WELCOME }, { option: true }],
   applyEdits: [false, { option: true }],
   emptyModels: [false, { option: true }],
+  noImage: [false, { option: true }],
 
-  server: async ({ workspaceFiles, applyEdits, emptyModels }, use) => {
-    const server = await startServer(workspaceFiles, { applyEdits, emptyModels })
+  server: async ({ workspaceFiles, applyEdits, emptyModels, noImage }, use) => {
+    const server = await startServer(workspaceFiles, { applyEdits, emptyModels, noImage })
     await use(server)
     await server.stop()
   },

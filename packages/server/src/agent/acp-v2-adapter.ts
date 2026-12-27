@@ -15,9 +15,14 @@ import { resolveRoleModel } from '../settings/roles.ts'
 const MAX_INITIAL_TITLE_CHARS = 80
 
 function deriveInitialSessionTitle(prompt: readonly unknown[]): string {
+  let hasImage = false
   for (const block of prompt) {
     if (typeof block !== 'object' || block === null) continue
     const rec = block as { type?: unknown; text?: unknown }
+    if (rec.type === 'image') {
+      hasImage = true
+      continue
+    }
     if (rec.type !== 'text' || typeof rec.text !== 'string') continue
     const collapsed = rec.text.replace(/\s+/g, ' ').trim()
     if (collapsed !== '') {
@@ -25,7 +30,7 @@ function deriveInitialSessionTitle(prompt: readonly unknown[]): string {
       return chars.length <= MAX_INITIAL_TITLE_CHARS ? collapsed : chars.slice(0, MAX_INITIAL_TITLE_CHARS).join('')
     }
   }
-  return 'Folio session'
+  return hasImage ? 'Image conversation' : 'Folio session'
 }
 
 /**

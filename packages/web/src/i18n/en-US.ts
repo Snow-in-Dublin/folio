@@ -931,6 +931,18 @@ export const enUS = {
   'agent.composer.timePoint': '{clock}',
   'agent.composer.saving': 'Saving…',
   'agent.composer.stopping': 'Stopping…',
+  'agent.composer.addImage': 'Add image',
+  'agent.composer.imageUnsupported': 'Current AI backend does not support image input',
+  'agent.composer.imageListLabel': 'Attached images',
+  'agent.composer.removeImage': 'Remove image {name}',
+  'agent.composer.imageDropHint': 'Drop images to attach',
+  'agent.composer.imageTypeUnsupported': 'Only PNG, JPEG, WebP, and GIF images are supported',
+  'agent.composer.imageTooLarge': 'Image is too large (max {maxMb} MB each, {totalMb} MB total)',
+  'agent.composer.imageLimitReached': 'Up to {max} images per message',
+  'agent.composer.imageReadFailed': 'Failed to read image, please try again',
+  'agent.image.preview': 'Preview full image',
+  'agent.image.lightboxLabel': 'Image preview',
+  'agent.image.closePreview': 'Close image preview',
 
   // Markdown preview
   'preview.copied': 'Copied',

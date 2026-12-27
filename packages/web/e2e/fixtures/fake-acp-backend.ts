@@ -30,6 +30,7 @@ interface SessionRecord {
   history: Array<{
     userMessageId: string
     userText: string
+    userImages: Array<{ type: 'image'; data: string; mimeType: string }>
     agentMessageId: string
     agentText: string
   }>
@@ -45,6 +46,7 @@ const argv = new Set(process.argv.slice(2))
 const APPLY_EDITS = argv.has('--apply-edits')
 const EMPTY_MODELS = argv.has('--empty-models')
 const WORKBENCH = !argv.has('--no-workbench')
+const IMAGE_INPUT = !argv.has('--no-image')
 
 const DEMO_VIDEO_ID = 'demo'
 const DEMO_BOOK_ID = 'demo-book'
@@ -185,6 +187,19 @@ function extractPromptText(prompt: unknown): string {
   return parts.join('\n').trim()
 }
 
+function extractPromptImages(prompt: unknown): Array<{ type: 'image'; data: string; mimeType: string }> {
+  if (!Array.isArray(prompt)) return []
+  const images: Array<{ type: 'image'; data: string; mimeType: string }> = []
+  for (const block of prompt) {
+    if (block === null || typeof block !== 'object') continue
+    const rec = block as { type?: unknown; data?: unknown; mimeType?: unknown }
+    if (rec.type === 'image' && typeof rec.data === 'string' && typeof rec.mimeType === 'string') {
+      images.push({ type: 'image', data: rec.data, mimeType: rec.mimeType })
+    }
+  }
+  return images
+}
+
 /** Calls one of Folio's MCP tools the way a real agent does and returns the text of the result. */
 async function callFolioTool(session: SessionRecord, name: string, args: Record<string, unknown>): Promise<string> {
   if (session.mcp === undefined) throw new Error('session/new carried no MCP server')
@@ -215,17 +230,25 @@ function sleep(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms))
 }
 
-async function runTurn(session: SessionRecord, userMessageId: string, userText: string): Promise<void> {
+async function runTurn(
+  session: SessionRecord,
+  userMessageId: string,
+  userText: string,
+  userImages: Array<{ type: 'image'; data: string; mimeType: string }> = [],
+): Promise<void> {
   const turn = ++session.turns
   const agentMessageId = `${session.id}-msg-${++messageCounter}`
   const presetName = CHAT_PRESETS.find(p => p.id === session.preset)?.name ?? session.preset
   const modelName = MODEL_FIXTURES.find(m => m.id === session.model)?.name ?? session.model
 
   emitUpdate(session.id, { sessionUpdate: 'state_update', state: 'running' })
+  const userContent: Array<Record<string, unknown>> = []
+  if (userText !== '') userContent.push({ type: 'text', text: userText })
+  for (const img of userImages) userContent.push(img)
   emitUpdate(session.id, {
     sessionUpdate: 'user_message',
     messageId: userMessageId,
-    content: [{ type: 'text', text: userText }],
+    content: userContent,
   })
 
   if (WORKBENCH && includesAny(userText, ['retry', '重试'])) {
@@ -245,9 +268,12 @@ async function runTurn(session: SessionRecord, userMessageId: string, userText: 
   const head = `[${presetName} · ${modelName}] Searching workspace for "${userText.slice(0, 60)}". `
   const formula = includesAny(userText, ['formula', '公式']) ? '\n\nEnergy is $E = mc^2$.\n\n$$\n\\int_0^1 x^2 dx = \\frac{1}{3}\n$$\n' : ''
   let opening = ''
+  if (userImages.length > 0) {
+    opening += `Received ${userImages.length} image(s): ${userImages.map(i => i.mimeType).join(', ')}. `
+  }
   if (includesAny(userText, ['where am i'])) {
     const reader = JSON.parse(await callFolioTool(session, 'folio_reader_state', {}).then(text => (text.startsWith('{') ? text : '{}'))) as { file?: string }
-    opening = reader.file ? `You have ${reader.file} open. ` : 'No file is open. '
+    opening += reader.file ? `You have ${reader.file} open. ` : 'No file is open. '
   }
   const tail = `${opening}Mock answer: The key step is at [12:30](folio://m/${DEMO_VIDEO_ID}?t=750), and the definition is on [第 42 页](folio://m/${DEMO_BOOK_ID}?page=42).${formula}`
 
@@ -306,6 +332,7 @@ async function runTurn(session: SessionRecord, userMessageId: string, userText: 
   session.history.push({
     userMessageId,
     userText,
+    userImages,
     agentMessageId,
     agentText: head + tail,
   })
@@ -418,7 +445,7 @@ async function handleRequest(id: number | string, method: string, params: Record
         },
         capabilities: {
           session: {
-            prompt: { image: {}, embeddedContext: {} },
+            prompt: { ...(IMAGE_INPUT ? { image: {} } : {}), embeddedContext: {} },
             mcp: { http: {} },
           },
           ...(WORKBENCH
@@ -482,10 +509,13 @@ async function handleRequest(id: number | string, method: string, params: Record
       const replayFrom = params['replayFrom']
       if (replayFrom !== undefined && replayFrom !== null) {
         for (const item of session.history) {
+          const replayUserContent: Array<Record<string, unknown>> = []
+          if (item.userText !== '') replayUserContent.push({ type: 'text', text: item.userText })
+          for (const img of item.userImages) replayUserContent.push(img)
           emitUpdate(session.id, {
             sessionUpdate: 'user_message',
             messageId: item.userMessageId,
-            content: [{ type: 'text', text: item.userText }],
+            content: replayUserContent,
           })
           emitUpdate(session.id, {
             sessionUpdate: 'agent_message',
@@ -533,8 +563,9 @@ async function handleRequest(id: number | string, method: string, params: Record
       session.cancelled = false
       const userMessageId = `u-${randomUUID().slice(0, 8)}`
       const userText = extractPromptText(params['prompt'])
+      const userImages = extractPromptImages(params['prompt'])
       sendResult(id, { messageId: userMessageId })
-      void runTurn(session, userMessageId, userText)
+      void runTurn(session, userMessageId, userText, userImages)
       return
     }
 
