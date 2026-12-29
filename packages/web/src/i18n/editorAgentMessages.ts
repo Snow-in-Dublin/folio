@@ -80,6 +80,8 @@ export const editorAgentZhCN = {
   'ed2.slash.calloutHelpInsert': '> [!question] 思考\n> ',
   'ed2.slash.quote': '引用块',
   'ed2.slash.code': '代码块',
+  'ed2.slash.mermaid': 'Mermaid 图表',
+  'ed2.slash.mermaidInsert': '```mermaid\nflowchart TD\n  A[开始] --> B[处理]\n  B --> C[结束]\n```',
   'ed2.slash.math': '公式块',
   'ed2.slash.mathInline': '行内公式',
   'ed2.slash.hr': '分隔线',
@@ -160,6 +162,7 @@ export const editorAgentZhCN = {
   'ed2.lp.imageFailed': '[图片无法加载：{label}]',
   'ed2.lp.widgetDefaultTitle': '交互视图',
   'ed2.lp.widgetSource': '源码',
+  'ed2.lp.mermaidSource': '源码',
 
   // ── notes (notes2.*) ──
   'notes2.common.close': '关闭',
@@ -430,6 +433,8 @@ export const editorAgentEnUS: Record<keyof typeof editorAgentZhCN, string> = {
   'ed2.slash.calloutHelpInsert': '> [!question] Question\n> ',
   'ed2.slash.quote': 'Blockquote',
   'ed2.slash.code': 'Code block',
+  'ed2.slash.mermaid': 'Mermaid diagram',
+  'ed2.slash.mermaidInsert': '```mermaid\nflowchart TD\n  A[Start] --> B[Process]\n  B --> C[Done]\n```',
   'ed2.slash.math': 'Math block',
   'ed2.slash.mathInline': 'Inline math',
   'ed2.slash.hr': 'Divider',
@@ -510,6 +515,7 @@ export const editorAgentEnUS: Record<keyof typeof editorAgentZhCN, string> = {
   'ed2.lp.imageFailed': '[Image failed to load: {label}]',
   'ed2.lp.widgetDefaultTitle': 'Interactive view',
   'ed2.lp.widgetSource': 'Source',
+  'ed2.lp.mermaidSource': 'Source',
 
   // ── notes (notes2.*) ──
   'notes2.common.close': 'Close',

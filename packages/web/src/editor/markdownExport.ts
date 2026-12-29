@@ -1,6 +1,7 @@
 import { getLocale } from '../i18n/index.ts'
 import { parseMarkdownTable, resolveSafeImageUrl } from './livePreview.ts'
 import { renderMathToHtml } from './math.ts'
+import { buildStandaloneMermaidSvg, getCachedMermaidSvg, parseMermaidFenceInfo } from './mermaid.ts'
 
 export interface HeadingItem {
   level: 1 | 2 | 3 | 4 | 5 | 6
@@ -133,8 +134,17 @@ export function renderSimpleMarkdownHtml(title: string, markdown: string, docPat
         i += 1
       }
       i += 1
+      const codeText = codeLines.join('\n')
+      if (parseMermaidFenceInfo(lang).isMermaid) {
+        const cached = getCachedMermaidSvg(codeText)
+        const standalone = cached !== undefined ? buildStandaloneMermaidSvg(cached) : null
+        if (standalone !== null) {
+          parts.push(`<div class="mermaid-block">${standalone}</div>`)
+          continue
+        }
+      }
       const langAttr = lang ? ` class="language-${escapeHtml(lang)}"` : ''
-      parts.push(`<pre><code${langAttr}>${escapeHtml(codeLines.join('\n'))}</code></pre>`)
+      parts.push(`<pre><code${langAttr}>${escapeHtml(codeText)}</code></pre>`)
       continue
     }
     if (trimmed === '') {
@@ -234,6 +244,8 @@ export function renderSimpleMarkdownHtml(title: string, markdown: string, docPat
   th, td { border: 1px solid rgba(127,127,127,0.35); padding: 6px 10px; }
   mark { background: rgba(229,192,123,0.35); padding: 0 2px; border-radius: 2px; }
   img { max-width: 100%; height: auto; border-radius: 4px; }
+  .mermaid-block { margin: 1.25em 0; text-align: center; overflow-x: auto; }
+  .mermaid-block svg { max-width: 100%; height: auto; }
   li.task { list-style: none; margin-left: -1.2em; }
 </style>
 </head>

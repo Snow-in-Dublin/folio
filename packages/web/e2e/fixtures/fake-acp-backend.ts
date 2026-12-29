@@ -267,6 +267,9 @@ async function runTurn(
 
   const head = `[${presetName} · ${modelName}] Searching workspace for "${userText.slice(0, 60)}". `
   const formula = includesAny(userText, ['formula', '公式']) ? '\n\nEnergy is $E = mc^2$.\n\n$$\n\\int_0^1 x^2 dx = \\frac{1}{3}\n$$\n' : ''
+  const diagram = includesAny(userText, ['mermaid', '流程图'])
+    ? '\n\n```mermaid title="Agent 流程图"\nflowchart LR\n  Input[输入问题] --> Model[分析推导]\n  Model --> Answer[输出结论]\n```\n'
+    : ''
   let opening = ''
   if (userImages.length > 0) {
     opening += `Received ${userImages.length} image(s): ${userImages.map(i => i.mimeType).join(', ')}. `
@@ -275,7 +278,7 @@ async function runTurn(
     const reader = JSON.parse(await callFolioTool(session, 'folio_reader_state', {}).then(text => (text.startsWith('{') ? text : '{}'))) as { file?: string }
     opening += reader.file ? `You have ${reader.file} open. ` : 'No file is open. '
   }
-  const tail = `${opening}Mock answer: The key step is at [12:30](folio://m/${DEMO_VIDEO_ID}?t=750), and the definition is on [第 42 页](folio://m/${DEMO_BOOK_ID}?page=42).${formula}`
+  const tail = `${opening}Mock answer: The key step is at [12:30](folio://m/${DEMO_VIDEO_ID}?t=750), and the definition is on [第 42 页](folio://m/${DEMO_BOOK_ID}?page=42).${formula}${diagram}`
 
   emitUpdate(session.id, {
     sessionUpdate: 'agent_message_chunk',

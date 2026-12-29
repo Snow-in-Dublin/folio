@@ -111,6 +111,25 @@ describe('serving the web app', () => {
     expect(res.status).toBe(200)
     expect(JSON.parse(res.body)).toMatchObject({ ok: true })
   })
+
+  it('serves the isolated offline /sandbox/mermaid shell and script with sandbox CSP', async () => {
+    const shell = await raw(t, '/sandbox/mermaid', { cookie: null })
+    expect(shell.status).toBe(200)
+    expect(shell.headers['content-type']).toBe('text/html; charset=utf-8')
+    const csp = String(shell.headers['content-security-policy'])
+    expect(csp).toContain('sandbox allow-scripts')
+    expect(csp).toContain("connect-src 'none'")
+    expect(csp).toContain("frame-ancestors 'self'")
+    expect(shell.body).toContain('/sandbox/mermaid/mermaid.min.js')
+
+    const scriptHead = await raw(t, '/sandbox/mermaid/mermaid.min.js', { method: 'HEAD', cookie: null })
+    expect(scriptHead.status).toBe(200)
+    expect(scriptHead.headers['content-type']).toBe('text/javascript; charset=utf-8')
+    expect(Number(scriptHead.headers['content-length'])).toBeGreaterThan(100_000)
+
+    const missing = await raw(t, '/sandbox/mermaid/other.js', { cookie: null })
+    expect(missing.status).toBe(404)
+  })
 })
 
 describe('access control stays in force', () => {

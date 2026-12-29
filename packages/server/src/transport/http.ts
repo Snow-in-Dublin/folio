@@ -16,6 +16,7 @@ import type { PluginManager } from '../plugins/manager.ts'
 import { isFolioInternalPath } from '../workspace/guard.ts'
 import { SECURITY_HEADERS, serveAsset, serveIndex } from './static.ts'
 import type { WebAssets } from './static.ts'
+import { serveMermaidSandbox, serveSandboxMermaidAsset } from './mermaid-sandbox.ts'
 import { serveSandboxKatexAsset, serveWidgetSandbox } from './widget-sandbox.ts'
 
 /** Why a request was refused. */
@@ -131,7 +132,7 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
       return replyJson(res, 401, { error: 'unauthorized' })
     }
 
-    // 2. Static offline widget sandbox shell & KaTeX assets (zero user data; opaque-origin iframe cannot send session cookies).
+    // 2. Static offline sandbox shells & assets (zero user data; opaque-origin iframes cannot send session cookies).
     if (readOnly && url.pathname === '/sandbox/widget') {
       serveWidgetSandbox(res, method === 'HEAD')
       return
@@ -139,6 +140,17 @@ export function createRequestHandler(deps: HttpDeps): (req: IncomingMessage, res
     if (readOnly && url.pathname.startsWith('/sandbox/katex/')) {
       const subPath = url.pathname.slice('/sandbox/katex/'.length)
       serveSandboxKatexAsset(res, subPath, method === 'HEAD').then(found => {
+        if (!found) replyJson(res, 404, { error: 'not found' })
+      }, failed)
+      return
+    }
+    if (readOnly && url.pathname === '/sandbox/mermaid') {
+      serveMermaidSandbox(res, method === 'HEAD')
+      return
+    }
+    if (readOnly && url.pathname.startsWith('/sandbox/mermaid/')) {
+      const subPath = url.pathname.slice('/sandbox/mermaid/'.length)
+      serveSandboxMermaidAsset(res, subPath, method === 'HEAD', deps.web).then(found => {
         if (!found) replyJson(res, 404, { error: 'not found' })
       }, failed)
       return

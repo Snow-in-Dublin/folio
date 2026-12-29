@@ -9,6 +9,8 @@ import { parseAnchorHref } from '../lib/anchors.ts'
 import { t } from '../i18n/index.ts'
 import { remarkMath } from '../editor/math.ts'
 import { MathView } from '../editor/MathView.tsx'
+import { MermaidDiagram } from '../editor/MermaidDiagram.tsx'
+import { parseMermaidFenceInfo } from '../editor/mermaid.ts'
 import { FolioWidgetFrame } from '../widget/FolioWidgetFrame.tsx'
 import { parseWidgetFenceInfo } from '../widget/widgetBlock.ts'
 import { AnchorChip } from './AnchorChip.tsx'
@@ -160,13 +162,21 @@ function MarkdownTextLink({ href, children }: ComponentPropsWithoutRef<'a'> & Ex
   )
 }
 
-function MarkdownTextPre({ children }: ComponentPropsWithoutRef<'pre'> & ExtraProps) {
+function extractFenceMeta(preNode: ExtraProps['node'], fallbackNode?: { data?: { meta?: string } }): string {
+  const firstChild = preNode?.children?.[0] as { data?: { meta?: unknown } } | undefined
+  if (typeof firstChild?.data?.meta === 'string') return firstChild.data.meta
+  return typeof fallbackNode?.data?.meta === 'string' ? fallbackNode.data.meta : ''
+}
+
+function MarkdownTextPre({ children, node }: ComponentPropsWithoutRef<'pre'> & ExtraProps) {
   const { onOpenAnchor, streaming, materialId } = useContext(MarkdownTextRenderContext)
   if (isValidElement<{ className?: string; children?: ReactNode; node?: { data?: { meta?: string } } }>(children)) {
     const cls = children.props.className ?? ''
-    if (cls.includes('language-folio-widget')) {
+    const langMatch = /language-([^\s]+)/.exec(cls)
+    const lang = langMatch?.[1] ?? ''
+    if (lang === 'folio-widget') {
       const raw = nodeText(children.props.children)
-      const meta = typeof children.props.node?.data?.meta === 'string' ? children.props.node.data.meta : ''
+      const meta = extractFenceMeta(node, children.props.node)
       const parsed = parseWidgetFenceInfo(`folio-widget ${meta}`)
       return (
         <FolioWidgetFrame
@@ -176,6 +186,18 @@ function MarkdownTextPre({ children }: ComponentPropsWithoutRef<'pre'> & ExtraPr
           streaming={streaming}
           materialId={materialId}
           onOpenAnchor={onOpenAnchor}
+        />
+      )
+    }
+    if (lang.toLowerCase() === 'mermaid') {
+      const raw = nodeText(children.props.children).replace(/\n$/, '')
+      const meta = extractFenceMeta(node, children.props.node)
+      const parsed = parseMermaidFenceInfo(`mermaid ${meta}`)
+      return (
+        <MermaidDiagram
+          code={raw}
+          {...(parsed.title === undefined ? {} : { title: parsed.title })}
+          streaming={streaming}
         />
       )
     }

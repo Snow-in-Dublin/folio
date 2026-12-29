@@ -20,6 +20,7 @@ import {
   Code,
   Columns2,
   Copy,
+  Download,
   Ellipsis,
   ExternalLink,
   Eye,
@@ -85,6 +86,7 @@ import {
   Video,
   Volume2,
   VolumeX,
+  Workflow,
   Wrench,
   X,
   ZoomIn,
@@ -132,6 +134,7 @@ const ICON_MAP = {
   trash: Trash2,
   archive: Archive,
   copy: Copy,
+  download: Download,
   check: Check,
   refresh: RefreshCw,
   undo: RotateCcw,
@@ -191,6 +194,7 @@ const ICON_MAP = {
   outline: ListTree,
   quote: Quote,
   highlight: Highlighter,
+  diagram: Workflow,
 
   // Media Player & Readers
   play: Play,

@@ -26,6 +26,17 @@ import { dirname } from '../lib/files.ts'
 import { collectFolioThemeVars, findWidgetBlocksInDoc, getCachedWidgetHeight, setCachedWidgetHeight } from '../widget/widgetBlock.ts'
 import { findInlineMathInRange, findMultilineMathBlocks, renderMathToDOM } from './math.ts'
 import type { TextRange } from './math.ts'
+import {
+  downloadMermaidSvg,
+  findMermaidBlocksInDoc,
+  getCachedMermaidSvg,
+  getMermaidThemeSpec,
+  mermaidDownloadFilename,
+  mountMermaidSvg,
+  renderMermaid,
+  subscribeMermaidTheme,
+} from './mermaid.ts'
+import { openMermaidLightbox } from './mermaidLightbox.ts'
 
 /** Called when an anchor chip is clicked (or Mod-Enter is pressed inside an anchor link). */
 export type AnchorOpener = (anchor: Anchor, label: string) => void
@@ -1263,6 +1274,300 @@ class WidgetBlockWidget extends WidgetType {
   }
 }
 
+const MERMAID_ICON_PATHS: Record<'diagram' | 'copy' | 'check' | 'download' | 'expand' | 'code' | 'warn', string[]> = {
+  diagram: [
+    'M3 3h6v6H3z',
+    'M15 15h6v6h-6z',
+    'M7 9v4a2 2 0 0 0 2 2h6',
+  ],
+  copy: [
+    'M8 8m0 2a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-8a2 2 0 0 1-2-2z',
+    'M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2',
+  ],
+  check: ['M20 6 9 17l-5-5'],
+  download: ['M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4', 'M7 10l5 5 5-5', 'M12 15V3'],
+  expand: ['M15 3h6v6', 'M9 21H3v-6', 'M21 3l-7 7', 'M3 21l7-7'],
+  code: ['M16 18l6-6-6-6', 'M8 6l-6 6 6 6'],
+  warn: ['M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z', 'M12 9v4', 'M12 17h.01'],
+}
+
+function mermaidIconElement(name: keyof typeof MERMAID_ICON_PATHS): SVGSVGElement {
+  const svg = document.createElementNS(SVG_NS, 'svg')
+  svg.setAttribute('viewBox', '0 0 24 24')
+  svg.setAttribute('width', '12')
+  svg.setAttribute('height', '12')
+  svg.setAttribute('fill', 'none')
+  svg.setAttribute('stroke', 'currentColor')
+  svg.setAttribute('stroke-width', '1.75')
+  svg.setAttribute('stroke-linecap', 'round')
+  svg.setAttribute('stroke-linejoin', 'round')
+  svg.setAttribute('aria-hidden', 'true')
+  for (const d of MERMAID_ICON_PATHS[name]) {
+    const path = document.createElementNS(SVG_NS, 'path')
+    path.setAttribute('d', d)
+    svg.append(path)
+  }
+  return svg
+}
+
+class MermaidBlockWidget extends WidgetType {
+  readonly code: string
+  readonly title: string | undefined
+  readonly openFrom: number
+
+  constructor(code: string, title: string | undefined, openFrom: number) {
+    super()
+    this.code = code
+    this.title = title
+    this.openFrom = openFrom
+  }
+
+  override eq(other: MermaidBlockWidget): boolean {
+    return other.code === this.code && other.title === this.title
+  }
+
+  override toDOM(view?: EditorView): HTMLElement {
+    const card = document.createElement('div')
+    card.className = 'cm-lp-mermaid-card'
+    card.setAttribute('data-testid', 'mermaid-cm')
+
+    let currentSvg: string | null = null
+    let destroyed = false
+    let renderGen = 0
+    let copyTimer: number | null = null
+
+    const header = document.createElement('div')
+    header.className = 'cm-lp-mermaid-head'
+
+    const titleGroup = document.createElement('div')
+    titleGroup.className = 'cm-lp-mermaid-title-group'
+    titleGroup.append(mermaidIconElement('diagram'))
+    const label = document.createElement('span')
+    label.className = 'cm-lp-mermaid-title'
+    label.textContent = this.title ?? t('mermaid.defaultTitle')
+    titleGroup.append(label)
+
+    const actions = document.createElement('div')
+    actions.className = 'cm-lp-mermaid-actions'
+
+    const copyBtn = document.createElement('button')
+    copyBtn.type = 'button'
+    copyBtn.className = 'cm-lp-mermaid-icon-btn'
+    copyBtn.title = t('mermaid.copySource')
+    copyBtn.setAttribute('aria-label', t('mermaid.copySource'))
+    copyBtn.append(mermaidIconElement('copy'))
+    copyBtn.addEventListener('mousedown', ev => {
+      ev.preventDefault()
+      ev.stopPropagation()
+    })
+    copyBtn.addEventListener('click', ev => {
+      ev.preventDefault()
+      ev.stopPropagation()
+      void navigator.clipboard?.writeText(this.code).then(() => {
+        if (destroyed) return
+        copyBtn.replaceChildren(mermaidIconElement('check'))
+        copyBtn.title = t('mermaid.copied')
+        copyBtn.setAttribute('aria-label', t('mermaid.copied'))
+        if (copyTimer !== null) window.clearTimeout(copyTimer)
+        copyTimer = window.setTimeout(() => {
+          copyTimer = null
+          if (destroyed) return
+          copyBtn.replaceChildren(mermaidIconElement('copy'))
+          copyBtn.title = t('mermaid.copySource')
+          copyBtn.setAttribute('aria-label', t('mermaid.copySource'))
+        }, 1400)
+      }).catch(() => undefined)
+    })
+
+    const downloadBtn = document.createElement('button')
+    downloadBtn.type = 'button'
+    downloadBtn.className = 'cm-lp-mermaid-icon-btn'
+    downloadBtn.title = t('mermaid.downloadSvg')
+    downloadBtn.setAttribute('aria-label', t('mermaid.downloadSvg'))
+    downloadBtn.disabled = true
+    downloadBtn.append(mermaidIconElement('download'))
+    downloadBtn.addEventListener('mousedown', ev => {
+      ev.preventDefault()
+      ev.stopPropagation()
+    })
+    downloadBtn.addEventListener('click', ev => {
+      ev.preventDefault()
+      ev.stopPropagation()
+      if (currentSvg !== null) {
+        downloadMermaidSvg(currentSvg, mermaidDownloadFilename(this.title))
+      }
+    })
+
+    const expandBtn = document.createElement('button')
+    expandBtn.type = 'button'
+    expandBtn.className = 'cm-lp-mermaid-icon-btn'
+    expandBtn.title = t('mermaid.expand')
+    expandBtn.setAttribute('aria-label', t('mermaid.expand'))
+    expandBtn.disabled = true
+    expandBtn.append(mermaidIconElement('expand'))
+    expandBtn.addEventListener('mousedown', ev => {
+      ev.preventDefault()
+      ev.stopPropagation()
+    })
+    expandBtn.addEventListener('click', ev => {
+      ev.preventDefault()
+      ev.stopPropagation()
+      if (currentSvg !== null) {
+        openMermaidLightbox({ code: this.code, title: this.title })
+      }
+    })
+
+    const srcBtn = document.createElement('button')
+    srcBtn.type = 'button'
+    srcBtn.className = 'cm-lp-mermaid-btn'
+    srcBtn.title = t('mermaid.editInDoc')
+    srcBtn.setAttribute('aria-label', t('mermaid.editInDoc'))
+    srcBtn.append(mermaidIconElement('code'))
+    const srcText = document.createElement('span')
+    srcText.textContent = t('ed2.lp.mermaidSource')
+    srcBtn.append(srcText)
+    srcBtn.addEventListener('mousedown', ev => {
+      ev.preventDefault()
+      ev.stopPropagation()
+      if (view !== undefined) {
+        let pos: number
+        try {
+          pos = view.posAtDOM(card)
+        } catch {
+          pos = Math.min(this.openFrom, view.state.doc.length)
+        }
+        view.dispatch({
+          selection: { anchor: Math.min(pos, view.state.doc.length) },
+          effects: setEditorFocused.of(true),
+        })
+        view.focus()
+      }
+    })
+
+    actions.append(copyBtn, downloadBtn, expandBtn, srcBtn)
+    header.append(titleGroup, actions)
+
+    const body = document.createElement('div')
+    body.className = 'cm-lp-mermaid-body'
+
+    const setButtonsReady = (ready: boolean): void => {
+      downloadBtn.disabled = !ready
+      expandBtn.disabled = !ready
+    }
+
+    const showSvg = (svg: string): void => {
+      currentSvg = svg
+      setButtonsReady(true)
+      card.dataset['state'] = 'ready'
+      delete body.dataset['flush']
+      const stage = document.createElement('div')
+      stage.className = 'cm-lp-mermaid-stage'
+      stage.setAttribute('data-testid', 'mermaid-svg')
+      stage.addEventListener('dblclick', ev => {
+        ev.preventDefault()
+        ev.stopPropagation()
+        if (currentSvg !== null) {
+          openMermaidLightbox({ code: this.code, title: this.title })
+        }
+      })
+      mountMermaidSvg(stage, svg, { fitWidth: true })
+      body.replaceChildren(stage)
+    }
+
+    const showError = (errMsg: string): void => {
+      currentSvg = null
+      setButtonsReady(false)
+      card.dataset['state'] = 'error'
+      body.dataset['flush'] = 'true'
+      const box = document.createElement('div')
+      box.className = 'cm-lp-mermaid-error'
+      box.setAttribute('role', 'alert')
+      box.setAttribute('data-testid', 'mermaid-error')
+      const banner = document.createElement('div')
+      banner.className = 'cm-lp-mermaid-error-banner'
+      banner.append(mermaidIconElement('warn'))
+      const textWrap = document.createElement('div')
+      textWrap.className = 'cm-lp-mermaid-error-text'
+      const titleEl = document.createElement('span')
+      titleEl.className = 'cm-lp-mermaid-error-title'
+      titleEl.textContent = t('mermaid.errorTitle')
+      textWrap.append(titleEl)
+      if (errMsg !== '') {
+        const detailEl = document.createElement('span')
+        detailEl.className = 'cm-lp-mermaid-error-detail'
+        detailEl.textContent = errMsg
+        textWrap.append(detailEl)
+      }
+      banner.append(textWrap)
+      const pre = document.createElement('pre')
+      pre.className = 'cm-lp-mermaid-source'
+      const codeEl = document.createElement('code')
+      codeEl.textContent = this.code
+      pre.append(codeEl)
+      box.append(banner, pre)
+      body.replaceChildren(box)
+    }
+
+    const runRender = (): void => {
+      const trimmed = this.code.trim()
+      if (trimmed === '') {
+        currentSvg = null
+        setButtonsReady(false)
+        card.dataset['state'] = 'empty'
+        delete body.dataset['flush']
+        const emptyEl = document.createElement('span')
+        emptyEl.className = 'cm-lp-mermaid-status'
+        emptyEl.textContent = t('mermaid.empty')
+        body.replaceChildren(emptyEl)
+        return
+      }
+      const spec = getMermaidThemeSpec()
+      const cached = getCachedMermaidSvg(trimmed, spec.key)
+      if (cached !== undefined) {
+        showSvg(cached)
+        return
+      }
+      const gen = ++renderGen
+      if (currentSvg === null) {
+        card.dataset['state'] = 'loading'
+        delete body.dataset['flush']
+        const loadingEl = document.createElement('span')
+        loadingEl.className = 'cm-lp-mermaid-status'
+        loadingEl.setAttribute('role', 'status')
+        loadingEl.textContent = t('mermaid.rendering')
+        body.replaceChildren(loadingEl)
+      }
+      void renderMermaid(trimmed, spec).then(outcome => {
+        if (destroyed || gen !== renderGen) return
+        if (outcome.ok) showSvg(outcome.svg)
+        else showError(outcome.error)
+      })
+    }
+
+    runRender()
+    const unsubTheme = subscribeMermaidTheme(() => {
+      if (!destroyed) runRender()
+    })
+    ;(card as unknown as { __cleanup?: () => void }).__cleanup = () => {
+      destroyed = true
+      unsubTheme()
+      if (copyTimer !== null) window.clearTimeout(copyTimer)
+    }
+
+    card.append(header, body)
+    return card
+  }
+
+  override destroy(dom: HTMLElement): void {
+    const cleanup = (dom as unknown as { __cleanup?: () => void }).__cleanup
+    cleanup?.()
+  }
+
+  override ignoreEvent(): boolean {
+    return true
+  }
+}
+
 interface WidgetBlockFieldState {
   readonly decorations: DecorationSet
   readonly revealed: readonly PreviewRange[]
@@ -1305,6 +1610,33 @@ function computeWidgetBlockState(
   return { decorations: Decoration.set(out, true), revealed }
 }
 
+function computeMermaidBlockState(
+  state: EditorState,
+  focused: boolean,
+  prevRevealed: readonly PreviewRange[],
+): WidgetBlockFieldState {
+  const blocks = findMermaidBlocksInDoc(state.doc)
+  const out: Range<Decoration>[] = []
+  const revealed: PreviewRange[] = []
+  for (const block of blocks) {
+    const wasRevealed = prevRevealed.some(r => r.from < block.closeTo && r.to > block.openFrom)
+    const shouldReveal = wasRevealed
+      ? selectionTouchesBlock(state, block.fromLine, block.toLine, false)
+      : focused && selectionTouchesBlock(state, block.fromLine, block.toLine, true)
+    if (shouldReveal) {
+      revealed.push({ from: block.openFrom, to: block.closeTo })
+      continue
+    }
+    out.push(
+      Decoration.replace({
+        widget: new MermaidBlockWidget(block.code, block.title, block.openFrom),
+        block: true,
+      }).range(block.openFrom, block.closeTo),
+    )
+  }
+  return { decorations: Decoration.set(out, true), revealed }
+}
+
 export function buildWidgetBlocks(
   state: EditorState,
   focused = true,
@@ -1313,7 +1645,15 @@ export function buildWidgetBlocks(
   return computeWidgetBlockState(state, focused, prevRevealed).decorations
 }
 
-export type DecorationKind = 'hide' | 'chip' | 'bullet' | 'checkbox' | 'table' | 'image' | 'math' | 'widget' | 'mark' | 'line'
+export function buildMermaidBlocks(
+  state: EditorState,
+  focused = true,
+  prevRevealed: readonly PreviewRange[] = [],
+): DecorationSet {
+  return computeMermaidBlockState(state, focused, prevRevealed).decorations
+}
+
+export type DecorationKind = 'hide' | 'chip' | 'bullet' | 'checkbox' | 'table' | 'image' | 'math' | 'widget' | 'mermaid' | 'mark' | 'line'
 
 export interface DecorationInfo {
   kind: DecorationKind
@@ -1345,6 +1685,7 @@ export function describeDecorations(set: DecorationSet): DecorationInfo[] {
     else if (widget instanceof PluginImageWidget) infos.push({ kind: 'image', from, to, alt: widget.alt, url: widget.src })
     else if (widget instanceof MathWidget) infos.push({ kind: 'math', from, to, latex: widget.latex, display: widget.display })
     else if (widget instanceof WidgetBlockWidget) infos.push({ kind: 'widget', from, to, label: widget.title })
+    else if (widget instanceof MermaidBlockWidget) infos.push({ kind: 'mermaid', from, to, label: widget.title })
     else if (from === to) infos.push({ kind: 'line', from, to, className: spec.class ?? '' })
     else if (spec.class !== undefined) infos.push({ kind: 'mark', from, to, className: spec.class })
     else infos.push({ kind: 'hide', from, to })
@@ -1385,6 +1726,29 @@ const widgetBlockField = StateField.define<WidgetBlockFieldState>({
             .filter(r => r.from < r.to)
         : value.revealed
       return computeWidgetBlockState(tr.state, tr.state.field(editorFocusedField, false) ?? false, mappedRevealed)
+    }
+    return value
+  },
+  provide: field => EditorView.decorations.from(field, value => value.decorations),
+})
+
+const mermaidBlockField = StateField.define<WidgetBlockFieldState>({
+  create(state) {
+    return computeMermaidBlockState(state, state.field(editorFocusedField, false) ?? false, [])
+  },
+  update(value, tr) {
+    const focusChanged = tr.effects.some(e => e.is(setEditorFocused))
+    if (tr.docChanged || tr.selection !== undefined || focusChanged) {
+      if (!tr.docChanged && value.decorations.size === 0 && value.revealed.length === 0) return value
+      const mappedRevealed = tr.docChanged
+        ? value.revealed
+            .map(r => ({
+              from: tr.changes.mapPos(r.from, 1),
+              to: tr.changes.mapPos(r.to, -1),
+            }))
+            .filter(r => r.from < r.to)
+        : value.revealed
+      return computeMermaidBlockState(tr.state, tr.state.field(editorFocusedField, false) ?? false, mappedRevealed)
     }
     return value
   },
@@ -1444,5 +1808,5 @@ export function openAnchorAtCursor(view: EditorView): boolean {
 }
 
 export function livePreview(): Extension {
-  return [editorFocusedField, tableBlockField, widgetBlockField, livePreviewPlugin]
+  return [editorFocusedField, tableBlockField, widgetBlockField, mermaidBlockField, livePreviewPlugin]
 }

@@ -16,6 +16,8 @@ import { createPreviewAnchorService } from './anchorService.ts'
 import { normalizeDocText } from './documentBlocks.ts'
 import { remarkMath } from './math.ts'
 import { MathView } from './MathView.tsx'
+import { MermaidDiagram } from './MermaidDiagram.tsx'
+import { parseMermaidFenceInfo } from './mermaid.ts'
 import { FolioWidgetFrame } from '../widget/FolioWidgetFrame.tsx'
 import { parseWidgetFenceInfo } from '../widget/widgetBlock.ts'
 import styles from './MarkdownPreview.module.css'
@@ -311,7 +313,13 @@ function PreviewImg({ src, alt, node: _node, ...rest }: ComponentPropsWithoutRef
     : <span>{alt ? t('preview.imageAlt', { alt }) : t('preview.image')}</span>
 }
 
-function PreviewPre({ children }: ComponentPropsWithoutRef<'pre'> & ExtraProps) {
+function extractFenceMeta(preNode: ExtraProps['node'], fallbackNode?: { data?: { meta?: string } }): string {
+  const firstChild = preNode?.children?.[0] as { data?: { meta?: unknown } } | undefined
+  if (typeof firstChild?.data?.meta === 'string') return firstChild.data.meta
+  return typeof fallbackNode?.data?.meta === 'string' ? fallbackNode.data.meta : ''
+}
+
+function PreviewPre({ children, node }: ComponentPropsWithoutRef<'pre'> & ExtraProps) {
   const ctx = useContext(PreviewRenderContext)
   if (isValidElement<{ className?: string; children?: ReactNode; node?: { data?: { meta?: string } }; 'data-folio-src-from'?: string; 'data-folio-src-to'?: string }>(children)) {
     const match = /language-([^\s]+)/.exec(children.props.className ?? '')
@@ -320,7 +328,7 @@ function PreviewPre({ children }: ComponentPropsWithoutRef<'pre'> & ExtraProps) 
     const srcFrom = typeof children.props['data-folio-src-from'] === 'string' ? children.props['data-folio-src-from'] : undefined
     const srcTo = typeof children.props['data-folio-src-to'] === 'string' ? children.props['data-folio-src-to'] : undefined
     if (lang === 'folio-widget') {
-      const meta = typeof children.props.node?.data?.meta === 'string' ? children.props.node.data.meta : ''
+      const meta = extractFenceMeta(node, children.props.node)
       const parsed = parseWidgetFenceInfo(`folio-widget ${meta}`)
       return (
         <FolioWidgetFrame
@@ -330,6 +338,18 @@ function PreviewPre({ children }: ComponentPropsWithoutRef<'pre'> & ExtraProps) 
           {...(srcFrom === undefined ? {} : { srcFrom })}
           {...(srcTo === undefined ? {} : { srcTo })}
           {...(ctx === null ? {} : { onOpenAnchor: ctx.onOpenAnchor })}
+        />
+      )
+    }
+    if (lang.toLowerCase() === 'mermaid') {
+      const meta = extractFenceMeta(node, children.props.node)
+      const parsed = parseMermaidFenceInfo(`mermaid ${meta}`)
+      return (
+        <MermaidDiagram
+          code={raw}
+          {...(parsed.title === undefined ? {} : { title: parsed.title })}
+          {...(srcFrom === undefined ? {} : { srcFrom })}
+          {...(srcTo === undefined ? {} : { srcTo })}
         />
       )
     }

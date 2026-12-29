@@ -36,7 +36,8 @@ For source checkouts, license files reside in each dependency directory under `n
 | `pdfjs-dist` | 6.5.438 | Apache-2.0 | Mozilla PDF.js rendering engine and worker (`PdfReader.module.css` also adapts TextLayer rules from Mozilla PDF.js under Apache-2.0) |
 | `jszip` | 3.10.2 | MIT OR GPL-3.0-or-later | EPUB archive unpacking (used under the MIT license); brings `pako` (MIT AND Zlib) |
 | `katex` | 0.19.1 | MIT (code) / SIL OFL-1.1 (fonts) | Offline LaTeX math typesetting engine and KaTeX fonts |
-| `dompurify` | 3.5.1 | MPL-2.0 OR Apache-2.0 | HTML sanitization for EPUB chapters (used under the Apache-2.0 license) |
+| `mermaid` | 12.4.1 | MIT | Offline diagram rendering engine (sandboxed `/sandbox/mermaid`) |
+| `dompurify` | 3.5.1 | MPL-2.0 OR Apache-2.0 | HTML sanitization for EPUB chapters and Mermaid SVG output (used under the Apache-2.0 license) |
 | `lucide-react` | 1.52.0 | ISC (and MIT for Feather-derived icons) | Icon set (also used for `favicon.svg`; Feather icons Copyright 2013-present Cole Bemis) |
 | `@codemirror/*` & `@lezer/common` | 6.x / 1.5.3 | MIT | Markdown editor (`commands`, `lang-markdown`, `language`, `search`, `state`, `view`) |
 | `@radix-ui/*` | 1.x | MIT | Accessible UI primitives (`checkbox`, `dialog`, `popover`, `slider`, `switch`, `tabs`, `tooltip`) |

@@ -6,6 +6,7 @@ import { CommandPalette } from './commands/CommandPalette.tsx'
 import type { QuickFileItem, QuickHeadingItem } from './commands/CommandPalette.tsx'
 import type { CommandItem } from './commands/registry.ts'
 import { extractHeadings } from './editor/MarkdownEditor.tsx'
+import { MermaidLightbox } from './editor/MermaidLightbox.tsx'
 import { t, useLocale } from './i18n/index.ts'
 import { IS_MAC, isTextInput } from './lib/keys.ts'
 import { describeError } from './lib/errors.ts'
@@ -291,6 +292,7 @@ function Shell() {
         </div>
       </div>
       <StatusBar />
+      <MermaidLightbox />
       {!unbound && <BackgroundTasksPopover />}
       <SettingsModal open={settingsOpen} onClose={closeSettings} />
         {paletteMode !== null && (
