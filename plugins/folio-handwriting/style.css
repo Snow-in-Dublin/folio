@@ -47,8 +47,8 @@
   padding-bottom: calc(96px + var(--folio-hw-extra-bottom, 0px)) !important;
 }
 
-[data-folio-hw-extend='true'][data-testid='markdown-preview'] {
-  padding-bottom: calc(84px + var(--folio-hw-extra-bottom, 0px)) !important;
+[data-folio-hw-extend='true'][data-testid='markdown-preview'] > article {
+  padding-bottom: var(--folio-hw-extra-bottom, 0px) !important;
 }
 
 /* While pen is in proximity or in explicit all-input draw mode, suppress text I-beam cursor & selection on body text.

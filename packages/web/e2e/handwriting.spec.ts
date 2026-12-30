@@ -1464,7 +1464,8 @@ test.describe('folio.handwriting plugin end-to-end regressions', () => {
     const heightAfterExit = await scroller.evaluate(el => el.scrollHeight)
     expect(heightAfterExit).toBeGreaterThan(deepScroll.top + 280)
 
-    // 6. Switch to Preview mode -> deep freeform ink is ALSO scrollable, and enabling writing mode extends Preview too!
+    // 6. Switch to Preview mode -> deep freeform ink is ALSO scrollable, and enabling writing mode extends Preview too
+    //    WITHOUT inflating the scroll container's own clientHeight past its parent/viewport (regression for scrollbar overflow loop)!
     await page.getByTestId('doc-more-btn').click()
     await page.getByRole('menuitem', { name: '阅读预览' }).click()
     const preview = page.getByTestId('markdown-preview')
@@ -1473,20 +1474,55 @@ test.describe('folio.handwriting plugin end-to-end regressions', () => {
       .poll(() => preview.evaluate(el => el.scrollHeight))
       .toBeGreaterThan(deepScroll.top + 280)
 
-    const previewHeightViewOnly = await preview.evaluate(el => el.scrollHeight)
+    const previewBoundsViewOnly = await preview.evaluate(el => ({
+      clientH: el.clientHeight,
+      scrollH: el.scrollHeight,
+      bottom: Math.round(el.getBoundingClientRect().bottom),
+      parentH: Math.round(el.parentElement?.getBoundingClientRect().height ?? 0),
+    }))
+    expect(previewBoundsViewOnly.clientH).toBeLessThanOrEqual(previewBoundsViewOnly.parentH + 1)
+    expect(previewBoundsViewOnly.bottom).toBeLessThanOrEqual(721)
+
     await page.getByTestId('plugin-action-folio.handwriting-toggle-overlay').click()
     await expect(page.getByTestId('folio-hw-overlay-canvas-preview')).toHaveAttribute('data-writing', 'true')
     await expect
       .poll(() => preview.evaluate(el => el.scrollHeight))
-      .toBeGreaterThan(previewHeightViewOnly + 300)
+      .toBeGreaterThan(previewBoundsViewOnly.scrollH + 300)
 
-    // 7. Reload app -> reopened short note still retains scrollable height for its deep freeform ink
+    // Scroll downward repeatedly in Preview handwriting mode: viewport box stays locked, no runaway height explosion
+    const previewBox = await preview.boundingBox()
+    expect(previewBox).not.toBeNull()
+    await page.mouse.move(previewBox!.x + previewBox!.width * 0.5, previewBox!.y + previewBox!.height * 0.5)
+    for (let i = 0; i < 6; i++) {
+      await page.mouse.wheel(0, 400)
+      await page.waitForTimeout(60)
+    }
+    const previewBoundsWriting = await preview.evaluate(el => ({
+      clientH: el.clientHeight,
+      scrollH: el.scrollHeight,
+      scrollTop: el.scrollTop,
+      bottom: Math.round(el.getBoundingClientRect().bottom),
+      parentH: Math.round(el.parentElement?.getBoundingClientRect().height ?? 0),
+    }))
+    expect(previewBoundsWriting.clientH).toBeLessThanOrEqual(previewBoundsWriting.parentH + 1)
+    expect(previewBoundsWriting.bottom).toBeLessThanOrEqual(721)
+    expect(previewBoundsWriting.scrollTop).toBeGreaterThan(500)
+    expect(previewBoundsWriting.scrollH).toBeLessThan(10000)
+
+    // 7. Reload app -> reopened short note still retains scrollable height for its deep freeform ink with aligned scrollbar
     await page.reload()
     await page.getByRole('treeitem', { name: 'short-free.md', exact: true }).click()
     await expect(preview).toBeVisible()
     await expect
       .poll(() => preview.evaluate(el => el.scrollHeight))
       .toBeGreaterThan(deepScroll.top + 280)
+    const previewBoundsReloaded = await preview.evaluate(el => ({
+      clientH: el.clientHeight,
+      bottom: Math.round(el.getBoundingClientRect().bottom),
+      parentH: Math.round(el.parentElement?.getBoundingClientRect().height ?? 0),
+    }))
+    expect(previewBoundsReloaded.clientH).toBeLessThanOrEqual(previewBoundsReloaded.parentH + 1)
+    expect(previewBoundsReloaded.bottom).toBeLessThanOrEqual(721)
 
     await cdp.detach()
     expect(problems).toEqual([])

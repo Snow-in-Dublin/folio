@@ -760,6 +760,9 @@ describe('folio.handwriting CSS visibility contract and WebPluginHost stability'
     const css = readFileSync(new URL('../../../plugins/folio-handwriting/style.css', import.meta.url), 'utf8')
     expect(css).toMatch(/\.folio-hw-dock-btn\[hidden\]\s*\{[^}]*display:\s*none/)
     expect(css).toMatch(/\.folio-hw-overlay-canvas\[hidden\]\s*\{[^}]*display:\s*none/)
+    // Freeform bottom expansion must target the inner <article>, never the [data-testid='markdown-preview'] scroll container itself
+    expect(css).toMatch(/\[data-folio-hw-extend='true'\]\[data-testid='markdown-preview'\]\s*>\s*article\s*\{[^}]*padding-bottom:/)
+    expect(css).not.toMatch(/\[data-folio-hw-extend='true'\]\[data-testid='markdown-preview'\]\s*\{/)
   })
 
   it('computes OneNote-style vertical freeform padding idempotently while writing and preserves lowest ink after exiting', () => {

@@ -123,8 +123,8 @@ function isOnNativeScrollbar(scrollEl, clientX, clientY) {
   const r = scrollEl.getBoundingClientRect()
   const hasVScroll = scrollEl.offsetWidth > scrollEl.clientWidth
   const hasHScroll = scrollEl.offsetHeight > scrollEl.clientHeight
-  if (hasVScroll && clientX > r.left + scrollEl.clientWidth) return true
-  if (hasHScroll && clientY > r.top + scrollEl.clientHeight) return true
+  if (hasVScroll && clientX >= r.left + scrollEl.clientLeft + scrollEl.clientWidth) return true
+  if (hasHScroll && clientY >= r.top + scrollEl.clientTop + scrollEl.clientHeight) return true
   return false
 }
 
@@ -961,6 +961,7 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
   let lastContentBox = null
   let lastRenderDpr = 1
   let appliedExtraBottom = 0
+  let nativeScrollbarDragging = false
   let suppressClickUntil = 0
   let panX = 0
   let lastOverflow = { hasOverflow: false, rightOverflowPx: 0, leftOverflowPx: 0 }
@@ -1462,15 +1463,21 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
   }
 
   function measureNaturalVerticalMetrics(hostRect, box) {
-    const viewportHeight = scrollEl.clientHeight
+    const rawClientH = scrollEl.clientHeight
+    const hostH = hostRect.height > 0 ? Math.round(hostRect.height) : rawClientH
+    const viewportHeight = Math.min(rawClientH, hostH)
     const docTopOffset = Math.max(0, Math.round((box.top - hostRect.top) + scrollEl.scrollTop))
     if (overlayCtx.mode === 'preview') {
       const paperRect = contentEl.getBoundingClientRect()
+      const paperCs = window.getComputedStyle(contentEl)
+      const paperPadB = parseFloat(paperCs.paddingBottom) || 0
+      const scrollCs = window.getComputedStyle(scrollEl)
+      const scrollPadB = parseFloat(scrollCs.paddingBottom) || 84
       return {
         viewportHeight,
         docTopOffset,
-        naturalContentBottom: docTopOffset + paperRect.height,
-        baseBottomPadding: 84,
+        naturalContentBottom: docTopOffset + Math.max(0, paperRect.height - paperPadB),
+        baseBottomPadding: scrollPadB,
       }
     }
     const contentRect = contentEl.getBoundingClientRect()
@@ -1516,7 +1523,7 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
   }
 
   function syncFreeformHeight(desiredScrollTop = scrollEl.scrollTop, preHostRect = null, preBox = null, preUnpannedMap = null) {
-    if (disposed || scrollEl.clientHeight <= 0) return
+    if (disposed || scrollEl.clientHeight <= 0 || nativeScrollbarDragging) return
     const editableWriting = rec.writing && rec.status === 'ready'
     const inkVisible = rec.visible && rec.status === 'ready'
     if (!editableWriting && (!inkVisible || rec.history.groups.length === 0)) {
@@ -1548,6 +1555,20 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
     applyFreeformExtraBottom(nextExtra)
   }
 
+  function beginNativeScrollbarDrag() {
+    nativeScrollbarDragging = true
+  }
+
+  function endNativeScrollbarDrag() {
+    if (!nativeScrollbarDragging) return
+    nativeScrollbarDragging = false
+    if (!disposed && rec.writing && overlayStore.canEdit(docPath)) {
+      if (scrollEl.scrollHeight - (scrollEl.scrollTop + scrollEl.clientHeight) < scrollEl.clientHeight * 0.55) {
+        syncFreeformHeight(scrollEl.scrollTop)
+      }
+    }
+  }
+
   function syncDock() {
     const editableWriting = rec.writing && rec.status === 'ready'
     const mouseDraw = editableWriting && toolStore.getState().inputMode === 'all'
@@ -1559,6 +1580,7 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
     if (mouseDraw) scrollEl.dataset['folioHwMouseDraw'] = 'true'
     else delete scrollEl.dataset['folioHwMouseDraw']
     if (!editableWriting) {
+      nativeScrollbarDragging = false
       seenPenHover = false
       resetTouchScrollState()
       stopTouchInertia()
@@ -1946,6 +1968,7 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
 
   const onCanvasWheel = e => {
     if (!penShieldActive || e.ctrlKey) return
+    endNativeScrollbarDrag()
     stopTouchInertia()
     const factor = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? Math.max(120, scrollEl.clientHeight) : 1
     if (e.deltaY !== 0) {
@@ -1963,11 +1986,20 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
   }
 
   const onScrollWheel = e => {
-    if (disposed || !rec.writing || !overlayStore.canEdit(docPath) || e.ctrlKey || e.deltaY <= 0) return
+    if (disposed || e.ctrlKey) return
+    endNativeScrollbarDrag()
+    if (!rec.writing || !overlayStore.canEdit(docPath) || e.deltaY <= 0) return
     const factor = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? Math.max(120, scrollEl.clientHeight) : 1
     const nextTop = scrollEl.scrollTop + e.deltaY * factor
     if (scrollEl.scrollHeight - (nextTop + scrollEl.clientHeight) < scrollEl.clientHeight * 0.55) {
       syncFreeformHeight(nextTop)
+    }
+  }
+
+  const onScrollMouseDownCapture = e => {
+    if (disposed || !rec.writing || !overlayStore.canEdit(docPath)) return
+    if (e.button === 0 && isOnNativeScrollbar(scrollEl, e.clientX, e.clientY)) {
+      beginNativeScrollbarDrag()
     }
   }
 
@@ -1979,6 +2011,15 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
     }
 
     if (!rec.writing || !overlayStore.canEdit(docPath)) return
+    if (isOnNativeScrollbar(scrollEl, e.clientX, e.clientY)) {
+      if (e.button === 0) beginNativeScrollbarDrag()
+      if (e.currentTarget === canvas && activePenIds.size === 0 && activeStroke === null && erasingPointerId === null) {
+        seenPenHover = false
+        setPenShield(false)
+      }
+      return
+    }
+    endNativeScrollbarDrag()
     if (e.currentTarget !== canvas && isExcludedOverlayTarget(e.target, e.pointerType)) return
     if (e.currentTarget === canvas && isPointOverCanvasPassThrough(e.clientX, e.clientY)) {
       if (activePenIds.size === 0 && activeStroke === null && erasingPointerId === null) {
@@ -1987,7 +2028,6 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
       }
       return
     }
-    if (isOnNativeScrollbar(scrollEl, e.clientX, e.clientY)) return
 
     stopTouchInertia()
     const isIgnoredPen = e.pointerType === 'pen' && e.button === 2
@@ -2170,6 +2210,9 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
         lastTouchCenter = nextCenter
       }
       return
+    }
+    if (nativeScrollbarDragging && e.buttons === 0) {
+      endNativeScrollbarDrag()
     }
     if (e.pointerType === 'mouse' && penShieldActive && activePenIds.size === 0 && activeStroke === null && erasingPointerId === null) {
       seenPenHover = false
@@ -2412,6 +2455,7 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
   }
 
   const onWindowPointerEnd = e => {
+    endNativeScrollbarDrag()
     if (activeStrokeId === e.pointerId || erasingPointerId === e.pointerId) {
       finishPointer(e)
       return
@@ -2420,7 +2464,12 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
     endTouchPointer(e.pointerId, true)
   }
 
+  const onWindowMouseUp = () => {
+    endNativeScrollbarDrag()
+  }
+
   const onWindowPointerCancel = e => {
+    endNativeScrollbarDrag()
     if (activeStrokeId === e.pointerId || erasingPointerId === e.pointerId) {
       cancelPointer(e)
       return
@@ -2430,6 +2479,7 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
   }
 
   const onWindowBlur = () => {
+    endNativeScrollbarDrag()
     activePenIds.clear()
     activeTouchMap.clear()
     resetTouchScrollState()
@@ -2451,6 +2501,7 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
   scrollEl.addEventListener('pointerover', onScrollPenHoverCapture, true)
   scrollEl.addEventListener('pointermove', onScrollPenHoverCapture, true)
   scrollEl.addEventListener('pointerdown', onPointerDownCapture, true)
+  scrollEl.addEventListener('mousedown', onScrollMouseDownCapture, true)
   scrollEl.addEventListener('mousedown', onCompatMouseOrClickCapture, true)
   scrollEl.addEventListener('mousemove', onCompatMouseOrClickCapture, true)
   scrollEl.addEventListener('mouseup', onCompatMouseOrClickCapture, true)
@@ -2461,6 +2512,7 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
   scrollEl.addEventListener('touchmove', onTouchMoveCapture, { capture: true, passive: false })
   window.addEventListener('pointermove', onPointerMoveCapture, true)
   window.addEventListener('pointerup', onWindowPointerEnd, true)
+  window.addEventListener('mouseup', onWindowMouseUp, true)
   window.addEventListener('pointercancel', onWindowPointerCancel, true)
   window.addEventListener('blur', onWindowBlur)
 
@@ -2587,6 +2639,7 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
 
   return () => {
     disposed = true
+    nativeScrollbarDragging = false
     eraseSession = null
     staticCanvas.width = 0
     staticCanvas.height = 0
@@ -2614,6 +2667,7 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
     scrollEl.removeEventListener('pointerover', onScrollPenHoverCapture, true)
     scrollEl.removeEventListener('pointermove', onScrollPenHoverCapture, true)
     scrollEl.removeEventListener('pointerdown', onPointerDownCapture, true)
+    scrollEl.removeEventListener('mousedown', onScrollMouseDownCapture, true)
     scrollEl.removeEventListener('mousedown', onCompatMouseOrClickCapture, true)
     scrollEl.removeEventListener('mousemove', onCompatMouseOrClickCapture, true)
     scrollEl.removeEventListener('mouseup', onCompatMouseOrClickCapture, true)
@@ -2624,6 +2678,7 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
     scrollEl.removeEventListener('touchmove', onTouchMoveCapture, true)
     window.removeEventListener('pointermove', onPointerMoveCapture, true)
     window.removeEventListener('pointerup', onWindowPointerEnd, true)
+    window.removeEventListener('mouseup', onWindowMouseUp, true)
     window.removeEventListener('pointercancel', onWindowPointerCancel, true)
     window.removeEventListener('blur', onWindowBlur)
     window.removeEventListener('keydown', onKeyDown, true)
