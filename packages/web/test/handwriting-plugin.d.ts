@@ -497,5 +497,7 @@ declare module '*plugins/folio-handwriting/overlay-anchors.mjs' {
     maxInkBottomDocY: number
     desiredScrollTop: number
     currentExtraBottom: number
+    expandRequested?: boolean
+    inkTriggered?: boolean
   }): number
 }

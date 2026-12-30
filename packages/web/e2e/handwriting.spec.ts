@@ -1392,14 +1392,14 @@ test.describe('folio.handwriting plugin end-to-end regressions', () => {
     const naturalDims = await scroller.evaluate(el => ({ sh: el.scrollHeight, ch: el.clientHeight }))
     expect(naturalDims.sh).toBeLessThanOrEqual(naturalDims.ch + 4)
 
-    // 2. Enable handwriting mode -> immediately expands below the 2-line body so user can pull down seamlessly
+    // 2. Enable handwriting mode -> does NOT prematurely expand or add extra bottom scrollable space
     await page.getByTestId('plugin-action-folio.handwriting-toggle-overlay').click()
     await expect(page.getByTestId('folio-hw-overlay-canvas-edit')).toHaveAttribute('data-writing', 'true')
-    await expect
-      .poll(() => scroller.evaluate(el => el.scrollHeight - el.clientHeight))
-      .toBeGreaterThan(400)
+    await page.waitForTimeout(150)
+    const afterEnableDims = await scroller.evaluate(el => ({ sh: el.scrollHeight, ch: el.clientHeight }))
+    expect(afterEnableDims.sh).toBeLessThanOrEqual(afterEnableDims.ch + 4)
 
-    // 3. Pull downward repeatedly with realistic finger touch (3 drags) -> canvas keeps extending infinitely past body text!
+    // 3. Pull downward repeatedly with realistic finger touch (4 drags) -> canvas extends on demand past body text!
     const cdp = await page.context().newCDPSession(page)
     const box = await scroller.boundingBox()
     expect(box).not.toBeNull()
@@ -1425,16 +1425,31 @@ test.describe('folio.handwriting plugin end-to-end regressions', () => {
 
     const deepScroll = await scroller.evaluate(el => ({ top: el.scrollTop, sh: el.scrollHeight, ch: el.clientHeight }))
     expect(deepScroll.top).toBeGreaterThan(1200)
-    // Still has fresh runway below the deep viewport so user can keep pulling even further
-    expect(deepScroll.sh - (deepScroll.top + deepScroll.ch)).toBeGreaterThan(250)
+
+    // One more touch pull-up at the bottom keeps extending infinitely on demand
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchStart',
+      touchPoints: [{ x: cx, y: startY, radiusX: 22, radiusY: 22, id: 1 }],
+    })
+    for (let step = 1; step <= 8; step++) {
+      const y = Math.round(startY + ((endY - startY) * step) / 8)
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchMove',
+        touchPoints: [{ x: cx, y, radiusX: 22, radiusY: 22, id: 1 }],
+      })
+    }
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await page.waitForTimeout(80)
+    const deeperScroll = await scroller.evaluate(el => ({ top: el.scrollTop, sh: el.scrollHeight, ch: el.clientHeight }))
+    expect(deeperScroll.top).toBeGreaterThan(deepScroll.top + 200)
 
     // 4. Write a freeform stroke deep below the 2-line body text
     await dispatchPenStroke(
       page,
       [
-        { x: box!.x + 180, y: box!.y + 260 },
-        { x: box!.x + 320, y: box!.y + 290 },
-        { x: box!.x + 460, y: box!.y + 265 },
+        { x: box!.x + 180, y: box!.y + 200 },
+        { x: box!.x + 320, y: box!.y + 230 },
+        { x: box!.x + 460, y: box!.y + 205 },
       ],
       401,
     )
@@ -1452,27 +1467,27 @@ test.describe('folio.handwriting plugin end-to-end regressions', () => {
       groups: Array<{ anchor: { kind: string }; strokes: Array<{ points: Array<{ y: number }> }> }>
     }
     expect(savedDoc.groups[0]?.anchor.kind).toBe('page')
-    expect(savedDoc.groups[0]?.strokes[0]?.points[0]?.y).toBeGreaterThan(1200)
+    expect(savedDoc.groups[0]?.strokes[0]?.points[0]?.y).toBeGreaterThan(1400)
 
-    // 5. Exit writing mode -> excess empty tail pages collapse, yet deep freeform ink stays fully scrollable (never clipped!)
+    // 5. Exit writing mode -> excess empty tail collapses, yet deep freeform ink stays fully scrollable (never clipped!)
     const heightWhileWriting = await scroller.evaluate(el => el.scrollHeight)
     await page.getByTestId('plugin-action-folio.handwriting-toggle-overlay').click()
     await expect(page.getByTestId('folio-hw-overlay-canvas-edit')).toHaveAttribute('data-writing', 'false')
     await expect
       .poll(() => scroller.evaluate(el => el.scrollHeight))
-      .toBeLessThan(heightWhileWriting - 200)
+      .toBeLessThan(heightWhileWriting - 150)
     const heightAfterExit = await scroller.evaluate(el => el.scrollHeight)
-    expect(heightAfterExit).toBeGreaterThan(deepScroll.top + 280)
+    expect(heightAfterExit).toBeGreaterThan(deeperScroll.top + 220)
 
-    // 6. Switch to Preview mode -> deep freeform ink is ALSO scrollable, and enabling writing mode extends Preview too
-    //    WITHOUT inflating the scroll container's own clientHeight past its parent/viewport (regression for scrollbar overflow loop)!
+    // 6. Switch to Preview mode -> deep freeform ink is ALSO scrollable, enabling writing mode does NOT pre-expand,
+    //    and wheel overscrolling at the bottom extends Preview on demand WITHOUT overflowing clientHeight!
     await page.getByTestId('doc-more-btn').click()
     await page.getByRole('menuitem', { name: '阅读预览' }).click()
     const preview = page.getByTestId('markdown-preview')
     await expect(preview).toBeVisible()
     await expect
       .poll(() => preview.evaluate(el => el.scrollHeight))
-      .toBeGreaterThan(deepScroll.top + 280)
+      .toBeGreaterThan(deeperScroll.top + 220)
 
     const previewBoundsViewOnly = await preview.evaluate(el => ({
       clientH: el.clientHeight,
@@ -1485,18 +1500,24 @@ test.describe('folio.handwriting plugin end-to-end regressions', () => {
 
     await page.getByTestId('plugin-action-folio.handwriting-toggle-overlay').click()
     await expect(page.getByTestId('folio-hw-overlay-canvas-preview')).toHaveAttribute('data-writing', 'true')
-    await expect
-      .poll(() => preview.evaluate(el => el.scrollHeight))
-      .toBeGreaterThan(previewBoundsViewOnly.scrollH + 300)
+    await page.waitForTimeout(150)
+    // Enabling writing mode keeps Preview height identical (no sudden scrollbar shrink)
+    const previewAfterEnable = await preview.evaluate(el => el.scrollHeight)
+    expect(Math.abs(previewAfterEnable - previewBoundsViewOnly.scrollH)).toBeLessThanOrEqual(4)
 
-    // Scroll downward repeatedly in Preview handwriting mode: viewport box stays locked, no runaway height explosion
+    // Scroll to the bottom, pause briefly to distinguish deliberate overscroll, then wheel downward -> expands on demand!
     const previewBox = await preview.boundingBox()
     expect(previewBox).not.toBeNull()
+    await preview.evaluate(el => {
+      el.scrollTop = el.scrollHeight - el.clientHeight
+    })
+    await page.waitForTimeout(300)
     await page.mouse.move(previewBox!.x + previewBox!.width * 0.5, previewBox!.y + previewBox!.height * 0.5)
-    for (let i = 0; i < 6; i++) {
-      await page.mouse.wheel(0, 400)
-      await page.waitForTimeout(60)
-    }
+    await page.mouse.wheel(0, 260)
+    await expect
+      .poll(() => preview.evaluate(el => el.scrollHeight))
+      .toBeGreaterThan(previewBoundsViewOnly.scrollH + 200)
+
     const previewBoundsWriting = await preview.evaluate(el => ({
       clientH: el.clientHeight,
       scrollH: el.scrollHeight,
@@ -1506,7 +1527,7 @@ test.describe('folio.handwriting plugin end-to-end regressions', () => {
     }))
     expect(previewBoundsWriting.clientH).toBeLessThanOrEqual(previewBoundsWriting.parentH + 1)
     expect(previewBoundsWriting.bottom).toBeLessThanOrEqual(721)
-    expect(previewBoundsWriting.scrollTop).toBeGreaterThan(500)
+    expect(previewBoundsWriting.scrollTop).toBeGreaterThan(previewBoundsViewOnly.scrollH - previewBoundsViewOnly.clientH + 50)
     expect(previewBoundsWriting.scrollH).toBeLessThan(10000)
 
     // 7. Reload app -> reopened short note still retains scrollable height for its deep freeform ink with aligned scrollbar
@@ -1515,7 +1536,7 @@ test.describe('folio.handwriting plugin end-to-end regressions', () => {
     await expect(preview).toBeVisible()
     await expect
       .poll(() => preview.evaluate(el => el.scrollHeight))
-      .toBeGreaterThan(deepScroll.top + 280)
+      .toBeGreaterThan(deeperScroll.top + 220)
     const previewBoundsReloaded = await preview.evaluate(el => ({
       clientH: el.clientHeight,
       bottom: Math.round(el.getBoundingClientRect().bottom),

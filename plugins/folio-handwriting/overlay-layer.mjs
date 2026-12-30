@@ -962,6 +962,10 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
   let lastRenderDpr = 1
   let appliedExtraBottom = 0
   let nativeScrollbarDragging = false
+  let lastNonBottomScrollTs = 0
+  let touchStartedAtBottom = false
+  let touchBottomOverscroll = 0
+  let pendingInkExpandCheck = false
   let suppressClickUntil = 0
   let panX = 0
   let lastOverflow = { hasOverflow: false, rightOverflowPx: 0, leftOverflowPx: 0 }
@@ -1383,6 +1387,8 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
     lastTouchMoveTs = 0
     touchVelX = 0
     touchVelY = 0
+    touchStartedAtBottom = false
+    touchBottomOverscroll = 0
   }
 
   function startTouchInertia(vx, vy) {
@@ -1415,12 +1421,6 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
       accX -= stepX
       accY -= stepY
       if (stepY !== 0) {
-        if (stepY < 0 && rec.writing && overlayStore.canEdit(docPath)) {
-          const nextTop = scrollEl.scrollTop - stepY
-          if (scrollEl.scrollHeight - (nextTop + scrollEl.clientHeight) < scrollEl.clientHeight * 0.55) {
-            syncFreeformHeight(nextTop)
-          }
-        }
         scrollEl.scrollTop -= stepY
         if (scrollEl.scrollTop === prevTop) curVy = 0
       }
@@ -1522,16 +1522,22 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
     }
   }
 
-  function syncFreeformHeight(desiredScrollTop = scrollEl.scrollTop, preHostRect = null, preBox = null, preUnpannedMap = null) {
-    if (disposed || scrollEl.clientHeight <= 0 || nativeScrollbarDragging) return
+  function syncFreeformHeight(
+    desiredScrollTop = scrollEl.scrollTop,
+    preHostRect = null,
+    preBox = null,
+    preUnpannedMap = null,
+    opts = null,
+  ) {
+    if (disposed || scrollEl.clientHeight <= 0 || nativeScrollbarDragging) return false
     const editableWriting = rec.writing && rec.status === 'ready'
     const inkVisible = rec.visible && rec.status === 'ready'
     if (!editableWriting && (!inkVisible || rec.history.groups.length === 0)) {
       applyFreeformExtraBottom(0)
-      return
+      return false
     }
     const hostRect = preHostRect ?? container.getBoundingClientRect()
-    if (hostRect.height <= 0) return
+    if (hostRect.height <= 0) return false
     const box = preBox ?? getContentBox(contentEl)
     const metrics = measureNaturalVerticalMetrics(hostRect, box)
     const mapToUse = preUnpannedMap ?? lastUnpannedMap
@@ -1541,6 +1547,7 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
       box,
       hostRect,
     )
+    const prevExtra = appliedExtraBottom
     const nextExtra = computeFreeformExtraBottom({
       writing: editableWriting,
       visible: inkVisible,
@@ -1551,8 +1558,11 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
       maxInkBottomDocY,
       desiredScrollTop,
       currentExtraBottom: editableWriting ? appliedExtraBottom : 0,
+      expandRequested: opts?.expandRequested === true,
+      inkTriggered: opts?.inkTriggered === true,
     })
     applyFreeformExtraBottom(nextExtra)
+    return appliedExtraBottom > prevExtra
   }
 
   function beginNativeScrollbarDrag() {
@@ -1560,13 +1570,7 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
   }
 
   function endNativeScrollbarDrag() {
-    if (!nativeScrollbarDragging) return
     nativeScrollbarDragging = false
-    if (!disposed && rec.writing && overlayStore.canEdit(docPath)) {
-      if (scrollEl.scrollHeight - (scrollEl.scrollTop + scrollEl.clientHeight) < scrollEl.clientHeight * 0.55) {
-        syncFreeformHeight(scrollEl.scrollTop)
-      }
-    }
   }
 
   function syncDock() {
@@ -1581,6 +1585,8 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
     else delete scrollEl.dataset['folioHwMouseDraw']
     if (!editableWriting) {
       nativeScrollbarDragging = false
+      pendingInkExpandCheck = false
+      lastNonBottomScrollTs = 0
       seenPenHover = false
       resetTouchScrollState()
       stopTouchInertia()
@@ -1734,7 +1740,9 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
         syncMarginPeekUi()
       }
       syncAnchorAlert(ambiguousList, deletedList)
-      syncFreeformHeight(scrollEl.scrollTop, hostRect, box, unpannedMap)
+      const inkTriggered = pendingInkExpandCheck
+      pendingInkExpandCheck = false
+      syncFreeformHeight(scrollEl.scrollTop, hostRect, box, unpannedMap, { inkTriggered })
     }
 
     // When idle / scrolling / erasing (no activeStroke), draw straight to the visible canvas with ZERO offscreen copy!
@@ -1966,6 +1974,14 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
     }
   }
 
+  function maybeExpandOnWheelOverscroll(dy) {
+    if (!rec.writing || !overlayStore.canEdit(docPath) || dy <= 0) return false
+    const remaining = scrollEl.scrollHeight - (scrollEl.scrollTop + scrollEl.clientHeight)
+    if (remaining > 6) return false
+    if (performance.now() - lastNonBottomScrollTs < 240) return false
+    return syncFreeformHeight(scrollEl.scrollTop + dy, null, null, null, { expandRequested: true })
+  }
+
   const onCanvasWheel = e => {
     if (!penShieldActive || e.ctrlKey) return
     endNativeScrollbarDrag()
@@ -1973,12 +1989,7 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
     const factor = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? Math.max(120, scrollEl.clientHeight) : 1
     if (e.deltaY !== 0) {
       const dy = e.deltaY * factor
-      if (dy > 0 && rec.writing && overlayStore.canEdit(docPath)) {
-        const nextTop = scrollEl.scrollTop + dy
-        if (scrollEl.scrollHeight - (nextTop + scrollEl.clientHeight) < scrollEl.clientHeight * 0.55) {
-          syncFreeformHeight(nextTop)
-        }
-      }
+      if (dy > 0) maybeExpandOnWheelOverscroll(dy)
       scrollEl.scrollTop += dy
     }
     if (e.deltaX !== 0) scrollEl.scrollLeft += e.deltaX * factor
@@ -1990,9 +2001,10 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
     endNativeScrollbarDrag()
     if (!rec.writing || !overlayStore.canEdit(docPath) || e.deltaY <= 0) return
     const factor = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? Math.max(120, scrollEl.clientHeight) : 1
-    const nextTop = scrollEl.scrollTop + e.deltaY * factor
-    if (scrollEl.scrollHeight - (nextTop + scrollEl.clientHeight) < scrollEl.clientHeight * 0.55) {
-      syncFreeformHeight(nextTop)
+    const dy = e.deltaY * factor
+    const wasAtExactBottom = scrollEl.scrollHeight - (scrollEl.scrollTop + scrollEl.clientHeight) <= 2
+    if (maybeExpandOnWheelOverscroll(dy) && wasAtExactBottom) {
+      scrollEl.scrollTop = Math.min(Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight), scrollEl.scrollTop + dy)
     }
   }
 
@@ -2099,6 +2111,8 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
         lastTouchMoveTs = performance.now()
         touchVelX = 0
         touchVelY = 0
+        touchStartedAtBottom = scrollEl.scrollHeight - (scrollEl.scrollTop + scrollEl.clientHeight) <= 6
+        touchBottomOverscroll = 0
       }
       return
     }
@@ -2187,9 +2201,15 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
           const dy = nextCenter.y - lastTouchCenter.y
           if (dy !== 0) {
             if (dy < 0 && rec.writing && overlayStore.canEdit(docPath)) {
+              const maxTop = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight)
               const nextTop = scrollEl.scrollTop - dy
-              if (scrollEl.scrollHeight - (nextTop + scrollEl.clientHeight) < scrollEl.clientHeight * 0.55) {
-                syncFreeformHeight(nextTop)
+              if (nextTop > maxTop) {
+                touchBottomOverscroll += nextTop - maxTop
+                if (touchStartedAtBottom || touchBottomOverscroll >= 24) {
+                  syncFreeformHeight(nextTop, null, null, null, { expandRequested: true })
+                }
+              } else {
+                touchBottomOverscroll = 0
               }
             }
             scrollEl.scrollTop -= dy
@@ -2342,6 +2362,7 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
 
         rec.history.commitGroups(nextGroups)
         rec.lastEditDomain = 'ink'
+        pendingInkExpandCheck = true
         invalidateStatic()
         overlayStore.markDirty(docPath, box.width)
         syncDock()
@@ -2587,10 +2608,8 @@ export function mountPageInkOverlay(container, overlayCtx, deps) {
   })
 
   const onScroll = () => {
-    if (rec.writing && overlayStore.canEdit(docPath)) {
-      if (scrollEl.scrollHeight - (scrollEl.scrollTop + scrollEl.clientHeight) < scrollEl.clientHeight * 0.55) {
-        syncFreeformHeight(scrollEl.scrollTop)
-      }
+    if (scrollEl.scrollHeight - (scrollEl.scrollTop + scrollEl.clientHeight) > 6) {
+      lastNonBottomScrollTs = performance.now()
     }
     invalidateStatic()
     scheduleRender()

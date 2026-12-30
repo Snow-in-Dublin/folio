@@ -1038,13 +1038,18 @@ export function computeMaxInkBottomDocY(groups, getUnpannedProjection, contentBo
 }
 
 /**
- * Computes the extra bottom padding (in px) needed for OneNote-style infinite vertical freeform handwriting.
+ * Computes the extra bottom padding (in px) needed for on-demand OneNote-style vertical freeform handwriting.
  *
- * - While writing (`writing === true`): always preserves at least ~1 viewport of blank scrollable canvas
- *   below the natural note body, the lowest stroke, and the current scroll bottom (growing smoothly in
- *   viewport chunks as the user pulls/scrolls/writes downward, never shrinking mid-session).
- * - When not writing but ink is visible (`visible === true`): keeps just enough scrollable height to display
- *   strokes drawn below the body text plus a comfortable margin (collapsing excess empty tail pages).
+ * - Never pre-allocates blank tail space simply because writing mode was toggled on or the user scrolled
+ *   normally to read the bottom of a note (keeps the scrollbar length and bottom faithful to body content).
+ * - While writing (`writing === true`):
+ *   - Keeps any already-extended runway (`currentExtraBottom`) stable during the active session.
+ *   - Keeps enough space for saved/drawn strokes below body text (`inkTotal`).
+ *   - Only grows further when triggered by explicit user intent:
+ *     1. `expandRequested === true` (user overscrolled past the bottom via wheel or touch pull-up).
+ *     2. `inkTriggered === true` (user finished a stroke near the bottom edge of the current canvas).
+ * - When not writing (`writing === false`) and ink is visible (`visible === true`):
+ *   - Collapses excess empty tail pages while keeping strokes below body text fully scrollable.
  * - When neither writing nor visible: returns 0 (restores untouched note height).
  */
 export function computeFreeformExtraBottom({
@@ -1057,6 +1062,8 @@ export function computeFreeformExtraBottom({
   maxInkBottomDocY,
   desiredScrollTop,
   currentExtraBottom,
+  expandRequested = false,
+  inkTriggered = false,
 }) {
   if (!writing && !visible) return 0
   const vh = Math.max(240, Math.round(viewportHeight || 0))
@@ -1069,18 +1076,28 @@ export function computeFreeformExtraBottom({
     return Math.ceil(inkTotal - naturalTotal)
   }
 
-  const baseFloor = Math.max(vh, naturalTotal, inkTotal)
-  const scrollBottom = Math.max(0, desiredScrollTop) + vh
-  const currentTotal = Math.max(vh, naturalTotal + Math.max(0, currentExtraBottom))
+  const baseFloor = Math.max(vh, naturalTotal)
+  const currentTotal = Math.max(baseFloor, naturalTotal + Math.max(0, currentExtraBottom))
+  const expandChunk = Math.round(vh * 0.75)
 
-  const minBelowScroll = Math.round(vh * 0.55)
-  const expandChunk = Math.round(vh * 0.9)
-  let targetTotal = Math.max(currentTotal, baseFloor + expandChunk)
-  if (scrollBottom + minBelowScroll > targetTotal) {
-    targetTotal = scrollBottom + expandChunk
+  let targetTotal = Math.max(currentTotal, inkTotal)
+
+  if (expandRequested) {
+    const scrollBottom = Math.max(0, desiredScrollTop) + vh
+    const minBelowScroll = Math.round(vh * 0.45)
+    if (scrollBottom + minBelowScroll > targetTotal) {
+      targetTotal = scrollBottom + expandChunk
+    }
   }
-  if (inkTotal > 0 && inkTotal + Math.round(vh * 0.5) > targetTotal) {
-    targetTotal = inkTotal + expandChunk
+
+  if (inkTriggered && maxInkBottomDocY > 0) {
+    const inkBottom = docTopOffset + maxInkBottomDocY
+    const nearBottomMargin = Math.max(120, Math.round(vh * 0.25))
+    if (inkBottom + nearBottomMargin > targetTotal) {
+      targetTotal = inkTotal + expandChunk
+    }
   }
+
+  if (targetTotal <= baseFloor) return 0
   return Math.max(0, Math.ceil(targetTotal - naturalTotal))
 }

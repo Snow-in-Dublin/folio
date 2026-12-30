@@ -765,7 +765,7 @@ describe('folio.handwriting CSS visibility contract and WebPluginHost stability'
     expect(css).not.toMatch(/\[data-folio-hw-extend='true'\]\[data-testid='markdown-preview'\]\s*\{/)
   })
 
-  it('computes OneNote-style vertical freeform padding idempotently while writing and preserves lowest ink after exiting', () => {
+  it('computes on-demand OneNote-style vertical freeform padding without pre-expanding on toggle and preserves lowest ink after exiting', () => {
     const baseArgs = {
       viewportHeight: 720,
       docTopOffset: 38,
@@ -779,22 +779,56 @@ describe('folio.handwriting CSS visibility contract and WebPluginHost stability'
     // Untouched short note outside writing mode -> zero extra padding
     expect(computeFreeformExtraBottom({ ...baseArgs, writing: false, visible: true })).toBe(0)
 
-    // Turning on writing mode reserves ~1 viewport of blank canvas immediately, and stays idempotent on re-run
-    const initialExtra = computeFreeformExtraBottom({ ...baseArgs, writing: true, visible: true })
-    expect(initialExtra).toBeGreaterThan(1000)
+    // Turning on writing mode alone does NOT pre-allocate blank tail space (scrollbar stays unchanged)
+    expect(computeFreeformExtraBottom({ ...baseArgs, writing: true, visible: true })).toBe(0)
     expect(
-      computeFreeformExtraBottom({ ...baseArgs, writing: true, visible: true, currentExtraBottom: initialExtra }),
-    ).toBe(initialExtra)
+      computeFreeformExtraBottom({ ...baseArgs, naturalContentBottom: 2400, writing: true, visible: true }),
+    ).toBe(0)
 
-    // Scrolling/pulling downward continuously extends the canvas in viewport chunks
+    // Annotating near the top/middle of the page does NOT expand the scrollbar
+    expect(
+      computeFreeformExtraBottom({
+        ...baseArgs,
+        writing: true,
+        visible: true,
+        maxInkBottomDocY: 120,
+        inkTriggered: true,
+      }),
+    ).toBe(0)
+
+    // Writing near the bottom edge of the viewport expands on demand
+    const nearBottomInkExtra = computeFreeformExtraBottom({
+      ...baseArgs,
+      writing: true,
+      visible: true,
+      maxInkBottomDocY: 560,
+      inkTriggered: true,
+    })
+    expect(nearBottomInkExtra).toBeGreaterThan(400)
+
+    // Explicit bottom overscroll (wheel / touch pull-up) extends the canvas and stays idempotent on passive frames
+    const firstOverscroll = computeFreeformExtraBottom({
+      ...baseArgs,
+      writing: true,
+      visible: true,
+      desiredScrollTop: 80,
+      expandRequested: true,
+    })
+    expect(firstOverscroll).toBeGreaterThan(900)
+    expect(
+      computeFreeformExtraBottom({ ...baseArgs, writing: true, visible: true, currentExtraBottom: firstOverscroll }),
+    ).toBe(firstOverscroll)
+
+    // Pulling further downward extends in viewport chunks
     const afterPull = computeFreeformExtraBottom({
       ...baseArgs,
       writing: true,
       visible: true,
       desiredScrollTop: 900,
-      currentExtraBottom: initialExtra,
+      currentExtraBottom: firstOverscroll,
+      expandRequested: true,
     })
-    expect(afterPull).toBeGreaterThan(initialExtra + 400)
+    expect(afterPull).toBeGreaterThan(firstOverscroll + 400)
 
     // Deep page-anchored freeform stroke below a 2-line note
     const maxBottom = computeMaxInkBottomDocY(
