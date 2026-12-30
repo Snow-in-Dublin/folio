@@ -26,13 +26,25 @@ tags: [测试]
   <button id="btn-a" aria-pressed="true">选项 A</button>
   <button id="btn-b" aria-pressed="false">选项 B</button>
   <span id="state-label">A</span>
+  <button id="btn-eval">运行测试验证</button>
+  <span id="eval-result"></span>
 </div>
 <script>
   const a = document.getElementById('btn-a');
   const b = document.getElementById('btn-b');
   const label = document.getElementById('state-label');
+  const evalBtn = document.getElementById('btn-eval');
+  const evalResult = document.getElementById('eval-result');
   a.onclick = () => { a.setAttribute('aria-pressed', 'true'); b.setAttribute('aria-pressed', 'false'); label.textContent = 'A'; };
   b.onclick = () => { a.setAttribute('aria-pressed', 'false'); b.setAttribute('aria-pressed', 'true'); label.textContent = 'B'; };
+  evalBtn.onclick = () => {
+    try {
+      const fn = new Function('a', 'x', 'let l = 0, r = a.length - 1; while (l <= r) { const m = l + ((r - l) >> 1); if (a[m] === x) return m; if (x < a[m]) r = m - 1; else l = m + 1; } return -1;');
+      evalResult.textContent = 'idx=' + fn([3, 8, 12, 17, 25, 31, 42, 56], 56);
+    } catch (err) {
+      evalResult.textContent = 'ERR:' + (err && err.message ? err.message : String(err));
+    }
+  };
 </script>
 \`\`\`
 
@@ -61,10 +73,12 @@ test('preview mode keeps folio-widget mounted across clicks, text selection, and
   await expect(previewFrame.locator('#btn-b')).toBeVisible()
   expect(sandboxReqs - reqsBeforePreview).toBe(1)
 
-  // Mutate internal state inside the sandboxed widget.
+  // Mutate internal state inside the sandboxed widget, including dynamic Function evaluation (code quiz / expression runner).
   await previewFrame.locator('#btn-b').click()
   await expect(previewFrame.locator('#btn-b')).toHaveAttribute('aria-pressed', 'true')
   await expect(previewFrame.locator('#state-label')).toHaveText('B')
+  await previewFrame.locator('#btn-eval').click()
+  await expect(previewFrame.locator('#eval-result')).toHaveText('idx=7')
 
   // Clicking headings, paragraphs, frontmatter toggle, and anchor chips must NOT reload the widget.
   const reqsStableStart = sandboxReqs
@@ -125,6 +139,8 @@ test('live preview stays stable on cross-widget selection, stale-offset source o
   await expect(cmWidget).toHaveCount(1)
   const cmFrame = page.frameLocator('[data-testid="folio-widget-cm"] iframe').first()
   await expect(cmFrame.locator('#btn-b')).toBeVisible()
+  await cmFrame.locator('#btn-eval').click()
+  await expect(cmFrame.locator('#eval-result')).toHaveText('idx=7')
 
   // Drag-selecting from above the widget to below it does NOT explode raw HTML or reload the iframe.
   const beforeLine = page.locator('.cm-line', { hasText: '紧邻视图上方的说明文字' }).first()

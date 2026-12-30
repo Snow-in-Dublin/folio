@@ -42,7 +42,7 @@ const KATEX_CONTENT_TYPES: Record<string, string> = {
 const SANDBOX_CSP = [
   'sandbox allow-scripts',
   "default-src 'none'",
-  "script-src 'self' 'unsafe-inline'",
+  "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
   "style-src 'self' 'unsafe-inline'",
   "font-src 'self' data:",
   "img-src data: blob:",
